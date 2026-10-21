@@ -34,8 +34,17 @@ final class ECGGreetingView: NSButton {
     /// longer so a test can be watched properly.
     static var timeScale: Double = 1
 
+    /// The defibrillator plays 1.5x slower than its natural 9 s, so "Clear!" and the flash can be taken in
+    /// (Ahmad found it too quick at 1x, 2026-10-21). The everyday greeting is unchanged.
+    static let defibPace: Double = 1.5
+
+    /// Everything time-based in a style is stretched by this.
+    private var scale: Double { Self.timeScale * (style == .defib ? Self.defibPace : 1) }
+
     /// Full sweep, left edge to right edge.
-    static func duration(_ style: Style) -> CFTimeInterval { (style == .welcome ? 7.0 : 9.0) * timeScale }
+    static func duration(_ style: Style) -> CFTimeInterval {
+        (style == .welcome ? 7.0 : 9.0 * defibPace) * timeScale
+    }
 
     var text: String = ""
     var onPulse: ((Pulse) -> Void)?
@@ -340,11 +349,11 @@ final class ECGGreetingView: NSButton {
 
     /// "Clear!" pulses faster and turns from white to amber as the charge builds, then the shock takes it.
     private func drawClear(in r: NSRect) {
-        let t0 = 1.0 * Self.timeScale
+        let t0 = 1.0 * scale
         guard elapsed >= t0, elapsed < shockTime else { return }
         if !loggedClear { loggedClear = true; Log.write("defib: Clear! on screen") }
         let charge = CGFloat((elapsed - t0) / (shockTime - t0))
-        let fade = CGFloat(min(1, (elapsed - t0) / (0.35 * Self.timeScale)))
+        let fade = CGFloat(min(1, (elapsed - t0) / (0.35 * scale)))
         let beat = 1 + 0.07 * CGFloat(sin((elapsed - t0) * (6 + 14 * Double(charge))))
         let amber = NSColor(srgbRed: 1.0, green: 0.78, blue: 0.20, alpha: 1)
         let color = NSColor.white.blended(withFraction: charge, of: amber) ?? .white
@@ -374,8 +383,7 @@ final class ECGGreetingView: NSButton {
 
     /// A white flash that snaps on at the shock and drains away.
     private func drawFlash() {
-        let k = Self.timeScale
-        let tf = (elapsed - shockTime) / k          // in unscaled seconds, so the flash keeps its shape when stretched
+        let tf = (elapsed - shockTime) / scale          // in unscaled seconds, so the flash keeps its shape when stretched
         guard tf >= 0, tf < 0.6 else { return }
         if !loggedFlash { loggedFlash = true; Log.write("defib: flash drawn") }
         let a: CGFloat = tf < 0.05 ? CGFloat(tf / 0.05) : CGFloat(pow(1 - (tf - 0.05) / 0.55, 1.8))
@@ -392,7 +400,7 @@ final class ECGGreetingView: NSButton {
         var x = centre - totalW / 2
         let y = r.midY + font.capHeight / 2 - font.ascender
         // after the shock the greeting fades in; before it there is no greeting
-        let timeGate: CGFloat = style == .welcome ? 1 : CGFloat(max(0, min(1, (elapsed - shockTime - 0.25 * Self.timeScale) / (0.4 * Self.timeScale))))
+        let timeGate: CGFloat = style == .welcome ? 1 : CGFloat(max(0, min(1, (elapsed - shockTime - 0.25 * scale) / (0.4 * scale))))
 
         for ch in text {
             let s = String(ch) as NSString

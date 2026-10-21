@@ -45,7 +45,7 @@ for (i, f) in frames.enumerated() {
     v.frame = NSRect(x: 0, y: 0, width: bw, height: bh)
     v.text = text
     v.prepare(f.style)
-    v.seek(f.t)
+    v.seek(f.style == .defib ? f.t * ECGGreetingView.defibPace : f.t)      // frame times are in natural seconds
     let y0 = CGFloat(H) - 10 - CGFloat(i + 1) * rowH + 6
     label(f.name, 20, y0 + bh * scale + 4)
     let cg = g.cgContext
