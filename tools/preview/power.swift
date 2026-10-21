@@ -342,6 +342,16 @@ do {
     let ok = !l.contains { $0.contains("revive: Clear!") } && l.contains { $0.contains("no revive") }
     print("mains back while the bar was closed: \(l.last ?? "-") -> \(ok ? "NO STALE REVIVE" : "REVIVED LATE: CHECK IT")")
 }
+// a loose plug: unplugged again during "Clear!" must stop the revive (no shock) and give the battery its own picture back
+do {
+    var l: [String] = []
+    let v = newMonitor(ps(4, mins: 8), log: { l.append($0) })
+    run(v, 4); v.power = ps(4, ac: true, charging: true); run(v, 1)
+    v.power = ps(4, mins: 8); v.offGrid(); run(v, 6)
+    let clean = newMonitor(ps(4, mins: 8)); run(clean, 4)
+    let ok = l.contains { $0.contains("revive stopped") } && !l.contains("code blue: shock")
+    print("unplugged again mid-revive: \(ok ? "REVIVE STOPPED, NO SHOCK" : "REVIVE KEPT GOING: CHECK IT"), then \(meanDiff(render(v, scale: 2), render(clean, scale: 2)) < 1 ? "CODE BLUE AGAIN" : "NOT CODE BLUE")")
+}
 
 // ---- 5. the typing heartbeat
 /// A typist: deterministic key times about 5.5 keys a second (~66 wpm), with a typo fixed by backspace.
@@ -410,12 +420,22 @@ do {
     // the rate: this typist is ~5.5 keys/s = ~66 wpm
     let v = newMonitor(ps(82, mins: 252)); v.paused = false; run(v, 1)
     var keys = typist(from: v.time), clock = v.time
-    var readings: [Int] = []
-    while !keys.isEmpty { frame(v, &keys, &clock); if let w = v.typingWPM { readings.append(w) } }
+    var readings: [Int] = [], firstAt = -1.0
+    let start = v.time
+    while !keys.isEmpty {
+        frame(v, &keys, &clock)
+        if let w = v.typingWPM { readings.append(w); if firstAt < 0 { firstAt = v.time - start } }
+    }
     let late = readings.suffix(60)
-    print("wpm readout for a ~66 wpm typist: settles at \(late.min() ?? 0)-\(late.max() ?? 0) wpm")
+    print("wpm readout for a ~66 wpm typist: first shows \(readings.first ?? 0) wpm, \(String(format: "%.1f", firstAt)) s after her first key, settles at \(late.min() ?? 0)-\(late.max() ?? 0) wpm")
     run(v, 3.1)
     print("3.1 s after the last key: readout \(v.typingWPM.map(String.init) ?? "gone, runtime back")")
+
+    // one stray key (space to pause a video) is a blip, not typing: no rate replaces the runtime
+    let stray = newMonitor(ps(82, mins: 252)); stray.paused = false; run(stray, 2)
+    stray.keystroke(.space); var shown = false
+    for _ in 0..<120 { stray.step(1.0 / 30); if stray.typingWPM != nil { shown = true } }
+    print("one stray key: \(shown ? "A RATE WAS SHOWN: CHECK IT" : "no rate shown, the runtime stays")")
 
     // paused (bar not on screen): keys must change nothing at all
     let a = newMonitor(ps(82, mins: 252)), b = newMonitor(ps(82, mins: 252))

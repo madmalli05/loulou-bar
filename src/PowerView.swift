@@ -51,6 +51,8 @@ final class PowerMonitorView: NSButton {
                 if power.onAC && codeBlueSeen { reviveStart = time; log("code blue: mains back, revive: Clear!") }
                 else { log("code blue: over at \(power.percent)%\(power.onAC ? ", mains back off screen: no revive" : "")") }
             }
+            // a loose plug: unplugged again mid-revive, so the battery's own picture (OFF GRID, code blue) takes over
+            if reviveStart != nil && !power.onAC { reviveStart = nil; log("code blue: mains lost again, revive stopped") }
             needsDisplay = true
         }
     }
@@ -58,7 +60,10 @@ final class PowerMonitorView: NSButton {
     /// Run only while the bar is on screen. Pausing also forgets what only made sense on screen.
     var paused = true {
         didSet {
-            if paused { codeBlueSeen = false; reviveStart = nil; endTyping() }
+            if paused {
+                if reviveStart != nil { log("code blue: bar closed, revive stopped") }
+                codeBlueSeen = false; reviveStart = nil; endTyping()
+            }
             updateTimer()
         }
     }
@@ -101,7 +106,6 @@ final class PowerMonitorView: NSButton {
     static let typingHold: Double = 3.0          // the wpm readout stays this long after the last key
     private var pendingKeys: [Keystroke] = []
     private var keyTimes: [Double] = []
-    private var burstStart = 0.0
     private var burstKeys = 0
     private var shownWPM = 0
     private var wpmAt = -1.0
@@ -147,15 +151,15 @@ final class PowerMonitorView: NSButton {
     /// the bar is not on screen typing costs nothing at all.
     func keystroke(_ k: Keystroke) {
         guard !paused else { return }
-        if keyTimes.last.map({ time - $0 >= Self.typingHold }) ?? true { burstStart = time; burstKeys = 0; wpmAt = -1 }
+        if keyTimes.last.map({ time - $0 >= Self.typingHold }) ?? true { burstKeys = 0; wpmAt = -1 }
         if pendingKeys.count < 4 { pendingKeys.append(k) }   // key repeat must not pile up behind the head
         keyTimes.append(time)
         burstKeys += 1
     }
 
     private var typing: Bool { keyTimes.last.map { time - $0 < Self.typingHold } ?? false }
-    /// The rate the readout shows, or nil when she is not typing.
-    var typingWPM: Int? { typing ? shownWPM : nil }
+    /// The rate the readout shows, or nil when she is not typing (or has pressed only a key or two).
+    var typingWPM: Int? { typing && shownWPM > 0 ? shownWPM : nil }
 
     private func endTyping() {
         if burstKeys > 0 { log("typing: \(burstKeys) keys, \(shownWPM) wpm") }
@@ -240,8 +244,11 @@ final class PowerMonitorView: NSButton {
         if !typing { endTyping(); return }
         keyTimes.removeAll { time - $0 > 10 }
         if time - wpmAt >= 0.5 {                            // a number that changes every frame cannot be read
-            let window = min(10, max(2, time - burstStart))
-            shownWPM = min(199, Int((Double(keyTimes.filter { time - $0 <= window }.count) / 5 / (window / 60)).rounded()))
+            // from the spacing of her last 10 s of keys, so it is right from the first word instead of creeping up;
+            // a stray key (space to pause a video) is not typing and shows no rate
+            if keyTimes.count >= 5, let first = keyTimes.first, let last = keyTimes.last, last > first {
+                shownWPM = min(199, Int((Double(keyTimes.count - 1) / (last - first) * 12).rounded()))   // 5 keys a word
+            } else { shownWPM = 0 }
             wpmAt = time
         }
     }
@@ -376,7 +383,7 @@ final class PowerMonitorView: NSButton {
         ("%" as NSString).draw(at: NSPoint(x: x0 + pw + 0.5, y: 5.0),
                                withAttributes: [.font: NSFont.systemFont(ofSize: 9, weight: .semibold),
                                                 .foregroundColor: numColor.withAlphaComponent(0.8)])
-        if typing && !codeBlue { drawWPM(x0); return }       // in code blue the runtime matters more
+        if typingWPM != nil && !codeBlue { drawWPM(x0); return }       // in code blue the runtime matters more
         let small = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
         let line2: String
         if power.onAC { line2 = power.charging ? "charging" : "on mains" }
