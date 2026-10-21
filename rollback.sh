@@ -38,6 +38,13 @@ rm -rf /Applications/LoulouBar.app
 tar -xzf "$ARCHIVE" -C /Applications/
 chmod +x /Applications/LoulouBar.app/Contents/MacOS/LoulouBar
 
+echo "==> restarting ControlStrip"
+# Safety net: swapping a binary that injects a Control Strip item can leave
+# ControlStrip wedged (brightness/volume/Siri all vanish). Restarting it is
+# harmless and respawns in ~2s.
+pkill -x ControlStrip 2>/dev/null
+sleep 2
+
 echo "==> starting"
 launchctl load "$PLIST" 2>/dev/null
 sleep 2

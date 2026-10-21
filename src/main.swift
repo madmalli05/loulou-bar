@@ -89,6 +89,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
 
     private var tick: Timer?
     private var greetTimer: Timer?
+    private var signalSources: [DispatchSourceSignal] = []
 
     func applicationDidFinishLaunching(_ note: Notification) {
         guard TouchBarBridge.isAvailable else {
@@ -113,6 +114,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             self?.horizonView?.needsDisplay = true
         }
 
+        installSignalHandlers()
         observeWakeAndUnlock()
         greet()
 
@@ -120,6 +122,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             self?.onTick()
         }
     }
+
+    /// Release the Control Strip slot before exiting.
+    ///
+    /// CRITICAL: if this process dies while it still has an item injected via
+    /// addSystemTrayItem, ControlStrip can wedge -- brightness, volume, Siri
+    /// and everything else vanish from the right of the bar until ControlStrip
+    /// is restarted. pkill during an update is exactly that case.
+    func teardown() {
+        if let bar = fullBar, isPresented {
+            TouchBarBridge.minimizeFullBar(bar)
+        }
+        TouchBarBridge.setControlStripPresence(kTrayItem, visible: false)
+    }
+
+    func applicationWillTerminate(_ note: Notification) { teardown() }
 
     // MARK: - Control Strip pill
 
@@ -153,6 +170,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     }
 
     // MARK: - Greeting on wake
+
+    /// pkill and launchctl unload send SIGTERM. Default disposition kills us
+    /// instantly with no cleanup, leaving an orphaned Control Strip item.
+    private func installSignalHandlers() {
+        for sig in [SIGTERM, SIGINT] {
+            signal(sig, SIG_IGN)
+            let src = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            src.setEventHandler { [weak self] in
+                self?.teardown()
+                exit(0)
+            }
+            src.resume()
+            signalSources.append(src)
+        }
+    }
 
     private func observeWakeAndUnlock() {
         NSWorkspace.shared.notificationCenter.addObserver(
