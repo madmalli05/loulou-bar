@@ -399,5 +399,28 @@ do {
     check("a sliding line is redrawn all the way", stride(from: ts.scrollFrom, through: ts.scrollTo, by: 1.0 / 60).allSatisfy { vs.changes(at: $0) })
 }
 
+// battery: the timer itself sleeps while nothing moves. Run it as play() does (a tick every 1/60 s, or a jump to
+// stillUntil) and prove, pixel for pixel, that every stretch it sleeps through really is still.
+for (name, st, txt, msgs) in [("welcome + 3 lines", ECGGreetingView.Style.welcome, text, three),
+                              ("defib + sliding note", .defib, text, [ahmad]), ("welcome + long note", .welcome, text, [longNote]),
+                              ("heads-up", .headsUp, headsUp, []), ("long heads-up", .headsUp, headsUpLong, [])] {
+    let v = makeView(st, txt, msgs, at: 0), dur = G.holdTime(st, text: txt, messages: msgs)
+    var t = 0.0, ticks = 0
+    var missed: Double? = nil
+    while t < dur {
+        var next = t + 1.0 / 60
+        if let wake = v.stillUntil(t), wake > t {
+            let still = stripPixels(makeView(st, txt, msgs, at: t))
+            for u in [t + (wake - t) / 3, (t + wake) / 2, wake - 1e-3] where missed == nil {
+                if !samePixels(still, stripPixels(makeView(st, txt, msgs, at: u))) { missed = u }
+            }
+            next = wake
+        }
+        t = min(next, dur); ticks += 1
+    }
+    check("\(name): the timer sleeps while still and misses nothing", missed == nil && ticks < Int(dur * 60),
+          String(format: "(%d ticks instead of %d%@)", ticks, Int(dur * 60), missed.map { String(format: ", missed %.2f s", $0) } ?? ""))
+}
+
 print(failures == 0 ? "\nECG OK" : "\n\(failures) FAILED")
 if failures > 0 { exit(1) }

@@ -103,7 +103,8 @@ final class ECGGreetingView: NSButton {
             // reading, the slide, a moment at the end, fade out.
             let length = over > 0 ? max(3.0, fade + 1.0 + Double(over / scrollSpeed) + 1.2 + fade)
                                   : max(3.0, 0.8 + Double(m.count) / 15)
-            let slot = Slot(start: t, length: length, scrollFrom: t + fade + 1.0, scrollTo: t + length - 1.5)
+            // a line that fits has no slide; if the real strip turns out narrower, it still slides over most of its turn
+            let slot = Slot(start: t, length: length, scrollFrom: t + fade + 1.0, scrollTo: t + length - (over > 0 ? 1.5 : fade))
             t += length
             return slot
         }
@@ -138,6 +139,8 @@ final class ECGGreetingView: NSButton {
     private var loggedMug = false
     private var loggedMessages = false
     private var slots: [Slot] = []
+    /// The messages as they were at play(): the slots are worked out from these, so a later change can't put them out of step.
+    private var lines: [String] = []
     /// When everything is over: the sweep, the reading time and the messages.
     private var total: CFTimeInterval = 0
 
@@ -180,7 +183,9 @@ final class ECGGreetingView: NSButton {
             self.elapsed = min(CACurrentMediaTime() - self.startedAt, dur)   // linear on purpose
             for (when, pulse) in self.schedule where when > before && when <= self.elapsed { self.onPulse?(pulse) }
             if self.changes(at: before) || self.changes(at: self.elapsed) { self.needsDisplay = true }
-            if self.elapsed >= dur { t.invalidate(); self.timer = nil }
+            if self.elapsed >= dur { t.invalidate(); self.timer = nil; return }
+            // nothing moves for a while: sleep until it does instead of ticking 60 times a second for nothing
+            if let wake = self.stillUntil(self.elapsed) { t.fireDate = Date(timeIntervalSinceNow: wake - self.elapsed) }
         }
         RunLoop.main.add(t, forMode: .common)   // a default-mode timer would freeze while a touch is tracked
         timer = t
@@ -196,8 +201,9 @@ final class ECGGreetingView: NSButton {
         loggedMug = false
         loggedMessages = false
         schedule = buildSchedule(in: r)
-        slots = Self.messageSlots(style, text: text, messages: messages)
-        total = Self.holdTime(style, text: text, messages: messages)
+        lines = messages
+        slots = Self.messageSlots(style, text: text, messages: lines)
+        total = Self.holdTime(style, text: text, messages: lines)
     }
 
     /// Jump to a moment (for the preview). No timer, no pulses.
@@ -206,17 +212,30 @@ final class ECGGreetingView: NSButton {
         needsDisplay = true
     }
 
-    /// Whether the picture can differ from the last frame. Only the quiet middle of a message that fits is
-    /// still: the clock keeps ticking there, but nothing is redrawn while a line just sits.
-    /// (Internal: the preview counts redraws with it.)
-    func changes(at t: CFTimeInterval) -> Bool {
-        guard let first = slots.first, t >= first.start + 0.8 else { return true }
-        guard let i = slots.lastIndex(where: { $0.start <= t }) else { return true }
+    /// Whether the picture can differ from the last frame. (Internal: the preview counts redraws with it.)
+    func changes(at t: CFTimeInterval) -> Bool { stillUntil(t) == nil }
+
+    /// If the picture is still at t: when it next moves (the end, if it never does again); nil while it moves.
+    /// Still means a line that just sits (and the heads-up once the mug has landed): the timer sleeps through it.
+    func stillUntil(_ t: CFTimeInterval) -> CFTimeInterval? {
+        if style == .headsUp {
+            guard t >= mugStart + 0.6 else { return nil }                                  // sweep, mug hop
+            let from = Self.duration(style) + 0.8
+            let to = from + Double(Self.overflow(text, style, traceRect(bounds)) / Self.scrollSpeed)
+            if to > from && t < from { return from }
+            if to > from && t <= to + 1.0 / 30 { return nil }                              // a long line sliding
+            return total
+        }
+        guard let i = slots.lastIndex(where: { $0.start <= t }) else { return nil }
         let s = slots[i]
-        if t < s.start + 0.8 { return true }                                               // fade in, heartbeat, nod
-        if i < slots.count - 1 && t > s.start + s.length - Self.fade { return true }      // fade out
-        let slides = Self.overflow(messages[i], style, traceRect(bounds)) > 0
-        return slides && t >= s.scrollFrom && t <= s.scrollTo + 1.0 / 30
+        let last = i == slots.count - 1
+        if t < s.start + 0.8 { return nil }                                                // fade in, heartbeat, nod
+        if !last && t > s.start + s.length - Self.fade { return nil }                      // fade out
+        if Self.overflow(lines[i], style, traceRect(bounds)) > 0 {
+            if t < s.scrollFrom { return s.scrollFrom }
+            if t <= s.scrollTo + 1.0 / 30 { return nil }                                   // sliding
+        }
+        return last ? total : s.start + s.length - Self.fade
     }
 
     /// The ECG itself: the whole view minus the mug's room on the right.
@@ -637,8 +656,8 @@ final class ECGGreetingView: NSButton {
         if i < slots.count - 1 { a *= CGFloat(max(0, min(1, (s.length - t) / Self.fade))) }
         guard a > 0.01 else { return }
         let u = s.scrollTo > s.scrollFrom ? (elapsed - s.scrollFrom) / (s.scrollTo - s.scrollFrom) : 1
-        let over = Self.overflow(messages[i], style, r)
-        drawLine(messages[i], in: r, slide: over * CGFloat(max(0, min(1, u)))) { _ in a }
+        let over = Self.overflow(lines[i], style, r)
+        drawLine(lines[i], in: r, slide: over * CGFloat(max(0, min(1, u)))) { _ in a }
     }
 
     /// The hearts' lub-dub as a message comes up.
