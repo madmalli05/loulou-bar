@@ -8,7 +8,7 @@ import Cocoa
 // ===========================================================================
 
 enum Mode: Int, CaseIterable {
-    case study, horizon, clinical, labs, life
+    case study, horizon, clinical, labs, life, game
     var glyph: String {
         switch self {
         case .study:    return "📚"
@@ -16,6 +16,7 @@ enum Mode: Int, CaseIterable {
         case .clinical: return "💊"
         case .labs:     return "🧪"
         case .life:     return "🌍"
+        case .game:     return "🎮"
         }
     }
 }
@@ -26,6 +27,7 @@ let kPomoBar   = NSTouchBarItem.Identifier("ca.loulou.touchbar.pomobar")
 let kPomoBtn   = NSTouchBarItem.Identifier("ca.loulou.touchbar.pomobtn")
 let kPowerItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.power")
 let kSkyItem   = NSTouchBarItem.Identifier("ca.loulou.touchbar.sky")
+let kGameItem  = NSTouchBarItem.Identifier("ca.loulou.touchbar.game")
 let kGreetItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.greet")
 let kHorizonItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.horizon")
 let kWeightItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.weight")
@@ -62,6 +64,9 @@ let kGreetSlow: Double = {
     if let i = a.firstIndex(of: "--greet-slow"), i + 1 < a.count, let v = Double(a[i + 1]), v >= 1, v <= 6 { return v }
     return 1
 }()
+
+/// --game adds the Mug Run game (🎮) to the mode switcher. Off by default until Ahmad has played it on the real bar.
+let kGame = CommandLine.arguments.contains("--game")
 
 /// --emoji-pill keeps the old emoji in the Control Strip pill instead of the doctor (she is the default since v1.16).
 let kEmojiPill = CommandLine.arguments.contains("--emoji-pill")
@@ -146,6 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     /// notices is old news: no OFF GRID flash for a cut that happened while the bar was closed.
     private var lastRefresh = Date.distantPast
     private var skyView: SkyView?
+    private var gameView: MugRunView?
     private var greetField: NSTextField?
 
     /// When she last left: system sleep, screen sleep or the lock screen, whichever came first.
@@ -432,6 +438,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         case .life:
             return [kModeItem, .fixedSpaceSmall, kGreetItem, .fixedSpaceSmall,
                     kPowerItem, .fixedSpaceSmall, kSkyItem, .flexibleSpace, kCloseItem]
+        case .game:
+            return [kModeItem, .fixedSpaceSmall, kGameItem, .flexibleSpace, kCloseItem]
         }
     }
 
@@ -462,6 +470,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         pomoView?.mascot.paused = !(isPresented && !showingGreeting && mode == .study)
         // the battery monitor sweeps only while the globe bar is what she is looking at
         powerView?.paused = !(isPresented && !showingGreeting && mode == .life)
+        // the game's clock runs only while its bar is what she is looking at (leaving abandons a run)
+        gameView?.paused = !(isPresented && !showingGreeting && mode == .game)
     }
 
     @objc private func closeBar() {
@@ -517,7 +527,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         switch id {
 
         case kModeItem:
-            let seg = NSSegmentedControl(labels: Mode.allCases.map { $0.glyph },
+            let seg = NSSegmentedControl(labels: Mode.allCases.filter { kGame || $0 != .game }.map { $0.glyph },
                                          trackingMode: .selectOne,
                                          target: self, action: #selector(modeChanged(_:)))
             seg.selectedSegment = mode.rawValue
@@ -621,6 +631,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             powerView = v
             item.view = v
             syncMascot()                        // starts it running if its bar is already up
+
+        case kGameItem:
+            let v = MugRunView()
+            v.translatesAutoresizingMaskIntoConstraints = false
+            v.widthAnchor.constraint(equalToConstant: MugRunView.preferredWidth).isActive = true
+            v.heightAnchor.constraint(equalToConstant: MugRunEngine.height).isActive = true
+            gameView = v
+            item.view = v
+            syncMascot()                        // runs only while this bar is up
+            // the real width the bar gave it: a squeeze should show in the log, not be guessed at
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { Log.write("game is \(Int(v.frame.width)) pt wide (asked for \(Int(MugRunView.preferredWidth)))") }
 
         case kSkyItem:
             let v = SkyView()

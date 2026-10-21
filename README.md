@@ -180,6 +180,21 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     are unchanged). `--emoji-pill` brings the old emoji back, `--doctor-reel` plays the reel;
     `--doctor-live` is accepted and ignored. To get the emoji pill for good, roll back:
     `bash ~/Documents/loulou/rollback.sh 1.15` (the doctor is flag-only there, so the emoji is the default).
+  - MUG RUN (src/MugRun.swift, v1.17, `--game`): a sixth mode (🎮) in the mode switcher, hidden unless
+    launched with `--game` (off by default until Ahmad has played it on the real bar). An endless runner:
+    tap to hop pills, syringes, ECG spikes; a mosquito overhead means DON'T hop; faster and denser over
+    the first minute; close calls make the mug gasp; milestone every 100 points; the best score is kept
+    (UserDefaults `mugRunBest`, never ~/Documents). MugRunEngine is pure logic with an injectable random
+    source; MugRunView is the NSButton (hop on touch-down via mouseDown, with the button action as the
+    fallback and a 0.5 s de-dupe; the 60 fps timer is in the .common run-loop modes because a button's
+    touch tracking would otherwise freeze a default-mode timer; it runs only while a run is on, and the
+    whole view is paused when the bar is closed or another mode shows). `bash tools/preview.sh mugrun`
+    PROVES it: collisions, the timing slack (worst +-121 ms at the start, wider at speed: the hop is a
+    floaty 0.46 s because a first draft with 0.33 s left +-45 ms, which no finger can hit), that a PERFECT
+    player never meets an impossible level (40 levels x 240 s), that a human-like player (+-55 ms,
+    2% lapses) survives 79% of the first 15 s and 8% of two minutes, the frame cost (~1.3% of a core
+    at 60 fps, only while playing), both hosts, stills and a GIF. On her Mac:
+    `bash ~/Documents/loulou/mug-run.sh` starts a test instance with the game; `normal-mode.sh` undoes it.
   - Going back: every build is archived on her Mac. `bash ~/Documents/loulou/rollback.sh 1.10`
     reinstalls v1.10 (exercised for real on 2026-10-21); with no argument it lists versions.
   - To test the pomodoro quickly without touching the login agent: unload it,
