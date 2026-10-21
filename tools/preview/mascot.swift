@@ -1,5 +1,7 @@
 import Cocoa
 _ = NSApplication.shared
+// MASCOT_STYLE=heart draws the v1.9 heart, so its stills can be compared pixel-for-pixel with v1.9's
+if ProcessInfo.processInfo.environment["MASCOT_STYLE"] == "heart" { MascotArt.style = .heart }
 
 // ------------------------------------------------------------------ helpers
 func drawTopDown(_ g: NSGraphicsContext, origin: CGPoint, scale s: CGFloat, height h: CGFloat,
@@ -162,6 +164,75 @@ do {
 print(String(format: "orientation check, %d bar states: worst mean pixel difference %.4f / 255 -> %@",
              barRows.count, worstDiff, worstDiff < 1.0 ? "SAME PICTURE ON BOTH HOSTS" : "HOSTS DISAGREE"))
 
+// ------------------------- 2b. head clearance at the hop apex, measured, not eyeballed
+// Draws each pose unclipped on a tall canvas with the feet where the bar puts them (24.5pt down a
+// 28pt bar), and finds the highest painted pixel. Needs >= 1pt of bar above it, or the head is cut.
+do {
+    let sc: CGFloat = 4, cwid: CGFloat = 80, cht: CGFloat = 80, feetY: CGFloat = 24.5, pad: CGFloat = 40
+    var worst = 99.0, worstName = ""
+    let apex: [(String, MascotPose)] = [
+        ("neutral", P { $0.lift = 3.2; $0.squash = -0.4 }),
+        ("happy", P { $0.mood = .happy; $0.lift = 3.2; $0.squash = -0.4 }),
+        ("excited", P { $0.mood = .excited; $0.lift = 3.2; $0.squash = -0.4 }),
+        ("surprised", P { $0.mood = .surprised; $0.lift = 3.2; $0.squash = -0.4 }),
+        ("sleepy", P { $0.mood = .sleepy; $0.lift = 3.2; $0.squash = -0.4 }),
+        ("standing", P { _ in }), ("excited standing", P { $0.mood = .excited })]
+    for (name, pose) in apex {
+        let (b, bg) = newSheet(Int(cwid * sc), Int(cht * sc))
+        NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = bg
+        drawTopDown(bg, origin: .zero, scale: sc, height: cht) {
+            MascotArt.draw(pose, feet: CGPoint(x: cwid / 2, y: pad + feetY), height: 17)
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        var top = Int.max, left = Int.max, right = 0
+        for y in 0..<b.pixelsHigh { for x in 0..<b.pixelsWide {
+            if b.bitmapData![y * b.bytesPerRow + x * 4 + 3] > 128 { top = min(top, y); left = min(left, x); right = max(right, x) }
+        } }
+        let topPt = Double(top) / Double(sc)
+        let clearance = topPt - Double(pad)
+        let leftPt = Double(left) / Double(sc) - Double(cwid) / 2
+        let rightPt = Double(right + 1) / Double(sc) - Double(cwid) / 2
+        if clearance < worst { worst = clearance; worstName = name }
+        let line = String(format: "  %-18@ top edge %5.2f pt below the bar's top   x %+.1f ... %+.1f", name as NSString, clearance, leftPt, rightPt)
+        print(line)
+    }
+    print(String(format: "head clearance at the apex: worst %.2f pt (%@) -> %@  (the shipped v1.9 heart measures -0.50 here, for one frame, and was fine on the real bar)", worst, worstName as NSString, worst >= -0.5 ? "NO WORSE THAN THE HEART" : "WORSE THAN THE HEART"))
+}
+
+// ------------------------- 2c. heart vs mug at the size the Touch Bar really shows (2x pixels, then magnified 3x for the eye)
+do {
+    let states: [(String, PomodoroEngine.Phase, Double, MascotPose)] = [
+        ("idle", .idle, 0, P { _ in }), ("focus, hop", .work, 0.30, P { $0.lift = 3.2; $0.squash = -0.4; $0.look = 0.6 }),
+        ("focus, excited", .work, 0.93, P { $0.mood = .excited; $0.lift = 2.0; $0.squash = -0.25 }),
+        ("break", .rest, 0.4, P { $0.mood = .happy }), ("napping", .idle, 0, P { $0.mood = .asleep; $0.zStep = 1 })]
+    let styles: [(String, MascotStyle)] = [("heart (v1.9)", .heart), ("mug", .mug)]
+    let bw: CGFloat = 330, bh: CGFloat = 28, mag: CGFloat = 3 * 2
+    let colW = bw * mag / 2.2, rowH = bh * mag + 26
+    let W = Int(colW * 2 + 60), H = Int(rowH * CGFloat(states.count) + 20)
+    let (rep, g) = newSheet(W, H)
+    NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = g
+    NSColor(white: 0.06, alpha: 1).setFill(); NSRect(x: 0, y: 0, width: W, height: H).fill()
+    let saved = MascotArt.style
+    for (i, st) in states.enumerated() {
+        let y0 = CGFloat(H) - 10 - CGFloat(i + 1) * rowH + 10
+        for (j, sty) in styles.enumerated() {
+            MascotArt.style = sty.1
+            let v = makeBar(st.1, st.2, st.3)
+            let ox = 20 + CGFloat(j) * (colW + 20)
+            label(st.0 + " - " + sty.0, ox, y0 + bh * mag + 4, size: 12)
+            // only the left part of the bar, where the character is, so it fills the picture
+            drawTopDown(g, origin: CGPoint(x: ox, y: y0), scale: mag, height: bh) {
+                NSBezierPath(rect: NSRect(x: 0, y: 0, width: colW / mag, height: bh)).addClip()
+                NSColor.black.setFill(); NSRect(x: 0, y: 0, width: bw, height: bh).fill()
+                v.draw(v.bounds)
+            }
+        }
+    }
+    MascotArt.style = saved
+    NSGraphicsContext.restoreGraphicsState()
+    try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: outPath.replacingOccurrences(of: ".png", with: "-compare.png")))
+}
+
 // ------------------------- 3. the timeline, in simulated time (battery cost)
 final class World {
     var t = Date(timeIntervalSince1970: 1_800_000_000)
@@ -234,4 +305,4 @@ do { let w = World(); let a = animator(w, seed: 7)
      print(String(format: "  celebration: %d redraws over 6 s, %d confetti left afterwards", frames, a.currentConfetti.count))
      ok = ok && a.currentConfetti.isEmpty }
 print(ok ? "TIMELINE OK: frame rate only for hops, confetti and dashes; silent when asleep or paused" : "TIMELINE TOO BUSY")
-print("wrote \(outPath)\nwrote \(barPath)")
+print("wrote \(outPath)\nwrote \(barPath)\nwrote \(outPath.replacingOccurrences(of: ".png", with: "-compare.png"))")

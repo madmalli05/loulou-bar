@@ -1,7 +1,9 @@
 import Cocoa
 
 // ===========================================================================
-// The heart mascot: a small heart with a face that lives on the pomodoro bar.
+// The mascot: a small character with a face that lives on the pomodoro bar.
+// It is a coffee mug (steam, a coffee-ring top, a handle) and the original heart
+// is still here behind `MascotArt.style`.
 // It rides the leading edge of the fill, blinks, glances around, hops, naps
 // when nothing is happening, gets excited near the end of a session, throws
 // confetti when one finishes and looks sleepy when the battery is low.
@@ -41,7 +43,14 @@ struct ConfettiPiece {
     var age: CGFloat = 0
 }
 
+enum MascotStyle { case heart, mug }
+
 enum MascotArt {
+
+    /// Which character is on the bar. The heart (v1.9) stays in the file: the preview
+    /// harness draws it with MASCOT_STYLE=heart to prove adding the mug changed
+    /// nothing about it, and it is one word to bring back.
+    static var style: MascotStyle = .mug
 
     static let bodyTop    = NSColor(srgbRed: 1.00, green: 0.43, blue: 0.52, alpha: 1)
     static let bodyBottom = NSColor(srgbRed: 0.90, green: 0.21, blue: 0.35, alpha: 1)
@@ -73,6 +82,15 @@ enum MascotArt {
 
     /// Draws the mascot standing with its feet at `feet`. `h` is the body height.
     static func draw(_ pose: MascotPose, feet: CGPoint, height h: CGFloat) {
+        switch style {
+        case .heart:       drawHeart(pose, feet: feet, height: h)
+        case .mug:         drawMug(pose, feet: feet, height: h)
+        }
+    }
+
+    // MARK: - The heart (v1.9)
+
+    private static func drawHeart(_ pose: MascotPose, feet: CGPoint, height h: CGFloat) {
         guard let g = NSGraphicsContext.current?.cgContext else { return }
         let s = h / 0.79
         let c = CGPoint(x: 0, y: -1.6 - 0.45 * s)
@@ -112,17 +130,131 @@ enum MascotArt {
         NSBezierPath(ovalIn: NSRect(x: -0.37 * s, y: c.y - 0.27 * s, width: 0.16 * s, height: 0.09 * s)).fill()
 
         drawFace(pose, centre: c, s: s)
-        if pose.mood == .asleep { drawZ(pose.zStep, centre: c, s: s) }
+        if pose.mood == .asleep { drawZ(pose.zStep, origin: CGPoint(x: 0.56 * s, y: c.y - 0.12 * s)) }
 
         g.restoreGState()
     }
 
+    // MARK: - The coffee mug
+
+    static let mugTop    = NSColor(srgbRed: 1.00, green: 0.98, blue: 0.92, alpha: 1)
+    static let mugBottom = NSColor(srgbRed: 0.92, green: 0.80, blue: 0.66, alpha: 1)
+    static let mugEdge   = NSColor(srgbRed: 0.40, green: 0.22, blue: 0.14, alpha: 0.85)
+    static let coffee    = NSColor(srgbRed: 0.33, green: 0.17, blue: 0.10, alpha: 1)
+
+    /// A chunky mug with a face, steam and a handle. `h` is the nominal body height; the app passes 17
+    /// (the mug itself is a little shorter, so the steam fits under the bar's top edge).
+    /// Centred on x = 0 including the handle.
+    private static func drawMug(_ pose: MascotPose, feet: CGPoint, height h: CGFloat) {
+        guard let g = NSGraphicsContext.current?.cgContext else { return }
+        let k = h / 17
+        let bx: CGFloat = -2.1            // body centre: the handle hangs off the right, this keeps the whole thing centred
+        let half: CGFloat = 7.8           // body half-width
+        let rimY: CGFloat = -13.2         // centre of the opening
+        let bottomY: CGFloat = -1.5
+
+        g.saveGState()
+        g.translateBy(x: feet.x, y: feet.y - pose.lift)
+        g.scaleBy(x: (1 + 0.2 * pose.squash) * k, y: (1 - 0.2 * pose.squash) * k)   // squash and stretch, about the feet
+        g.translateBy(x: bx, y: 0)
+
+        // little feet
+        mugEdge.setFill()
+        for sx in [-1.0, 1.0] as [CGFloat] {
+            NSBezierPath(ovalIn: NSRect(x: sx * 3.8 - 1.8, y: -1.9, width: 3.6, height: 1.9)).fill()
+        }
+
+        // steam: behind everything, so it reads as rising out of the cup
+        drawSteam(pose, rimY: rimY)
+
+        // handle: a ring on the right, behind the body
+        let handle = NSBezierPath()
+        handle.move(to: NSPoint(x: half - 0.5, y: rimY + 2.0))
+        handle.curve(to: NSPoint(x: half - 0.5, y: bottomY - 3.2),
+                     controlPoint1: NSPoint(x: half + 5.2, y: rimY + 1.2),
+                     controlPoint2: NSPoint(x: half + 5.2, y: bottomY - 2.6))
+        handle.lineCapStyle = .round
+        mugEdge.setStroke(); handle.lineWidth = 3.8; handle.stroke()
+        NSColor(srgbRed: 0.96, green: 0.88, blue: 0.76, alpha: 1).setStroke(); handle.lineWidth = 2.4; handle.stroke()
+
+        // body: rounded below, almost square at the top. A light rim lifts it off the purple.
+        let body = NSBezierPath()
+        let r: CGFloat = 5.2
+        body.move(to: NSPoint(x: -half, y: rimY))
+        body.line(to: NSPoint(x: -half, y: bottomY - r))
+        body.curve(to: NSPoint(x: -half + r, y: bottomY), controlPoint1: NSPoint(x: -half, y: bottomY - r * 0.45),
+                   controlPoint2: NSPoint(x: -half + r * 0.45, y: bottomY))
+        body.line(to: NSPoint(x: half - r, y: bottomY))
+        body.curve(to: NSPoint(x: half, y: bottomY - r), controlPoint1: NSPoint(x: half - r * 0.45, y: bottomY),
+                   controlPoint2: NSPoint(x: half, y: bottomY - r * 0.45))
+        body.line(to: NSPoint(x: half, y: rimY))
+        body.close()
+        NSColor.white.withAlphaComponent(0.22).setStroke()
+        body.lineWidth = 1.8; body.lineJoinStyle = .round; body.stroke()
+
+        NSGraphicsContext.saveGraphicsState()
+        body.addClip()
+        let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                              colors: [mugTop.cgColor, mugBottom.cgColor] as CFArray, locations: [0, 1])!
+        g.drawLinearGradient(grad, start: CGPoint(x: 0, y: rimY), end: CGPoint(x: 0, y: bottomY), options: [])
+        NSGraphicsContext.restoreGraphicsState()
+        mugEdge.setStroke(); body.lineWidth = 0.7; body.stroke()
+
+        // the opening, seen a little from above: a cream lip around dark coffee
+        let lip = NSBezierPath(ovalIn: NSRect(x: -half, y: rimY - 1.7, width: 2 * half, height: 3.4))
+        mugEdge.setStroke(); lip.lineWidth = 0.7
+        mugTop.setFill(); lip.fill(); lip.stroke()
+        coffee.setFill()
+        NSBezierPath(ovalIn: NSRect(x: -half + 1.0, y: rimY - 1.15, width: 2 * half - 2.0, height: 2.3)).fill()
+        NSColor(srgbRed: 0.72, green: 0.46, blue: 0.28, alpha: 0.9).setFill()
+        NSBezierPath(ovalIn: NSRect(x: -half + 2.1, y: rimY - 0.75, width: 2.6, height: 0.8)).fill()   // a glint on the coffee
+
+        // glossy highlight down the left side
+        NSColor.white.withAlphaComponent(0.5).setFill()
+        NSBezierPath(roundedRect: NSRect(x: -half + 1.0, y: rimY + 3.0, width: 1.1, height: 3.6), xRadius: 0.55, yRadius: 0.55).fill()
+
+        drawFace(pose, centre: CGPoint(x: 0, y: -6.6), s: 18.5, eyeBoost: 1.12, blushX: 0.30)
+        if pose.mood == .asleep { drawZ(pose.zStep, origin: CGPoint(x: half + 1.4, y: rimY - 1.5)) }
+
+        g.restoreGState()
+    }
+
+    /// Two wisps that rise and sway. Fewer when it is sleepy; none when it is asleep (the Z takes over).
+    private static func drawSteam(_ pose: MascotPose, rimY: CGFloat) {
+        let wisps: [(x: CGFloat, h: CGFloat, lean: CGFloat)]
+        switch pose.mood {
+        case .asleep:   return
+        case .sleepy:   wisps = [(0.4, 1.8, 0.5)]
+        case .excited:  wisps = [(-3.0, 2.9, -1.2), (0.0, 3.2, 1.0), (3.0, 2.7, -1.0)]
+        case .happy:    wisps = [(-2.4, 2.9, -1.1), (1.6, 3.2, 1.1)]
+        case .surprised: wisps = [(-2.4, 3.2, -0.4), (1.6, 3.2, 0.4)]
+        case .neutral:  wisps = [(-2.2, 2.8, -1.0), (1.8, 3.1, 1.0)]
+        }
+        let sway = pose.look * 0.5
+        for w in wisps {
+            let p = NSBezierPath()
+            let y0 = rimY - 1.9
+            p.move(to: NSPoint(x: w.x, y: y0))
+            p.curve(to: NSPoint(x: w.x + sway, y: y0 - w.h),
+                    controlPoint1: NSPoint(x: w.x + w.lean * 1.6, y: y0 - w.h * 0.35),
+                    controlPoint2: NSPoint(x: w.x - w.lean * 1.6, y: y0 - w.h * 0.7))
+            p.lineCapStyle = .round
+            NSColor(srgbRed: 0.30, green: 0.18, blue: 0.40, alpha: 0.45).setStroke()   // a thin dark edge so it shows on white too
+            p.lineWidth = 2.5; p.stroke()
+            NSColor.white.withAlphaComponent(0.95).setStroke()
+            p.lineWidth = 1.6; p.stroke()
+        }
+    }
+
     // MARK: - Face
 
-    private static func drawFace(_ pose: MascotPose, centre c: CGPoint, s: CGFloat) {
+    /// `s` scales the whole face; `eyeBoost` and `blushX` let a smaller body keep readable eyes
+    /// and cheeks that stay on it. The defaults are the heart's.
+    private static func drawFace(_ pose: MascotPose, centre c: CGPoint, s: CGFloat,
+                                 eyeBoost: CGFloat = 1, blushX: CGFloat = 0.32) {
         let eyeY = c.y - 0.03 * s
         let ex = 0.20 * s
-        let r = 0.078 * s
+        let r = 0.078 * s * eyeBoost
         let look = pose.look * 0.045 * s
 
         // eyes
@@ -182,7 +314,7 @@ enum MascotArt {
         // blush
         blush.setFill()
         for sx in [-1.0, 1.0] as [CGFloat] {
-            NSBezierPath(ovalIn: NSRect(x: sx * 0.32 * s - 0.085 * s + look * 0.4, y: c.y + 0.07 * s,
+            NSBezierPath(ovalIn: NSRect(x: sx * blushX * s - 0.085 * s + look * 0.4, y: c.y + 0.07 * s,
                                         width: 0.17 * s, height: 0.09 * s)).fill()
         }
 
@@ -236,7 +368,7 @@ enum MascotArt {
     }
 
     /// A Z that drifts up and fades over four steps: stop-motion, not a loop.
-    private static func drawZ(_ step: Int, centre c: CGPoint, s: CGFloat) {
+    private static func drawZ(_ step: Int, origin: CGPoint) {
         let frames: [(CGFloat, CGFloat, CGFloat, CGFloat)] = [   // dx, dy, font size, alpha
             (0.0, 0.0, 6.0, 0.95), (1.6, -2.4, 7.0, 0.9), (3.2, -4.8, 8.0, 0.8), (4.6, -7.0, 8.0, 0.35)
         ]
@@ -245,7 +377,7 @@ enum MascotArt {
             .font: NSFont.systemFont(ofSize: f.2, weight: .bold),
             .foregroundColor: NSColor.white.withAlphaComponent(f.3)
         ]
-        ("z" as NSString).draw(at: NSPoint(x: 0.56 * s + f.0, y: c.y - 0.12 * s + f.1), withAttributes: attrs)
+        ("z" as NSString).draw(at: NSPoint(x: origin.x + f.0, y: origin.y + f.1), withAttributes: attrs)
     }
 
     // MARK: - Confetti

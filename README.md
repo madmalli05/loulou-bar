@@ -20,7 +20,7 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     src/ECG.swift              the heartbeat greeting
     src/Log.swift              ~/Library/Logs/LoulouBar.log
     src/Sky.swift              two-city sky: Beirut + Montreal, real sun/moon, tap for times
-    src/Mascot.swift           the mascot's drawing: a pose in, pixels out (no state, no clock)
+    src/Mascot.swift           the mascot's drawing (a coffee mug; the v1.9 heart is behind MascotArt.style): a pose in, pixels out (no state, no clock)
     src/MascotAnimator.swift   its timeline: event-driven, injectable clock, pausable
     tools/preview.sh           render a view offscreen before deploying (bash tools/preview.sh sky)
 
@@ -107,7 +107,19 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     calls syncMascot() on open, close and mode change. tools/preview/mascot.swift
     simulates the whole timeline in virtual time and fails if it gets busy.
   - The pomodoro bar is only 28pt tall, so nothing in it may be tall: a hop is
-    3pt and the head still has to clear the top edge (tools measure this).
+    3pt and the head still has to clear the top edge. `tools/preview.sh mascot`
+    measures the highest painted pixel at the hop apex for every mood (the shipped
+    v1.9 heart is -0.5pt there for a single frame; the mug is +0.5pt).
+  - Picking a mascot: it has to be a FILLED, chunky shape (the face needs room, and
+    it must read at ~20pt tall on a 2x display). A stethoscope was tried in v1.10
+    and dropped: faithfully drawn it is mostly thin tube (Apple's own stethoscope
+    emoji at 20pt is a thin line drawing), and the chunky version needed a ~25pt-wide
+    U + tube loop + disc. A first attempt with a disc and two short ear tubes read
+    as an alien sprout, not a stethoscope: the recognisable part is the big U with
+    ear tips and the tube winding down to the disc. The mug (filled, steam, handle,
+    face on the cup) reads instantly. Switch with MascotArt.style = .heart / .mug;
+    MASCOT_STYLE=heart bash tools/preview.sh mascot proves the heart is unchanged
+    (the character sheet must be pixel-identical to v1.9's).
     Preview clipped to the real view bounds, or confetti and heads that are cut
     off in the real bar look fine in the still.
   - To test the pomodoro quickly without touching the login agent: unload it,
