@@ -1,0 +1,11 @@
+# Loulou's deadlines — one per line:  YYYY-MM-DD  Title
+# Edit freely in TextEdit; the Touch Bar picks up changes instantly.
+# Lines starting with # are ignored.
+
+2026-10-23  Case Presentation — Gen Surg
+2026-10-26  Pathology Lecture Quiz
+2026-10-29  Call Shift (overnight)
+2026-11-03  Rotation Eval — Surgery
+2026-11-18  OSCE
+2026-11-16  Pharmacology Midterm
+2026-12-01  Logbook submission
