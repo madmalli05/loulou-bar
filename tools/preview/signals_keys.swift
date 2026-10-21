@@ -9,7 +9,8 @@ _ = NSApplication.shared
 //   - note parsing, the pending rules, ETag / offline cache, and that no log line carries a character or a URL
 // Writes a timeline still of a simulated session (through a bottom-up AND a top-down host, compared).
 //   bash tools/preview.sh signals_keys out.png          checks + still
-//   bash tools/preview.sh signals_keys out.png live     the real tap for 20 s: kinds and stats only, never characters
+//   LIVE=1 bash tools/preview.sh signals_keys out.png   the real tap for 20 s: kinds and stats only, never characters
+//   (or `live` as argv[2], once preview.sh passes extra arguments on; today it passes only out.png)
 
 func newSheet(_ w: Int, _ h: Int) -> (NSBitmapImageRep, NSGraphicsContext) {
     let r = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h, bitsPerSample: 8, samplesPerPixel: 4,
@@ -43,7 +44,7 @@ let outPath = CommandLine.arguments[1]
 // ===========================================================================
 // LIVE: the real tap for 20 s. Prints kinds and numbers only.
 // ===========================================================================
-if CommandLine.arguments.count > 2 && CommandLine.arguments[2] == "live" {
+if (CommandLine.arguments.count > 2 && CommandLine.arguments[2] == "live") || ProcessInfo.processInfo.environment["LIVE"] == "1" {
     let kw = KeyWatch()
     kw.log = { print("log: \($0)") }
     var keys = 0
@@ -197,10 +198,14 @@ do {
     for k in 0..<4 { s.key(.backspace, printable: false, at: 20 + 0.6 * Double(k)) }
     check("4 backspaces over 1.8 s: no burst", s.times(.backspaceBurst).count == 1)
     for k in 0..<8 { s.key(.backspace, printable: false, at: 30 + 0.1 * Double(k)) }
-    check("8 quick backspaces: two bursts", s.times(.backspaceBurst).count == 3)
+    check("8 quick backspaces: one burst (one per run)", s.times(.backspaceBurst).count == 2)
     s.key(.backspace, printable: false, at: 40)
     for k in 1...5 { s.key(.backspace, printable: false, repeating: true, at: 40 + 0.08 * Double(k)) }
-    check("holding backspace down counts", s.times(.backspaceBurst).count == 4)
+    check("holding backspace down counts", s.times(.backspaceBurst).count == 3)
+    for k in 1...120 { s.key(.backspace, printable: false, repeating: true, at: 40.4 + 0.03 * Double(k)) }
+    check("held 4 s in all at the fastest key repeat: still that one burst", s.times(.backspaceBurst).count == 3)
+    for k in 0..<4 { s.key(.backspace, printable: false, at: 46 + 0.2 * Double(k)) }
+    check("a new run after a 1.5 s break: a new burst", s.times(.backspaceBurst).count == 4)
 }
 func message(_ chars: Int, _ s: inout Sim) { for _ in 0..<chars { s.t += 0.15; s.key(.letter("a")) }; s.t += 0.2; s.key(.enter, printable: false) }
 do {
@@ -352,6 +357,8 @@ check("capped at 140 at a word, with an ellipsis", capped.count <= 140 && capped
       "(\(capped.count) chars: …\(capped.suffix(24)))")
 let exact = String(repeating: "x", count: 140)
 check("exactly 140 is kept whole", NoteFetcher.parse(exact) == exact)
+check("a word ending at character 139 is kept", NoteFetcher.parse(String(repeating: "abcd ", count: 40))
+      == String(repeating: "abcd ", count: 27) + "abcd…")
 let oneWord = String(repeating: "y", count: 200)
 check("one 200-character word is cut hard", NoteFetcher.parse(oneWord)!.count == 140)
 check("identity is stable and differs between texts",
@@ -376,11 +383,13 @@ notes.onNew = { announced.append($0) }
 check("nothing yet", notes.text == nil && notes.pending == nil)
 notes.receive(raw: gist)
 check("a new note is announced and pending", announced.count == 1 && notes.pending == announced[0])
-notes.markShown(); notes.markShown()
+notes.markShown(); clock += 20; notes.markShown(); clock += 20; notes.markShown()
+check("wake, unlock and screen-on greetings within a minute count once", defaults.integer(forKey: "noteShown") == 1)
+clock += 3600; notes.markShown()
 check("still pending after 2 greetings", notes.pending != nil)
-notes.markShown()
+clock += 3600; notes.markShown()
 check("not pending after 3 greetings", notes.pending == nil && notes.text != nil)
-notes.markShown()
+clock += 3600; notes.markShown()
 check("markShown with nothing pending is a no-op", defaults.integer(forKey: "noteShown") == 3)
 notes.receive(raw: "# a new comment for me\n" + gist + "\n\n  ")
 check("same text (new comments, spacing) is not announced again", announced.count == 1 && notes.pending == nil)
@@ -433,7 +442,10 @@ let allNoteLogs = noteLogs.joined(separator: "\n")
 check("no log line carries a URL or a note's words",
       !allNoteLogs.contains("http") && !allNoteLogs.contains("gist") && !allNoteLogs.contains("A+") && !allNoteLogs.contains("Friday"),
       "(\(noteLogs.count) lines, e.g. \"\(noteLogs.first ?? "")\")")
-check("the default session: ephemeral, 15 s", requests.first?.url?.host == "gist.githubusercontent.com")
+let cfg = NoteFetcher.session.configuration
+check("the real session: 15 s, no URL cache, waits for Wi-Fi after a wake",
+      cfg.timeoutIntervalForRequest == 15 && cfg.timeoutIntervalForResource == 15 && cfg.waitsForConnectivity
+      && cfg.requestCachePolicy == .reloadIgnoringLocalCacheData && requests.first?.url?.host == "gist.githubusercontent.com")
 defaults.removePersistentDomain(forName: suite)
 
 // ===========================================================================

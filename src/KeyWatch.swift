@@ -117,6 +117,7 @@ struct TypingRhythm {
     private var fireSince: TimeInterval?
     private var sinceSend = 0                      // printable keys since the last Enter or pause
     private var backspaces: [TimeInterval] = []    // the last few, within the burst window
+    private var burstFired = false                 // this run of backspaces has had its burst
 
     /// Printable keys of the last 10 s, in a fixed ring (no allocation per key; 256 is ~300 wpm).
     private var ring = [TimeInterval](repeating: 0, count: 256)
@@ -137,9 +138,12 @@ struct TypingRhythm {
         let t = e.time
         var out = tick(at: t)
         if e.kind == .backspace {
+            // One burst per run of backspaces: holding Delete repeats ~10-30 times a second, and that is one
+            // moment for the mug, not one every 4 repeats. A run ends with a 1.5 s break from Delete.
+            if let prev = backspaces.last, t - prev > Self.burstWindow { burstFired = false }
             backspaces.append(t)
             backspaces.removeAll { $0 <= t - Self.burstWindow }
-            if backspaces.count >= Self.burstCount { out.append(.backspaceBurst); backspaces.removeAll(keepingCapacity: true) }
+            if !burstFired && backspaces.count >= Self.burstCount { out.append(.backspaceBurst); burstFired = true }
         }
         // Holding a key down is not typing (a held backspace still counts towards a burst above).
         let typed = e.printable || e.kind == .backspace || e.kind == .enter
@@ -218,6 +222,10 @@ final class KeyWatch {
     private var permissionTimer: Timer?
     private var fake: Timer?
     private var chars = [UniChar](repeating: 0, count: 4)
+    private var refusalLogged = false
+
+    // The tap holds this object unretained: never let it outlive us.
+    deinit { stop() }
 
     /// Password fields block every tap; worth knowing when reading the log.
     var isSecureInput: Bool { IsSecureEventInputEnabled() }
@@ -239,6 +247,7 @@ final class KeyWatch {
                   self.startTap() else { return }
             self.permissionTimer?.invalidate(); self.permissionTimer = nil
         }
+        t.tolerance = 10                                    // no hurry: let macOS batch this wake-up
         RunLoop.main.add(t, forMode: .common)
         permissionTimer = t
     }
@@ -246,6 +255,7 @@ final class KeyWatch {
     func stop() {
         permissionTimer?.invalidate(); permissionTimer = nil
         due?.invalidate(); due = nil
+        fake?.invalidate(); fake = nil
         if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
         if let tap { CGEvent.tapEnable(tap: tap, enable: false); CFMachPortInvalidate(tap) }
         tap = nil; source = nil
@@ -257,7 +267,8 @@ final class KeyWatch {
         guard let t = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly,
                                         eventsOfInterest: mask, callback: keyTapCallback,
                                         userInfo: Unmanaged.passUnretained(self).toOpaque()) else {
-            log("keys: event tap refused (Input Monitoring not active yet)")
+            // once: the 60 s retry must not fill the log if macOS wants a relaunch first
+            if !refusalLogged { refusalLogged = true; log("keys: event tap refused (Input Monitoring not active yet)") }
             return false
         }
         let s = CFMachPortCreateRunLoopSource(nil, t, 0)

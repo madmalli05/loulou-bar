@@ -36,11 +36,13 @@ final class NoteFetcher {
     private var timer: Timer?
     private var inFlight = false
     private var lastErrorLog: Date?
+    private var lastShown: Date?
 
-    private static let session: URLSession = {
+    static let session: URLSession = {
         let c = URLSessionConfiguration.ephemeral
         c.timeoutIntervalForRequest = 15
         c.timeoutIntervalForResource = 15
+        c.waitsForConnectivity = true      // on wake Wi-Fi takes a few seconds to come back: wait (up to 15 s), don't fail
         c.requestCachePolicy = .reloadIgnoringLocalCacheData     // the ETag below does the caching
         return URLSession(configuration: c)
     }()
@@ -65,9 +67,11 @@ final class NoteFetcher {
         return t
     }
 
-    /// A greeting showed the pending note.
+    /// A greeting showed the pending note. Wake, unlock and the screen coming on can each greet within seconds of
+    /// one another; that is one return to the laptop, so calls within a minute count once.
     func markShown() {
-        guard pending != nil else { return }
+        guard pending != nil, lastShown.map({ now().timeIntervalSince($0) >= 60 }) ?? true else { return }
+        lastShown = now()
         let n = defaults.integer(forKey: Key.shown) + 1
         defaults.set(n, forKey: Key.shown)
         log("note: shown \(n) of \(Self.showings)")
@@ -84,9 +88,10 @@ final class NoteFetcher {
         guard !words.isEmpty else { return nil }
         let s = words.joined(separator: " ")
         guard s.count > maxLength else { return s }
-        let cut = s.prefix(maxLength - 1)                       // room for the ellipsis
-        let word = cut.lastIndex(of: " ").map { cut[..<$0] } ?? cut
-        return word.trimmingCharacters(in: .whitespaces) + "…"
+        // The last space within 140 ends at most 139 characters of whole words, leaving room for the ellipsis.
+        let cut = s.prefix(maxLength)
+        let word = cut.lastIndex(of: " ").map { cut[..<$0] } ?? cut.dropLast()
+        return String(word) + "…"
     }
 
     /// Stable across launches (Swift's own hashValue is not).
