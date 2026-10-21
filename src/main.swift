@@ -57,9 +57,10 @@ let kGreetSlow: Double = {
 /// `--no-game` hides it; `--game`, from the test phase, is accepted and ignored.
 let kGame = !CommandLine.arguments.contains("--no-game")
 
-/// --idle-helix: leave the open bar untouched for a while (no session or game running) and it settles into a
-/// slowly turning DNA helix; a tap replicates it, then the bar wakes. Off by default until Ahmad has seen it.
-let kIdleHelix = CommandLine.arguments.contains("--idle-helix")
+/// The DNA helix idle screen (default since v1.19): leave the open bar untouched for a while (no session or game
+/// running) and it settles into a slowly turning helix; a tap replicates it, then the bar wakes.
+/// `--no-idle-helix` turns it off; `--idle-helix`, from the test phase, is accepted and ignored.
+let kIdleHelix = !CommandLine.arguments.contains("--no-idle-helix")
 /// --idle-seconds N: how long untouched before the helix appears (default 45; short for testing).
 let kIdleSeconds: TimeInterval = {
     let a = CommandLine.arguments
@@ -67,9 +68,9 @@ let kIdleSeconds: TimeInterval = {
     return 45
 }()
 
-/// --scroll-modes turns the mode switcher into a horizontal slide (a scrubber, like the labs), so six modes
-/// stop crowding every bar. Off by default until Ahmad has tried it on the real bar; then it becomes the default.
-let kScrollModes = CommandLine.arguments.contains("--scroll-modes")
+/// The mode switcher is a horizontal slide (a scrubber, like the labs) since v1.19, so six modes stop crowding every
+/// bar. `--classic-modes` brings back the old row of cells; `--scroll-modes`, from the test phase, is ignored.
+let kScrollModes = !CommandLine.arguments.contains("--classic-modes")
 
 /// --emoji-pill keeps the old emoji in the Control Strip pill instead of the doctor (she is the default since v1.16).
 let kEmojiPill = CommandLine.arguments.contains("--emoji-pill")

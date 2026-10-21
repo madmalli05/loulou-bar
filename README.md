@@ -210,6 +210,11 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     isPresented (stale when the system closes the bar) it requires NSTouchBar.isVisible, and logs
     "idle: held back" when that stops it. `bash tools/preview.sh helix` checks cost, both hosts, and that
     the slid image is the same picture as the full drawing (exact at t = 0, nowhere near a flipped one).
+  - DEFAULT SINCE v1.19 (Ahmad's go after trying both on the real bar): the mode slide (190pt) and the helix
+    idle screen (45 s untouched). `--classic-modes` brings back the old switcher, `--no-idle-helix` turns the
+    helix off; `--idle-seconds N` still changes the wait. Real-bar log evidence from the test: the strip and the
+    game got their full widths, the helix appeared and woke as designed, and "idle: held back" fired whenever
+    the bar had already been put away.
   - Going back: every build is archived on her Mac. `bash ~/Documents/loulou/rollback.sh 1.10`
     reinstalls v1.10 (exercised for real on 2026-10-21); with no argument it lists versions.
   - To test the pomodoro quickly without touching the login agent: unload it,
