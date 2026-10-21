@@ -63,6 +63,10 @@ let kGreetSlow: Double = {
     return 1
 }()
 
+/// --doctor-reel puts the doctor in the Control Strip pill instead of the emoji, and plays her whole reel on a loop
+/// (the test phase: see every behaviour). Without it the pill is exactly what it always was.
+let kDoctorReel = CommandLine.arguments.contains("--doctor-reel")
+
 /// --always-defib makes EVERY greeting (wake, unlock, login) the defibrillator one. For demos.
 let kAlwaysDefib = CommandLine.arguments.contains("--always-defib")
 
@@ -99,6 +103,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
 
     private var trayItem: NSCustomTouchBarItem!
     private var trayButton: NSButton!
+    private var doctorPill: DoctorPill?
     private var trayWidth: NSLayoutConstraint!
 
     private var fullBar: NSTouchBar?
@@ -191,13 +196,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
 
     private func buildTray() {
         trayItem = NSCustomTouchBarItem(identifier: kTrayItem)
-        trayButton = NSButton(title: pillGlyph(), target: self, action: #selector(trayTapped))
-        trayButton.bezelColor = Palette.accent
-        trayButton.font = .systemFont(ofSize: 16, weight: .medium)
-        trayButton.translatesAutoresizingMaskIntoConstraints = false
-        trayWidth = trayButton.widthAnchor.constraint(equalToConstant: 42)
-        trayWidth.isActive = true
-        trayItem.view = trayButton
+        if kDoctorReel {
+            let pill = DoctorPill()
+            pill.target = self
+            pill.action = #selector(trayTapped)
+            pill.translatesAutoresizingMaskIntoConstraints = false
+            pill.widthAnchor.constraint(equalToConstant: DoctorPill.preferredSize.width).isActive = true
+            pill.heightAnchor.constraint(equalToConstant: DoctorPill.preferredSize.height).isActive = true
+            trayButton = pill
+            doctorPill = pill
+            trayItem.view = pill
+            pill.director.onSegment = { Log.write("doctor: \($0)") }
+            pill.director.paused = false
+            pill.director.play(DoctorDirector.reel)
+        } else {
+            trayButton = NSButton(title: pillGlyph(), target: self, action: #selector(trayTapped))
+            trayButton.bezelColor = Palette.accent
+            trayButton.font = .systemFont(ofSize: 16, weight: .medium)
+            trayButton.translatesAutoresizingMaskIntoConstraints = false
+            trayWidth = trayButton.widthAnchor.constraint(equalToConstant: 42)
+            trayWidth.isActive = true
+            trayItem.view = trayButton
+        }
         TouchBarBridge.addToControlStrip(trayItem)
     }
 
@@ -291,6 +311,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         DistributedNotificationCenter.default().addObserver(
             forName: NSNotification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main
         ) { [weak self] _ in self?.greet() }
+
+        // The doctor stands still (no ticks at all) while the display is asleep.
+        for (name, asleep) in [(NSWorkspace.screensDidSleepNotification, true), (NSWorkspace.screensDidWakeNotification, false)] {
+            NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.doctorPill?.director.paused = asleep
+            }
+        }
 
         // Remember when she left, so a long absence can be told from a quick one.
         for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification] {
@@ -609,7 +636,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
 
     private func onTick() {
         pomo.update()
-        trayButton.title = pillGlyph()
+        if doctorPill == nil { trayButton.title = pillGlyph() }      // the doctor draws herself
         if isPresented { refresh() }
         // NO periodic Control Strip re-claim. v1.2 re-asserted the slot every
         // 5s to win it back from Apple's Now Playing widget -- and won, which

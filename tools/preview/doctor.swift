@@ -131,39 +131,57 @@ do {
     try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: outPath.replacingOccurrences(of: ".png", with: "-walk.png")))
 }
 
-// ---- an animated tour of his day (scripted here; the real animator will choose these on its own)
-do {
-    struct Seg { let a: DoctorActivity; let secs: Double; let from: CGFloat; let to: CGFloat; let facing: CGFloat; var day: DayPart = .afternoon; var coffee = true }
-    let tour: [Seg] = [
-        Seg(a: .wave, secs: 2.4, from: 33, to: 33, facing: 1, day: .morning),
-        Seg(a: .walk, secs: 2.2, from: 33, to: 52, facing: 1, day: .morning),
-        Seg(a: .walk, secs: 3.0, from: 52, to: 14, facing: -1, day: .morning),
-        Seg(a: .study, secs: 6.5, from: 20, to: 20, facing: 1),
-        Seg(a: .patient, secs: 9.5, from: 34.5, to: 34.5, facing: 1),
-        Seg(a: .wallSit, secs: 6.0, from: 9, to: 9, facing: 1),
-        Seg(a: .cheer, secs: 2.8, from: 33, to: 33, facing: 1),
-        Seg(a: .sleep, secs: 5.0, from: 33, to: 33, facing: 1, day: .night),
-    ]
-    let fps = 12.0, sc: CGFloat = 5
-    let total = tour.reduce(0) { $0 + $1.secs }
-    let dest = CGImageDestinationCreateWithURL(URL(fileURLWithPath: outPath.replacingOccurrences(of: ".png", with: "-tour.gif")) as CFURL,
-                                               UTType.gif.identifier as CFString, Int(total * fps), nil)!
-    CGImageDestinationSetProperties(dest, [kCGImagePropertyGIFDictionary as String: [kCGImagePropertyGIFLoopCount as String: 0]] as CFDictionary)
-    for seg in tour {
-        let n = Int(seg.secs * fps)
-        for k in 0..<n {
-            let t = Double(k) / fps
-            let x = seg.from + (seg.to - seg.from) * CGFloat(t / seg.secs)
-            var f = F(seg.a, t: t, x: x, facing: seg.facing, day: seg.day, coffee: seg.coffee)
-            f.blink = (Int(t * 12) % 41 == 40) ? 1 : 0
-            let (rep, g) = newSheet(Int(pillW * sc) + 30, Int(pillH * sc) + 30)
-            NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = g
-            NSColor.black.setFill(); NSRect(x: 0, y: 0, width: rep.pixelsWide, height: rep.pixelsHigh).fill()
-            drawTopDown(g, origin: CGPoint(x: 15, y: 15), scale: sc, height: pillH) { drawPill(f) }
-            NSGraphicsContext.restoreGraphicsState()
-            CGImageDestinationAddImage(dest, rep.cgImage!, [kCGImagePropertyGIFDictionary as String: [kCGImagePropertyGIFDelayTime as String: 1.0 / fps]] as CFDictionary)
+// ---- the real director, in virtual time: what she does, how often the pill redraws, and an animated GIF of the reel
+final class World {
+    var t = Date(timeIntervalSince1970: 1_800_000_000)
+    var queue: [(Date, () -> Void)] = []
+    func schedule(_ d: TimeInterval, _ f: @escaping () -> Void) { queue.append((t.addingTimeInterval(d), f)) }
+    func run(to target: Date) {
+        while let i = queue.indices.min(by: { queue[$0].0 < queue[$1].0 }), queue[i].0 <= target {
+            let (when, f) = queue.remove(at: i); t = when; f()
         }
+        t = target
+    }
+}
+do {
+    let reelLength = DoctorDirector.reel.reduce(0) { $0 + $1.seconds }
+    // 1. what she does, and what it costs
+    let w = World(); let d = DoctorDirector()
+    d.now = { w.t }; d.schedule = { w.schedule($0, $1) }
+    var redraws = 0; var names: [String] = []
+    d.onChange = { redraws += 1 }; d.onSegment = { names.append($0) }
+    d.paused = false; d.play(DoctorDirector.reel)
+    let start = w.t
+    w.run(to: start.addingTimeInterval(reelLength * 2))
+    print(String(format: "reel: %d activities, %.1f s per round; over two rounds: %d redraws = %.0f per minute", DoctorDirector.reel.count, reelLength, redraws, Double(redraws) / (reelLength * 2 / 60)))
+    print("  order: " + names.prefix(DoctorDirector.reel.count).joined(separator: "  >  "))
+    let kinds = Set(DoctorDirector.reel.map { "\($0.activity)" })
+    print("  every activity is in the reel: \(kinds.sorted().joined(separator: ", ")) -> \(kinds.count == 8 ? "ALL 8" : "MISSING SOME")")
+    // paused (display asleep): must cost nothing at all
+    d.paused = true
+    let before = redraws
+    w.run(to: w.t.addingTimeInterval(600))
+    print("  paused (display asleep) for 10 minutes: \(redraws - before) redraws -> \(redraws == before ? "SILENT" : "NOT SILENT")")
+
+    // 2. the GIF, sampled from the director's own frames at 10 fps
+    let fps = 10.0, sc: CGFloat = 4
+    let w2 = World(); let d2 = DoctorDirector()
+    d2.now = { w2.t }; d2.schedule = { w2.schedule($0, $1) }
+    d2.paused = false; d2.play(DoctorDirector.reel)
+    let t0 = w2.t
+    let n = Int(reelLength * fps)
+    let dest = CGImageDestinationCreateWithURL(URL(fileURLWithPath: outPath.replacingOccurrences(of: ".png", with: "-reel.gif")) as CFURL,
+                                               UTType.gif.identifier as CFString, n, nil)!
+    CGImageDestinationSetProperties(dest, [kCGImagePropertyGIFDictionary as String: [kCGImagePropertyGIFLoopCount as String: 0]] as CFDictionary)
+    for i in 0..<n {
+        w2.run(to: t0.addingTimeInterval(Double(i) / fps))
+        let (rep, g) = newSheet(Int(pillW * sc) + 30, Int(pillH * sc) + 30)
+        NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = g
+        NSColor.black.setFill(); NSRect(x: 0, y: 0, width: rep.pixelsWide, height: rep.pixelsHeight).fill()
+        drawTopDown(g, origin: CGPoint(x: 15, y: 15), scale: sc, height: pillH) { drawPill(d2.frame) }
+        NSGraphicsContext.restoreGraphicsState()
+        CGImageDestinationAddImage(dest, rep.cgImage!, [kCGImagePropertyGIFDictionary as String: [kCGImagePropertyGIFDelayTime as String: 1.0 / fps]] as CFDictionary)
     }
     CGImageDestinationFinalize(dest)
 }
-print("wrote \(outPath), -strip.png and -tour.gif")
+print("wrote \(outPath), -strip.png, -walk.png and -reel.gif")

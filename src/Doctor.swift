@@ -54,8 +54,9 @@ enum DoctorArt {
     static let coatBot   = NSColor(srgbRed: 0.83, green: 0.86, blue: 0.97, alpha: 1)
     static let scrub     = NSColor(srgbRed: 0.16, green: 0.70, blue: 0.72, alpha: 1)
     static let scrubDark = NSColor(srgbRed: 0.09, green: 0.48, blue: 0.58, alpha: 1)
-    static let capTop    = NSColor(srgbRed: 0.60, green: 0.96, blue: 0.88, alpha: 1)
-    static let capBot    = NSColor(srgbRed: 0.27, green: 0.78, blue: 0.74, alpha: 1)
+    static let hairTop   = NSColor(srgbRed: 0.55, green: 0.34, blue: 0.22, alpha: 1)    // brunette
+    static let hairBot   = NSColor(srgbRed: 0.30, green: 0.17, blue: 0.11, alpha: 1)
+    static let scrunchie = NSColor(srgbRed: 0.48, green: 0.93, blue: 0.85, alpha: 1)    // the mint touch
     static let steth     = NSColor(srgbRed: 0.08, green: 0.45, blue: 0.62, alpha: 1)
     static let blush     = NSColor(srgbRed: 1.0, green: 0.60, blue: 0.70, alpha: 0.75)
     static let faceInk   = NSColor(srgbRed: 0.20, green: 0.07, blue: 0.14, alpha: 1)
@@ -108,7 +109,8 @@ enum DoctorArt {
         var sitting = false
         var glasses = false
         var tilt: CGFloat = 0                   // head dips forward, in points
-        var lean: CGFloat = 0                   // whole body leans toward where he faces, in degrees (a walk's waddle)
+        var lean: CGFloat = 0                   // whole body leans toward where she faces, in degrees (a walk's waddle)
+        var hairSwing: CGFloat = 0              // the ponytail's swing, -1...1
         var scale: CGFloat = 0.92
     }
 
@@ -191,30 +193,59 @@ enum DoctorArt {
             solid(dot(hand, 1.35), skin, line: 0.55)
         }
 
-        // head
+        // head: long brunette hair framing the face, a ponytail behind, a side-swept fringe in front
         let cy = -17.5 - p.bob + p.tilt
+        drawHairBehind(cy: cy, swing: p.hairSwing)
         let head = NSBezierPath(ovalIn: NSRect(x: -4.9, y: cy - 4.5, width: 9.8, height: 9.0))
         solid(head, skin, skinDark)
-        // scrub cap: the top of the head under a curved hairline, with a darker band
         NSGraphicsContext.saveGraphicsState()
         head.addClip()
-        let cap = NSBezierPath()
-        cap.move(to: CGPoint(x: -5.4, y: cy + 0.9))
-        cap.curve(to: CGPoint(x: 5.4, y: cy + 0.9), controlPoint1: CGPoint(x: -2.4, y: cy - 2.6), controlPoint2: CGPoint(x: 2.4, y: cy - 2.6))
-        cap.line(to: CGPoint(x: 5.4, y: cy - 6)); cap.line(to: CGPoint(x: -5.4, y: cy - 6)); cap.close()
-        gradient(cap, capTop, capBot)
-        scrubDark.setStroke()
-        let band = NSBezierPath()
-        band.move(to: CGPoint(x: -5.4, y: cy + 0.9))
-        band.curve(to: CGPoint(x: 5.4, y: cy + 0.9), controlPoint1: CGPoint(x: -2.4, y: cy - 2.6), controlPoint2: CGPoint(x: 2.4, y: cy - 2.6))
-        band.lineWidth = 0.9; band.stroke()
-        NSColor.white.withAlphaComponent(0.55).setFill()
-        NSBezierPath(ovalIn: NSRect(x: -3.2, y: cy - 3.9, width: 2.4, height: 1.1)).fill()
+        let fringe = NSBezierPath()
+        fringe.move(to: CGPoint(x: -5.6, y: cy + 2.2))
+        fringe.curve(to: CGPoint(x: -0.9, y: cy - 2.5), controlPoint1: CGPoint(x: -5.2, y: cy - 1.0), controlPoint2: CGPoint(x: -3.0, y: cy - 2.9))
+        fringe.curve(to: CGPoint(x: 5.6, y: cy + 1.4), controlPoint1: CGPoint(x: 1.6, y: cy - 2.3), controlPoint2: CGPoint(x: 4.6, y: cy - 0.5))
+        let hairline = fringe.copy() as! NSBezierPath
+        fringe.line(to: CGPoint(x: 5.6, y: cy - 6)); fringe.line(to: CGPoint(x: -5.6, y: cy - 6)); fringe.close()
+        gradient(fringe, hairTop, hairBot)
+        NSColor(srgbRed: 0.22, green: 0.12, blue: 0.08, alpha: 0.8).setStroke()
+        hairline.lineWidth = 0.7; hairline.stroke()
+        NSColor.white.withAlphaComponent(0.30).setFill()
+        NSBezierPath(ovalIn: NSRect(x: -3.4, y: cy - 4.1, width: 3.4, height: 1.0)).fill()
         NSGraphicsContext.restoreGraphicsState()
         ink.setStroke(); head.lineWidth = 0.7; head.stroke()
+        solid(dot(CGPoint(x: -4.5, y: cy - 1.9), 1.15), scrunchie, line: 0.5)     // the hair tie, at the back of her head
 
         drawFace(p, centre: CGPoint(x: 0, y: cy))
         g.restoreGState()
+    }
+
+    /// Long locks down both sides of the face, and the ponytail (behind her, on the -x side, swinging with `swing`).
+    private static func drawHairBehind(cy: CGFloat, swing: CGFloat) {
+        for s in [CGFloat(-1), 1] {
+            let lock = NSBezierPath()
+            lock.move(to: CGPoint(x: s * 4.2, y: cy - 2.2))
+            lock.curve(to: CGPoint(x: s * 5.6, y: cy + 5.7), controlPoint1: CGPoint(x: s * 6.3, y: cy - 0.6), controlPoint2: CGPoint(x: s * 6.5, y: cy + 3.3))
+            lock.curve(to: CGPoint(x: s * 3.3, y: cy + 5.5), controlPoint1: CGPoint(x: s * 5.1, y: cy + 6.8), controlPoint2: CGPoint(x: s * 3.7, y: cy + 6.5))
+            lock.close()
+            solid(lock, hairTop, hairBot, line: 0.6)
+        }
+        let base = CGPoint(x: -4.3, y: cy - 1.9)
+        let ang = (22 + 24 * swing) * .pi / 180            // 0 = straight down; larger swings away from her
+        let len: CGFloat = 7.6
+        let dir = CGPoint(x: -sin(ang), y: cos(ang))
+        let nrm = CGPoint(x: -dir.y, y: dir.x)
+        func P(_ along: CGFloat, _ across: CGFloat) -> CGPoint {
+            CGPoint(x: base.x + dir.x * along + nrm.x * across, y: base.y + dir.y * along + nrm.y * across)
+        }
+        let tail = NSBezierPath()
+        tail.move(to: P(0, -1.2))
+        tail.curve(to: P(len, 0), controlPoint1: P(len * 0.35, -2.9), controlPoint2: P(len * 0.8, -1.9))
+        tail.curve(to: P(0, 1.2), controlPoint1: P(len * 0.8, 1.9), controlPoint2: P(len * 0.35, 2.9))
+        tail.close()
+        solid(tail, hairTop, hairBot, line: 0.6)
+        NSColor.white.withAlphaComponent(0.28).setStroke()
+        let strand = NSBezierPath(); strand.move(to: P(1.2, -0.7)); strand.curve(to: P(len * 0.75, -0.4), controlPoint1: P(len * 0.3, -1.6), controlPoint2: P(len * 0.6, -1.2))
+        strand.lineWidth = 0.5; strand.lineCapStyle = .round; strand.stroke()
     }
 
     private static func drawFace(_ p: Figure, centre c: CGPoint) {
@@ -433,17 +464,18 @@ enum DoctorArt {
 
         case .stand:
             drawFigure(Figure(x: f.x, feet: F, facing: f.facing, bob: CGFloat(0.22 * sin(2 * .pi * t / 2.6)),
-                              mood: .neutral, blink: f.blink, look: CGFloat(0.8 * sin(t * 0.7))))
+                              mood: .neutral, blink: f.blink, look: CGFloat(0.8 * sin(t * 0.7)), hairSwing: CGFloat(0.25 * sin(t * 1.3))))
 
         case .walk:
             let s = CGFloat(sin(2 * .pi * t * 2.0))
             drawFigure(Figure(x: f.x, feet: F, facing: f.facing, bob: 0.5 * abs(s), stride: s,
-                              armA: 16 + 13 * s, armB: 16 - 13 * s, mood: .neutral, blink: f.blink, look: 0.8, lean: 3.5 + 2.2 * s))
+                              armA: 16 + 13 * s, armB: 16 - 13 * s, mood: .neutral, blink: f.blink, look: 0.8, lean: 3.5 + 2.2 * s,
+                              hairSwing: CGFloat(sin(2 * .pi * t * 2.0 - 1.1))))
 
         case .wave:
             let wv = CGFloat(sin(2 * .pi * t * 2.6))
             drawFigure(Figure(x: f.x, feet: F, facing: f.facing, bob: CGFloat(0.5 * abs(sin(2 * .pi * t * 1.3))),
-                              armA: 16, armB: 142 + 22 * wv, mood: .happy, blink: 0, look: 0))
+                              armA: 16, armB: 142 + 22 * wv, mood: .happy, blink: 0, look: 0, hairSwing: 0.35 * wv))
             let pulse = CGFloat(0.5 + 0.5 * sin(2 * .pi * t * 2.6 + 1.2))
             sparkle(CGPoint(x: f.x + 11 * f.facing, y: F - 20.5), 1.5 + 1.1 * pulse, alpha: 0.4 + 0.6 * pulse)
 
@@ -529,7 +561,7 @@ enum DoctorArt {
 
         case .cheer:
             let jump = CGFloat(abs(sin(.pi * min(t, 1.4) / 0.7))) * (t < 1.4 ? 2.0 : 0)
-            drawFigure(Figure(x: f.x, feet: F - jump, facing: 1, bob: 0.4, armA: 158, armB: 158, mood: .happy, blink: 0))
+            drawFigure(Figure(x: f.x, feet: F - jump, facing: 1, bob: 0.4, armA: 158, armB: 158, mood: .happy, blink: 0, hairSwing: CGFloat(sin(t * 14) * 0.6)))
             var seed: UInt64 = 11
             func rnd() -> CGFloat { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return CGFloat(Double(seed >> 11) / Double(1 << 53)) }
             var pieces = MascotArt.burst(at: CGPoint(x: f.x, y: F - 19), rand: rnd)

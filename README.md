@@ -155,6 +155,17 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     only while the globe bar is on screen (syncMascot pauses it). `--fake-battery 12` shows any
     battery level on the real bar without draining it. `bash tools/preview.sh power out.png` renders
     every state, the real bar around it, and an animated tour.
+  - The Control Strip pill can be a small doctor instead of the emoji (src/Doctor.swift draws her,
+    src/DoctorPill.swift directs and hosts her). PHASE 1 (v1.14): only with `--doctor-reel`, which plays
+    every activity on a loop (wave, walk, stand, study, patient, coffee, rest, cheer, sleep, ~54 s a
+    round); without the flag the pill is the emoji exactly as before. She is a brunette with long hair
+    and a ponytail; her window shows the time of day. The pill is always on screen, so there is no
+    frame loop: ticks are scheduled per activity (walk 10/s, study 5/s...) and nothing runs while
+    the display is asleep. The log records `doctor pill draws at W x H pt` (the real size the bar
+    gives her) and each activity change. `bash tools/preview.sh doctor out.png` renders everything
+    and runs the director in virtual time. PHASE 2 (after Ahmad approves): map her to the app's
+    state (focus -> study, break -> coffee, session end -> cheer, wake/unlock/greeting -> wave,
+    low battery -> sleepy, night -> sleep, otherwise wander) and make her the default.
   - Going back: every build is archived on her Mac. `bash ~/Documents/loulou/rollback.sh 1.10`
     reinstalls v1.10 (exercised for real on 2026-10-21); with no argument it lists versions.
   - To test the pomodoro quickly without touching the login agent: unload it,
