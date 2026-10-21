@@ -196,7 +196,7 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     at 60 fps, only while playing), both hosts, stills and a GIF. On her Mac:
     `bash ~/Documents/loulou/mug-run.sh` starts a test instance with the game; `normal-mode.sh` undoes it.
   - The mode switcher as a SLIDE (src/ModeScrubber.swift, v1.18, `--scroll-modes`): six fixed 38pt cells
-    (228pt) crowded every bar, so it can be a ~152pt NSScrubber window onto the modes (the same technique as
+    (228pt) crowded every bar, so it can be a 190pt NSScrubber window onto the modes (152pt was too narrow on the real bar) (the same technique as
     the labs scrubber, proven on her bar): flick to slide, tap to choose, an edge fade says there is more.
     `Mode` lives in src/Mode.swift so the preview tools (which compile everything but main.swift) see it.
   - THE DNA HELIX IDLE SCREEN (src/Helix.swift, v1.18, `--idle-helix`, `--idle-seconds N`, default 45): leave

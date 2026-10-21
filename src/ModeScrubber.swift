@@ -4,7 +4,7 @@ import Cocoa
 // ModeScrubber -- the mode switcher as a horizontal slide.
 //
 // The old switcher was a row of six fixed 38pt cells (228pt) that crowded every
-// bar. This is the same idea as the lab section's scrubber: a short window onto
+// bar. This is a 190pt window. The same idea as the lab section's scrubber: a short window onto
 // the modes. Flick left and right to slide through them, tap one to go there.
 // A fade at the edge says there is more to scroll to. The window is narrower than
 // the row, so every bar gets room back, and more modes can be added later without
@@ -16,8 +16,9 @@ import Cocoa
 
 final class ModeScrubber: NSObject, NSScrubberDataSource, NSScrubberDelegate {
 
-    /// About three and a half cells: the half-visible one is the hint that it slides.
-    static let preferredWidth: CGFloat = 152
+    /// About four and a half cells: the half-visible one is the hint that it slides. (152pt, three and a half cells,
+    /// felt too narrow on the real bar; Ahmad asked for about 190.)
+    static let preferredWidth: CGFloat = 190
 
     let scrubber = NSScrubber()
     private let itemID = NSUserInterfaceItemIdentifier("mode")
