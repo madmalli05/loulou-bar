@@ -29,6 +29,9 @@ struct MascotPose: Equatable {
     var squash: CGFloat = 0    // + squashed (wider, shorter), - stretched (taller, thinner)
     var zStep: Int = 0         // 0...3: where the floating Z is, when asleep
     var yawn = false
+    /// A raised, waving arm (the mug waves in the greeting). x = how far it is raised 0...1, y = the swing -1...1.
+    /// nil = no arm at all, which is every pomodoro pose, so those are drawn exactly as before.
+    var wave: CGPoint? = nil
 }
 
 struct ConfettiPiece {
@@ -212,6 +215,22 @@ enum MascotArt {
         // glossy highlight down the left side
         NSColor.white.withAlphaComponent(0.5).setFill()
         NSBezierPath(roundedRect: NSRect(x: -half + 1.0, y: rimY + 3.0, width: 1.1, height: 3.6), xRadius: 0.55, yRadius: 0.55).fill()
+
+        if let w = pose.wave, w.x > 0.03 {
+            // a small arm from the left side of the cup (the handle is on the right), raised and waving
+            let shoulder = CGPoint(x: -half + 0.4, y: -7.4)
+            let deg = 150 - 110 * w.x + 24 * w.y * w.x            // 150 = hanging down-left, 40 = raised up-left
+            let th = deg * .pi / 180
+            let hand = CGPoint(x: shoulder.x - sin(th) * 5.8, y: shoulder.y - cos(th) * 5.8)
+            let arm = NSBezierPath()
+            arm.move(to: shoulder); arm.line(to: hand)
+            arm.lineCapStyle = .round
+            mugEdge.setStroke(); arm.lineWidth = 3.5; arm.stroke()
+            NSColor(srgbRed: 0.96, green: 0.88, blue: 0.76, alpha: 1).setStroke(); arm.lineWidth = 2.2; arm.stroke()
+            mugEdge.setFill(); NSBezierPath(ovalIn: NSRect(x: hand.x - 2.2, y: hand.y - 2.2, width: 4.4, height: 4.4)).fill()
+            NSColor(srgbRed: 0.98, green: 0.90, blue: 0.78, alpha: 1).setFill()
+            NSBezierPath(ovalIn: NSRect(x: hand.x - 1.6, y: hand.y - 1.6, width: 3.2, height: 3.2)).fill()
+        }
 
         drawFace(pose, centre: CGPoint(x: 0, y: -6.6), s: 18.5, eyeBoost: 1.12, blushX: 0.30)
         if pose.mood == .asleep { drawZ(pose.zStep, origin: CGPoint(x: half + 1.4, y: rimY - 1.5)) }

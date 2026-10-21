@@ -468,7 +468,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             let e = ECGGreetingView()
             e.text = greetingText()
             e.translatesAutoresizingMaskIntoConstraints = false
-            e.widthAnchor.constraint(equalToConstant: 520).isActive = true
+            e.widthAnchor.constraint(equalToConstant: ECGGreetingView.preferredWidth).isActive = true
             e.heightAnchor.constraint(equalToConstant: 30).isActive = true
             e.target = self
             e.action = #selector(closeBar)
@@ -477,6 +477,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             item.view = e
             let style = greetStyle
             DispatchQueue.main.async { e.play(style) }
+            // the real width the bar gave it, so a squeeze would show up in the log instead of being guessed at
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { Log.write("greeting strip is \(Int(e.frame.width)) pt wide (asked for \(Int(ECGGreetingView.preferredWidth)))") }
 
         case kHorizonItem:
             let h = HorizonView()

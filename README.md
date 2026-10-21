@@ -127,7 +127,12 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     screen sleep or lock, whichever came first; decided once, only while the display
     is on, so a dark wake cannot spend it) the line goes flat, fibrillates, "Clear!"
     charges from white to amber, a white flash, a shock spike and a double thump, then
-    the rhythm and the greeting return (13.5 s: 1.5x its natural 9 s, because 1x was too quick to take in). Test without waiting: launch with
+    the rhythm and the greeting return (13.5 s: 1.5x its natural 9 s, because 1x was too quick to take in).
+    Once the sweep finishes (either style) the mug pops in at the right end of the strip
+    (its own 52pt zone, so the trace and the beat schedule are untouched), hops, waves
+    about three times and stands smiling until the bar closes. Replaying with
+    `--defib --greet-slow 2.5` and reading the log should show: Clear! on screen, shock,
+    flash drawn, greeting: mug appears, and the real strip width. Test without waiting: launch with
     `--defib` (first greeting is the defibrillator) or `--away-seconds 20` (shut the lid
     for 20+ s). `bash tools/preview.sh ecg out.png` renders both styles and writes
     animated GIFs. The haptics only fire if a finger is on the trackpad.

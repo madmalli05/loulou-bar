@@ -34,6 +34,13 @@ final class ECGGreetingView: NSButton {
     /// longer so a test can be watched properly.
     static var timeScale: Double = 1
 
+    /// Room at the right end of the strip for the mug that waves once the sweep is done.
+    static let mugZone: CGFloat = 52
+    /// The strip's natural width plus the mug's room.
+    static let preferredWidth: CGFloat = 520 + mugZone
+    /// The greeting bar stays up this long after the sweep finishes, to read it (and watch the mug wave).
+    static let tail: CFTimeInterval = 2.0
+
     /// The defibrillator plays 1.5x slower than its natural 9 s, so "Clear!" and the flash can be taken in
     /// (Ahmad found it too quick at 1x, 2026-10-21). The everyday greeting is unchanged.
     static let defibPace: Double = 1.5
@@ -57,6 +64,7 @@ final class ECGGreetingView: NSButton {
     private(set) var schedule: [(CFTimeInterval, Pulse)] = []
     private var loggedClear = false
     private var loggedFlash = false
+    private var loggedMug = false
 
     private var beatCount: Int { style == .welcome ? 7 : 5 }
     private let heartSize: CGFloat = 24
@@ -83,7 +91,7 @@ final class ECGGreetingView: NSButton {
         timer?.invalidate()
         prepare(style)
         startedAt = CACurrentMediaTime()
-        let dur = Self.duration(style)
+        let dur = Self.duration(style) + Self.tail
         timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] t in
             guard let self else { t.invalidate(); return }
             let before = self.elapsed
@@ -100,14 +108,22 @@ final class ECGGreetingView: NSButton {
         elapsed = 0
         loggedClear = false
         loggedFlash = false
-        let r = bounds.width > 10 ? bounds.insetBy(dx: 0, dy: 2) : NSRect(x: 0, y: 0, width: 520, height: 26)
+        let r = bounds.width > 10 ? traceRect(bounds) : NSRect(x: 0, y: 2, width: 520, height: 26)
+        loggedMug = false
         schedule = buildSchedule(in: r)
     }
 
     /// Jump to a moment (for the preview). No timer, no pulses.
     func seek(_ t: CFTimeInterval) {
-        elapsed = min(max(t, 0), Self.duration(style))
+        elapsed = min(max(t, 0), Self.duration(style) + Self.tail)
         needsDisplay = true
+    }
+
+    /// The ECG itself: the whole view minus the mug's room on the right.
+    private func traceRect(_ b: NSRect) -> NSRect {
+        var r = b.insetBy(dx: 0, dy: 2)
+        r.size.width = max(10, r.width - Self.mugZone)
+        return r
     }
 
     private func buildSchedule(in r: NSRect) -> [(CFTimeInterval, Pulse)] {
@@ -298,7 +314,7 @@ final class ECGGreetingView: NSButton {
     }
 
     override func draw(_ dirty: NSRect) {
-        let r = bounds.insetBy(dx: 0, dy: 2)
+        let r = traceRect(bounds)
         let sweepX = r.minX + r.width * progress
         let pts = wavePoints(in: r)
         let trace = path(from: pts)
@@ -343,8 +359,47 @@ final class ECGGreetingView: NSButton {
         //    trace running behind it never costs legibility
         drawGreeting(in: r, sweepX: sweepX, peaks: peaks)
 
-        // 7. the flash, over everything (defib only)
+        // 7. the mug, once the sweep is done
+        drawMug(in: r)
+
+        // 8. the flash, over everything (defib only)
         if style == .defib { drawFlash() }
+    }
+
+    // MARK: - The mug
+
+    /// Pops in just as the sweep finishes, hops, waves for a moment, then stands and smiles. It lives in its own
+    /// zone to the right of the trace, so nothing about the trace, the beats or the defibrillator is touched.
+    private var mugStart: CFTimeInterval { Self.duration(style) - 0.5 }
+
+    private func mugPose() -> (pose: MascotPose, alpha: CGFloat)? {
+        let t = elapsed - mugStart
+        guard t >= 0 else { return nil }
+        var p = MascotPose()
+        p.mood = .happy
+        // the same crouch, spring and landing as the pomodoro hop (0.57 s)
+        if t < 0.57 {
+            if t < 0.10 { let k = CGFloat(t / 0.10); p.squash = 0.55 * k * k }
+            else if t < 0.45 { let a = CGFloat(sin(Double.pi * (t - 0.10) / 0.35)); p.lift = 3.2 * a; p.squash = -0.4 * a }
+            else { let k = CGFloat(min((t - 0.45) / 0.12, 1)); p.squash = 0.7 * (1 - k) }
+        }
+        // then a wave: the arm comes up, swings about three times, and goes down again
+        let w0 = 0.55, w1 = 1.85
+        if t >= w0 && t < w1 {
+            let raise = CGFloat(min(1, (t - w0) / 0.2, (w1 - t) / 0.25))
+            p.wave = CGPoint(x: raise, y: CGFloat(sin((t - w0) * 2 * Double.pi * 2.3)))
+        }
+        return (p, CGFloat(min(1, t / 0.12)))
+    }
+
+    private func drawMug(in r: NSRect) {
+        guard let (pose, alpha) = mugPose(), let g = NSGraphicsContext.current?.cgContext else { return }
+        if !loggedMug { loggedMug = true; Log.write("greeting: mug appears") }
+        let feet = CGPoint(x: bounds.maxX - Self.mugZone / 2 - 1, y: bounds.maxY - 1)
+        g.saveGState()
+        g.setAlpha(alpha)
+        MascotArt.draw(pose, feet: feet, height: 18)
+        g.restoreGState()
     }
 
     /// "Clear!" pulses faster and turns from white to amber as the charge builds, then the shock takes it.
