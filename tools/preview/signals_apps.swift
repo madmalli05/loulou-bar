@@ -10,7 +10,7 @@ _ = NSApplication.shared
 // LIVE (on her Mac, to see real values and trigger the permission prompts):
 //   SIGNALS_LIVE=1 bash tools/preview.sh signals_apps out.png      (or argv[2] == "live"; argv[3] = seconds, default 40)
 // A plain binary run from Terminal asks for permissions AS TERMINAL ("Terminal would like to access your
-// calendar"); LoulouBar's own grants come from the app itself (see the integration notes for --signals-probe).
+// calendar"); LoulouBar's own grants come from the app itself, asked at its first launch.
 
 let outPath = CommandLine.arguments[1]
 var failures = 0

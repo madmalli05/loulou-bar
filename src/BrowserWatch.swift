@@ -104,7 +104,7 @@ final class BrowserWatch {
     private var front: String?            // bundle id of the browser in front, if one is
     private var generation = 0            // bumped on every front-app change: answers from before are stale
     private var busy = false              // one read in flight at a time (the first one may sit behind a prompt)
-    private var asleep = false
+    private var sleeping = false, screenOff = false, locked = false
     private var timer: Timer?
     private var deniedUntil: [String: Date] = [:]
     private var deniedLogged: Set<String> = []
@@ -121,14 +121,21 @@ final class BrowserWatch {
         observe(ws, NSWorkspace.didActivateApplicationNotification) { [weak self] note in
             self?.frontChanged(note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)
         }
-        for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification] {
-            observe(ws, name) { [weak self] _ in self?.setAsleep(true) }
+        // Three separate reasons to rest: the screen wakes (didWake, screensDidWake) to the LOCK screen, so one
+        // flag cleared by any wake would poll the browser behind it until she unlocks.
+        let rest: [(NotificationCenter, Notification.Name, ReferenceWritableKeyPath<BrowserWatch, Bool>, Bool)] = [
+            (ws, NSWorkspace.willSleepNotification, \.sleeping, true), (ws, NSWorkspace.didWakeNotification, \.sleeping, false),
+            (ws, NSWorkspace.screensDidSleepNotification, \.screenOff, true), (ws, NSWorkspace.screensDidWakeNotification, \.screenOff, false),
+            (dist, Notification.Name("com.apple.screenIsLocked"), \.locked, true),
+            (dist, Notification.Name("com.apple.screenIsUnlocked"), \.locked, false),
+        ]
+        for (center, name, flag, value) in rest {
+            observe(center, name) { [weak self] _ in
+                guard let self, self[keyPath: flag] != value else { return }
+                self[keyPath: flag] = value
+                self.frontChanged(NSWorkspace.shared.frontmostApplication)
+            }
         }
-        observe(dist, Notification.Name("com.apple.screenIsLocked")) { [weak self] _ in self?.setAsleep(true) }
-        for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
-            observe(ws, name) { [weak self] _ in self?.setAsleep(false) }
-        }
-        observe(dist, Notification.Name("com.apple.screenIsUnlocked")) { [weak self] _ in self?.setAsleep(false) }
         frontChanged(NSWorkspace.shared.frontmostApplication)
     }
 
@@ -143,18 +150,12 @@ final class BrowserWatch {
         observers.append((center, center.addObserver(forName: name, object: nil, queue: .main, using: body)))
     }
 
-    private func setAsleep(_ a: Bool) {
-        guard a != asleep else { return }
-        asleep = a
-        frontChanged(NSWorkspace.shared.frontmostApplication)
-    }
-
     /// Polls only while a browser is in front and the screen is on; otherwise there is no timer at all.
     private func frontChanged(_ app: NSRunningApplication?) {
         generation += 1
         timer?.invalidate(); timer = nil
         front = app?.bundleIdentifier.flatMap { Self.browsers[$0] == nil ? nil : $0 }
-        guard front != nil, !asleep else { show(.other); return }
+        guard front != nil, !sleeping, !screenOff, !locked else { show(.other); return }
         poll()
         let t = Timer(timeInterval: Self.pollEvery, repeats: true) { [weak self] _ in self?.poll() }
         t.tolerance = 1

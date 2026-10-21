@@ -46,6 +46,8 @@ final class BirthdayWatch {
     /// --fake-birthday NAME: it is NAME's birthday today; Contacts are never touched.
     private let fake: String?
     private let queue = DispatchQueue(label: "ca.loulou.birthdays", qos: .utility)
+    /// Kept (and used on `queue` only): a store released straight after requestAccess may never call back.
+    private var store: CNContactStore?
     private var delivered = false
     private var readDay: Date?           // the day `today` was worked out for
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
@@ -73,16 +75,19 @@ final class BirthdayWatch {
     func reload() {
         guard fake == nil else { return }
         queue.async { [weak self] in
+            guard let self else { return }
+            let s = self.store ?? CNContactStore()
+            self.store = s
             switch CNContactStore.authorizationStatus(for: .contacts) {
             case .notDetermined:
-                CNContactStore().requestAccess(for: .contacts) { granted, _ in
-                    Log.write("birthdays: contacts access \(granted ? "granted" : "refused")")
+                s.requestAccess(for: .contacts) { [weak self] granted, _ in
+                    DispatchQueue.main.async { Log.write("birthdays: contacts access \(granted ? "granted" : "refused")") }
                     if granted { self?.queue.async { self?.read() } }
                 }
             case .denied, .restricted:
-                Log.write("birthdays: no contacts access")
+                DispatchQueue.main.async { Log.write("birthdays: no contacts access") }
             default:
-                self?.read()
+                self.read()
             }
         }
     }
@@ -92,17 +97,19 @@ final class BirthdayWatch {
         var people: [BirthdayPerson] = []
         let keys = [CNContactGivenNameKey, CNContactNicknameKey, CNContactBirthdayKey] as [CNKeyDescriptor]
         do {
-            try CNContactStore().enumerateContacts(with: CNContactFetchRequest(keysToFetch: keys)) { c, _ in
+            try (store ?? CNContactStore()).enumerateContacts(with: CNContactFetchRequest(keysToFetch: keys)) { c, _ in
                 guard let m = c.birthday?.month, let d = c.birthday?.day else { return }
                 let name = BirthdayMatch.callName(given: c.givenName, nickname: c.nickname)
                 if !name.isEmpty { people.append(BirthdayPerson(name: name, month: m, day: d)) }
             }
         } catch {
-            Log.write("birthdays: contacts read failed (\((error as NSError).code))")
+            let code = (error as NSError).code
+            DispatchQueue.main.async { Log.write("birthdays: contacts read failed (\(code))") }
             return
         }
         let day = Date()
-        let names = BirthdayMatch.names(people, on: day)
+        // Contacts stores birthdays as Gregorian month/day, whatever calendar the Mac is set to.
+        let names = BirthdayMatch.names(people, on: day, calendar: Calendar(identifier: .gregorian))
         DispatchQueue.main.async { [weak self] in
             self?.readDay = Calendar.current.startOfDay(for: day)
             self?.deliver(names)

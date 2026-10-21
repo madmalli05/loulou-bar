@@ -147,12 +147,12 @@ final class CalendarWatch {
             let s = EKEventStore()
             store = s
             s.requestFullAccessToEvents { [weak self] granted, _ in
-                Log.write("calendar: access \(granted ? "granted" : "refused")")
+                DispatchQueue.main.async { Log.write("calendar: access \(granted ? "granted" : "refused")") }
                 guard granted else { return }
                 self?.queue.async { self?.store?.reset(); self?.read() }
             }
         case let other:
-            Log.write("calendar: no access (status \(other.rawValue))")
+            DispatchQueue.main.async { Log.write("calendar: no access (status \(other.rawValue))") }
         }
     }
 
