@@ -98,6 +98,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     private let deadlines = DeadlineStore()
     private var horizonView: HorizonView?
     private var ecgView: ECGGreetingView?
+    /// Which greeting the bar being built should play. Set by greet() before the bar is made; the item
+    /// reads it when it is created. Exactly one place starts the animation (see makeItem), so the style
+    /// can never be overwritten by a second play() with the default style (v1.11's defibrillator was).
+    private var greetStyle: ECGGreetingView.Style = .welcome
     /// The greeting is a moment, not a mode: full-width ECG, no switcher,
     /// no close box. It plays, then hands the app region straight back.
     private var showingGreeting = false
@@ -325,9 +329,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         let style = takeGreetingStyle()
         Log.write(style == .defib ? "greeting (defibrillator)" : "greeting")
         showingGreeting = true
+        greetStyle = style
         openBar()
-        ecgView?.text = greetingText()
-        ecgView?.play(style)
         greetTimer?.invalidate()
         // Hold until the sweep finishes, plus 2s to read it -- independent of
         // --greet-seconds, so the two can never drift apart.
@@ -460,6 +463,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             item.view = v
 
         case kECGItem:
+            ecgView?.stop()                     // a view from an earlier bar must not keep pulsing (double haptics)
+            ecgView?.onPulse = nil
             let e = ECGGreetingView()
             e.text = greetingText()
             e.translatesAutoresizingMaskIntoConstraints = false
@@ -470,7 +475,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             e.onPulse = { [weak self] p in self?.pulseHaptic(p) }
             ecgView = e
             item.view = e
-            DispatchQueue.main.async { e.play() }
+            let style = greetStyle
+            DispatchQueue.main.async { e.play(style) }
 
         case kHorizonItem:
             let h = HorizonView()

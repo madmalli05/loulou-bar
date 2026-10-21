@@ -131,6 +131,16 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     `--defib` (first greeting is the defibrillator) or `--away-seconds 20` (shut the lid
     for 20+ s). `bash tools/preview.sh ecg out.png` renders both styles and writes
     animated GIFs. The haptics only fire if a finger is on the trackpad.
+  - The bar's items are created LAZILY, after greet() has already asked for the bar, so
+    ecgView does not exist yet when greet() runs (or is a stale one from the last bar).
+    v1.11's defibrillator never ran on the real bar because makeItem started the animation
+    itself with the default style and overwrote greet()'s play(.defib); the offscreen stills
+    could not show that, it is wiring. Now greet() only sets `greetStyle`, makeItem is the
+    single place that starts playback, and it stops the previous view first (a stale view
+    kept pulsing, which would have doubled the haptics). The defib phases write log lines
+    ("Clear! on screen", "shock", "flash drawn"): after any change, replay with
+    `--defib --greet-slow 2.5` and READ THE LOG, since the Touch Bar cannot be screenshotted
+    over ssh (screencapture -b returns black).
   - Going back: every build is archived on her Mac. `bash ~/Documents/loulou/rollback.sh 1.10`
     reinstalls v1.10 (exercised for real on 2026-10-21); with no argument it lists versions.
   - To test the pomodoro quickly without touching the login agent: unload it,
