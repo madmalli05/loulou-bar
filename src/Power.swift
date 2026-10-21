@@ -1,4 +1,5 @@
 import Cocoa
+import IOKit.ps
 
 // ===========================================================================
 // PowerMonitor
@@ -44,32 +45,40 @@ struct PowerState {
 
 enum PowerMonitor {
 
+    /// Reads the internal battery straight from IOKit.
+    ///
+    /// This used to run `pmset -g batt` and call waitUntilExit() on the main
+    /// thread. NSTask.waitUntilExit() keeps the main run loop spinning, so
+    /// AppKit's own Touch Bar code (NSFunctionRow) ran in the MIDDLE of
+    /// openBar() -> refresh() and found its function-row list mutated while it
+    /// was enumerating it: an uncaught NSGenericException, SIGABRT. Seen once,
+    /// on a wake/unlock greeting. A direct IOKit read does no I/O wait and
+    /// never touches the run loop.
     static func read() -> PowerState {
-        let t = Process()
-        t.launchPath = "/usr/bin/pmset"
-        t.arguments = ["-g", "batt"]
-        let p = Pipe(); t.standardOutput = p
-        try? t.run(); t.waitUntilExit()
-        let out = String(data: p.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        let fallback = PowerState(percent: 0, onAC: true, charging: false, minutesRemaining: nil)
+        guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+              let list = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef]
+        else { return fallback }
 
-        let onAC = out.contains("AC Power")
-        let charging = out.contains("; charging")
+        for source in list {
+            guard let d = IOPSGetPowerSourceDescription(info, source)?
+                    .takeUnretainedValue() as? [String: Any],
+                  (d[kIOPSTypeKey] as? String) == kIOPSInternalBatteryType
+            else { continue }
 
-        var pct = 0
-        if let r = out.range(of: #"(\d+)%"#, options: .regularExpression) {
-            pct = Int(out[r].dropLast()) ?? 0
+            let cur = d[kIOPSCurrentCapacityKey] as? Int ?? 0
+            let max = d[kIOPSMaxCapacityKey] as? Int ?? 100
+            let pct = max > 0 ? Int((Double(cur) / Double(max) * 100).rounded()) : cur
+            let onAC = (d[kIOPSPowerSourceStateKey] as? String) == kIOPSACPowerValue
+            let charging = d[kIOPSIsChargingKey] as? Bool ?? false
+
+            // minutes to empty; -1 while macOS is still working it out
+            var mins: Int? = nil
+            if !onAC, let m = d[kIOPSTimeToEmptyKey] as? Int, m > 0 { mins = m }
+
+            return PowerState(percent: pct, onAC: onAC, charging: charging, minutesRemaining: mins)
         }
-
-        var mins: Int? = nil
-        if let r = out.range(of: #"(\d+):(\d\d) remaining"#, options: .regularExpression) {
-            let parts = out[r].replacingOccurrences(of: " remaining", with: "").split(separator: ":")
-            if parts.count == 2, let h = Int(parts[0]), let m = Int(parts[1]) {
-                let total = h * 60 + m
-                if total > 0 { mins = total }
-            }
-        }
-
-        return PowerState(percent: pct, onAC: onAC, charging: charging, minutesRemaining: mins)
+        return fallback
     }
 
     // --- transition logging -------------------------------------------------

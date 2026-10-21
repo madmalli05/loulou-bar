@@ -119,6 +119,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             self?.horizonView?.needsDisplay = true
         }
 
+        Log.trimIfLarge()
+        Log.write("launch v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")  placement \(kPlacement)")
         installSignalHandlers()
         observeWakeAndUnlock()
         greet()
@@ -208,11 +210,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     /// Talks to ControlStrip ONLY on a transition. Never while our bar is up
     /// -- hiding the anchor of a presented bar tears the presentation down.
     private func updateTrayPresence() {
-        guard !isPresented else { return }
+        // The greeting is time-bounded; closeBar() re-evaluates when it ends.
+        if showingGreeting { return }
         let want = !shouldYieldToMedia()
         if let shown = trayShown, shown == want { return }
+
+        if !want && isPresented {
+            // We BELIEVE our bar is up, but macOS may have closed it behind our
+            // back: the X at the esc position is drawn by the system and we are
+            // never told. Trusting that flag is what stopped the moon yielding
+            // in v1.4 -- it stayed put during playback whenever the bar had been
+            // closed that way. Minimise (harmless if already closed) and hide
+            // the item on the NEXT tick, so the anchor is free by then. Hiding
+            // the anchor of a bar that really is up tears the presentation down.
+            if let bar = fullBar { TouchBarBridge.minimizeFullBar(bar) }
+            isPresented = false
+            Log.write("yield wanted, bar believed open -> minimised; hiding next tick")
+            return
+        }
         TouchBarBridge.setControlStripPresence(kTrayItem, visible: want)
         trayShown = want
+        Log.write(want ? "moon shown" : "moon hidden (browser frontmost + audio)")
     }
 
     // MARK: - Greeting on wake
@@ -246,6 +264,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
 
     private func greet() {
         guard kGreetSeconds > 0 else { return }
+        // The moon is the anchor the bar is presented from. If it is currently
+        // yielding to media, bring it back for the greeting; closeBar() then
+        // re-evaluates and yields again.
+        if trayShown == false {
+            TouchBarBridge.setControlStripPresence(kTrayItem, visible: true)
+            trayShown = true
+        }
+        Log.write("greeting")
         showingGreeting = true
         openBar()
         ecgView?.text = greetingText()
@@ -291,6 +317,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             : items(for: mode)
         fullBar = bar
         isPresented = TouchBarBridge.presentFullBar(bar, from: kTrayItem, placement: kPlacement)
+        Log.write("bar opened (\(showingGreeting ? "greeting" : "\(mode)"))")
         // NOTE: do NOT hide the tray item here. It is the anchor passed to
         // presentSystemModalTouchBar -- hiding it tears down the whole
         // presentation. The pill staying visible is the cost of placement 0.
@@ -301,6 +328,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         guard let bar = fullBar else { return }
         TouchBarBridge.minimizeFullBar(bar)   // minimize, never dismiss — dismiss kills the pill
         isPresented = false
+        Log.write("bar closed by us")
         // The moon may be yielding to media right now -- let the one place
         // that decides, decide. nil forces it to assert either way.
         trayShown = nil
@@ -525,6 +553,7 @@ if CommandLine.arguments.contains("--probe") {
     print("LoulouBar: v\(v)")
     print("tz: \(TimeZone.current.identifier)")
     print("macOS: \(ProcessInfo.processInfo.operatingSystemVersionString)")
+    print("power: \(PowerMonitor.read().display)")
     print("audio playing: \(Media.isAudioPlaying())")
     print("frontmost: \(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?")  browser: \(Media.frontmostIsBrowser())")
     exit(0)

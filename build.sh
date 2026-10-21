@@ -7,7 +7,7 @@ rm -rf "$BUNDLE"
 mkdir -p "$BUNDLE/Contents/MacOS"
 
 echo "compiling..."
-swiftc -O -o "$BUNDLE/Contents/MacOS/$APP" src/*.swift -framework Cocoa -framework CoreAudio -target arm64-apple-macosx14.0
+swiftc -O -o "$BUNDLE/Contents/MacOS/$APP" src/*.swift -framework Cocoa -framework CoreAudio -framework IOKit -target arm64-apple-macosx14.0
 
 cat > "$BUNDLE/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
