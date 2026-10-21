@@ -110,8 +110,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         pomo.onPhaseEnd = { [weak self] phase in
             // trackpad haptics: the Touch Bar has no haptic engine, but this does.
             NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
+            // a finished session earns confetti; a finished break, a happy hop
+            if phase == .work { self?.pomoView?.mascot.celebrate() } else { self?.pomoView?.mascot.stretch() }
             self?.refresh()
-            _ = phase
         }
 
         deadlines.onChange = { [weak self] in
@@ -300,10 +301,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         fullBar = bar
         isPresented = TouchBarBridge.presentFullBar(bar, from: kTrayItem, placement: kPlacement)
         Log.write("bar opened (\(showingGreeting ? "greeting" : "\(mode)"))")
+        syncMascot()
         // NOTE: do NOT hide the tray item here. It is the anchor passed to
         // presentSystemModalTouchBar -- hiding it tears down the whole
         // presentation. The pill staying visible is the cost of placement 0.
         refresh()
+    }
+
+    /// The mascot only animates while its own bar is actually on screen: the
+    /// pomodoro bar, open, and not the greeting. Otherwise it is paused and
+    /// costs nothing.
+    private func syncMascot() {
+        pomoView?.mascot.paused = !(isPresented && !showingGreeting && mode == .study)
     }
 
     @objc private func closeBar() {
@@ -311,6 +320,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         TouchBarBridge.minimizeFullBar(bar)   // minimize, never dismiss — dismiss kills the pill
         isPresented = false
         Log.write("bar closed by us")
+        syncMascot()
         // Re-assert our Control Strip slot in case the system dropped it while
         // the bar was up. (Never on a timer: that fights Apple's own items.)
         TouchBarBridge.setControlStripPresence(kTrayItem, visible: true)
@@ -320,6 +330,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         mode = Mode(rawValue: sender.selectedSegment) ?? .study
         greetTimer?.invalidate()
         fullBar?.defaultItemIdentifiers = items(for: mode)
+        syncMascot()
         refresh()
     }
 
@@ -344,6 +355,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     }
 
     @objc private func pomoTapped() {
+        pomoView?.mascot.poke()
         pomo.toggle()
         refresh()
     }
@@ -515,6 +527,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         }
         powerField?.stringValue = power.display
         powerField?.textColor   = power.color
+        pomoView?.mascot.lowBattery = !power.onAC && power.percent <= 15
         skyView?.refreshIfNeeded()
         greetField?.stringValue = greetingText()
         if !showingGreeting { pomoView?.needsDisplay = true }

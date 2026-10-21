@@ -20,6 +20,8 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     src/ECG.swift              the heartbeat greeting
     src/Log.swift              ~/Library/Logs/LoulouBar.log
     src/Sky.swift              two-city sky: Beirut + Montreal, real sun/moon, tap for times
+    src/Mascot.swift           the mascot's drawing: a pose in, pixels out (no state, no clock)
+    src/MascotAnimator.swift   its timeline: event-driven, injectable clock, pausable
     tools/preview.sh           render a view offscreen before deploying (bash tools/preview.sh sky)
 
 ## Data she can edit
@@ -28,7 +30,7 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     ~/Documents/loulou/power-log.tsv    auto-written on every mains/battery flip
 
 ## Modes
-    books     pomodoro, 25/5, trackpad haptics at phase end
+    books     pomodoro, 25/5, trackpad haptics at phase end, a mascot riding the fill
     calendar  deadline horizon, 30-day axis, tap cycles the label
     pill      weight slider + dose readout (STUDY AID ONLY - not a clinical tool)
     tube      lab reference scrubber, lookup only
@@ -99,6 +101,19 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     `bash tools/preview.sh <name>`: it renders through a bottom-up AND a top-down
     host and compares every pixel. The first sky harness only drew bottom-up,
     which is exactly why it looked right in the stills and wrong on the bar.
+  - The mascot has no frame loop. Blinks, glances and the nap's Z are scheduled
+    events; only a hop, a confetti burst and a dash across the bar run at 30fps.
+    It PAUSES (no timers, no redraws) whenever its bar is not on screen: the app
+    calls syncMascot() on open, close and mode change. tools/preview/mascot.swift
+    simulates the whole timeline in virtual time and fails if it gets busy.
+  - The pomodoro bar is only 28pt tall, so nothing in it may be tall: a hop is
+    3pt and the head still has to clear the top edge (tools measure this).
+    Preview clipped to the real view bounds, or confetti and heads that are cut
+    off in the real bar look fine in the still.
+  - To test the pomodoro quickly without touching the login agent: unload it,
+    `open -n -a /Applications/LoulouBar.app --args --placement 0 --greet-seconds 6 --fast`
+    (25s focus, 10s break). Restore with pkill -x LoulouBar and launchctl load.
+    A reboot also restores normal mode, because the agent's plist is unchanged.
 
 ## Uninstall
     bash ~/Documents/loulou/uninstall-touchbar.sh          # dry run

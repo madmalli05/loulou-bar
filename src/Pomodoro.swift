@@ -55,9 +55,9 @@ final class PomodoroEngine {
         if isRunning { stop() } else { start(.work) }
     }
 
-    func start(_ p: Phase) {
+    func start(_ p: Phase, at date: Date = Date()) {
         phase = p
-        startedAt = Date()
+        startedAt = date
     }
 
     func stop() {
@@ -106,6 +106,9 @@ final class PomodoroView: NSButton {
 
     weak var engine: PomodoroEngine?
 
+    /// The little heart that rides the fill. See Mascot.swift.
+    let mascot = MascotAnimator()
+
     override var isFlipped: Bool { true }
     override var allowsVibrancy: Bool { true }
 
@@ -115,10 +118,29 @@ final class PomodoroView: NSButton {
         bezelStyle = .regularSquare
         title = ""
         wantsLayer = true
+        mascot.onChange = { [weak self] in self?.needsDisplay = true }
     }
 
+    deinit { mascot.stop() }
+
+    /// The bar is TOP-DOWN. Whatever the host does, draw in that space.
     override func draw(_ dirty: NSRect) {
+        guard let host = NSGraphicsContext.current else { return }
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        if !host.isFlipped {
+            let cg = host.cgContext
+            cg.translateBy(x: 0, y: bounds.minY + bounds.maxY)
+            cg.scaleBy(x: 1, y: -1)
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: true)
+        }
+        drawBar()
+    }
+
+    private func drawBar() {
         guard let e = engine else { return }
+        mascot.update(phase: e.phase, progress: e.progress)
+
         let r = bounds.insetBy(dx: 0, dy: 3)
         let radius = r.height / 2
 
@@ -145,17 +167,28 @@ final class PomodoroView: NSButton {
             path.stroke()
         }
 
-        // centred label
-        let style = NSMutableParagraphStyle()
-        style.alignment = .center
+        // label: centred while idle, tucked at the right end while a session
+        // runs, so the mascot has the rest of the bar to ride along
+        let running = e.phase != .idle
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
-            .foregroundColor: e.phase == .idle ? Palette.textDim : Palette.text,
-            .paragraphStyle: style
+            .foregroundColor: running ? Palette.text : Palette.textDim
         ]
-        let str = e.label as NSString
-        let h = str.size(withAttributes: attrs).height
-        str.draw(in: NSRect(x: r.minX, y: r.midY - h / 2, width: r.width, height: h),
-                 withAttributes: attrs)
+        let text = e.label as NSString
+        let size = text.size(withAttributes: attrs)
+        let labelX = running ? r.maxX - 12 - size.width : r.midX - size.width / 2
+        text.draw(at: NSPoint(x: labelX, y: r.midY - size.height / 2), withAttributes: attrs)
+
+        // the mascot rides the leading edge of the fill, but never over the
+        // label: it waits just before it while the fill finishes underneath
+        let edge = r.minX + r.width * CGFloat(p)
+        let limit = running ? labelX - 18 : r.maxX
+        let target = running ? min(max(edge - 3, r.minX + 12), limit) : r.minX + 16
+        mascot.follow(target)
+        let feet = CGPoint(x: mascot.displayX, y: r.maxY - 0.5)
+        mascot.anchor = feet
+        // 17pt: with the hop and the stretch at its peak, the head just clears the bar's top edge
+        MascotArt.draw(mascot.currentPose, feet: feet, height: 17)
+        MascotArt.drawConfetti(mascot.currentConfetti)
     }
 }
