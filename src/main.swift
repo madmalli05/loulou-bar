@@ -194,6 +194,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     // its tab strip to a single thumbnail that cannot be tapped; on any other
     // tab it works. The moon only ever cost her the slot while a video played.
 
+    // MARK: - Taking the moon back from Now Playing
+
+    /// Apple's Now Playing item shares the moon's single Control Strip slot and
+    /// takes it whenever media plays and the frontmost app is not showing its
+    /// own media controls. In Notes, with a video playing in the background, the
+    /// moon was simply gone and she could not open the bar.
+    ///
+    /// So: claim it back ONCE when another app comes to the front. Deliberately:
+    ///  - one-shot per activation, never on a timer (v1.2's 5s timer made the
+    ///    moon slide away and back, and fought Apple's item)
+    ///  - never while Safari is in front: its Touch Bar is the delicate one, and
+    ///    the moon is only displaced there when a non-media tab is active
+    ///  - never during the greeting, whose bar is anchored on the moon
+    /// Not gated on isPresented: that flag goes stale when the system's own X
+    /// closes the bar, and asserting an item that is already present is harmless.
+    private let safariIDs: Set<String> = ["com.apple.Safari", "com.apple.SafariTechnologyPreview"]
+
+    private func appActivated(_ note: Notification) {
+        guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              let id = app.bundleIdentifier,
+              id != Bundle.main.bundleIdentifier,
+              !safariIDs.contains(id),
+              !showingGreeting
+        else { return }
+        TouchBarBridge.setControlStripPresence(kTrayItem, visible: true)
+        Log.write("moon re-asserted for \(id)")
+    }
+
     // MARK: - Greeting on wake
 
     /// pkill and launchctl unload send SIGTERM. Default disposition kills us
@@ -212,6 +240,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     }
 
     private func observeWakeAndUnlock() {
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] note in self?.appActivated(note) }
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in self?.greet() }

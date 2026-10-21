@@ -45,27 +45,38 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
   - placement 0 keeps the Control Strip alive; placement 1 takes the whole bar.
   - Safari's Touch Bar tab strip collapses during video -- and that is Safari's
     own behaviour, NOT caused by LoulouBar. Reproduced with LoulouBar fully
-    stopped (2026-10-20, macOS 27.0.1). When the ACTIVE tab is the one playing
-    media, Safari swaps in a media layout and shrinks the tab strip to a single
-    thumbnail that ignores taps; with any other tab active (video still playing
-    behind it) the full strip works. Workaround: switch tabs from the keyboard
+    stopped (2026-10-20, macOS 27.0.1). When the ACTIVE tab has media (YouTube,
+    and Tripadvisor too -- its page carries an animated banner), Safari swaps
+    in a media layout and shrinks the tab strip to a single thumbnail that
+    ignores taps; with a media-free tab active (Facebook, Wikipedia, Yelp) the
+    full strip works, even while a video plays in another tab. Workaround: switch tabs from the keyboard
     (ctrl-tab, cmd-shift-[ and cmd-shift-]) or click another tab first.
     History: v1.4/v1.5 hid the moon during browser audio on the theory that it
     was a width overflow, then slot contention. Both were wrong (earlier photos
     were confounded by which tab happened to be active). Removed in v1.6; do not
     re-add -- recover it from tags v1.4/v1.5 if ever needed.
-  - Apple's Now Playing item shares the moon's single Control Strip slot. While
-    media plays and Safari is not showing its own media layout, the item can
-    displace the moon until the bar is closed or the Mac wakes.
+  - Apple's Now Playing item shares the moon's single Control Strip slot and
+    takes it while media plays and Safari is not showing its own media layout
+    (on a media-free Safari tab, or in any other app, e.g. Notes). v1.7 claims
+    the slot back ONCE whenever a non-Safari app comes to the front (never on a
+    timer, never while Safari is in front). If that turns out not to evict
+    Apple's item, the next step is hide-then-show, which matched v1.5's
+    behaviour but may blink.
   - Do NOT call Process.waitUntilExit() (or anything else that spins the run
     loop) on the main thread while a bar is being presented. AppKit's Touch Bar
     code runs re-entrantly and aborts with "collection mutated while being
     enumerated". Read the battery via IOKit, not pmset.
   - The X at the esc position is drawn by macOS. The app is never told when it
     is pressed, so never trust isPresented to mean "our bar is on screen".
-  - Restarting ControlStrip immediately before launching the app makes the
-    app's first Touch Bar call block for ~30s. A normal deploy does not need
-    it: the SIGTERM handler releases the Control Strip slot cleanly.
+  - A freshly deployed build can sit for 5-45s before the moon appears, and
+    that is macOS asking "LoulouBar would like to access files in your
+    Documents folder". Every new build is a new ad-hoc-signed app as far as
+    macOS is concerned, so it asks again; until someone clicks Allow, the
+    app's main thread is blocked inside open() on ~/Documents/loulou/*.
+    (v1.5's ~30s first launch was this, not a ControlStrip restart as first
+    guessed -- the relaunch of the same build was instant.) Someone must be at
+    the machine to answer it after each deploy. A normal deploy does not need a
+    ControlStrip restart: the SIGTERM handler releases the slot cleanly.
   - ~/Library/Logs/LoulouBar.log records launch, bar open/close and moon
     shown/hidden. Read it before guessing from photos.
   - 'shutdown stall' reports after a restart are normal macOS behaviour: they
