@@ -6,7 +6,7 @@ import Cocoa
 // Each tile is a little dome. The sun (or the moon, with tonight's real phase)
 // travels along the arc at the position it really has in that city right now,
 // the sky colour follows the real sunrise and sunset, stars come out at night,
-// and a tiny heart sits between the two. Tap it to peek at both clock times.
+// and a tiny aeroplane flies between the two. Tap it to peek at both clock times.
 //
 // Pure drawing and arithmetic: no network, no location services, no files, no
 // timers of its own. It redraws when the minute changes. It uses each city's
@@ -181,15 +181,32 @@ final class SkyView: NSButton {
             drawTile(city, in: r, date: date)
         }
 
-        // a tiny heart between the two skies
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 8, weight: .bold),
-            .foregroundColor: Palette.pulse
+        drawPlane(at: NSPoint(x: bounds.midX, y: bounds.midY))
+    }
+
+    /// A tiny aeroplane between the two skies, nose toward Montreal and climbing a
+    /// little. The distance between them, nothing more. (It replaced a heart that
+    /// read as too romantic.) Drawn as a vector, not a glyph, so it looks the same
+    /// in every font.
+    private func drawPlane(at c: NSPoint) {
+        guard let g = NSGraphicsContext.current?.cgContext else { return }
+        // top view, nose toward +x: the upper half, tail centre last; mirrored for the lower half
+        let half: [(CGFloat, CGFloat)] = [
+            (4.0, 0.0), (3.1, 0.55), (1.0, 0.6), (-0.7, 3.5), (-1.7, 3.5), (-1.2, 0.6),
+            (-3.0, 0.6), (-3.7, 1.7), (-4.3, 1.7), (-4.0, 0.0)
         ]
-        let heart = "♥" as NSString
-        let hs = heart.size(withAttributes: attrs)
-        heart.draw(at: NSPoint(x: bounds.midX - hs.width / 2, y: bounds.midY - hs.height / 2),
-                   withAttributes: attrs)
+        let plane = NSBezierPath()
+        plane.move(to: NSPoint(x: half[0].0, y: half[0].1))
+        for p in half.dropFirst() { plane.line(to: NSPoint(x: p.0, y: p.1)) }
+        for p in half.reversed().dropFirst() { plane.line(to: NSPoint(x: p.0, y: -p.1)) }
+        plane.close()
+        g.saveGState()
+        g.translateBy(x: c.x, y: c.y)
+        g.rotate(by: .pi / 10)
+        g.scaleBy(x: 0.92, y: 0.92)
+        NSColor.white.withAlphaComponent(0.92).setFill()
+        plane.fill()
+        g.restoreGState()
     }
 
     private func drawTile(_ city: SkyCity, in r: NSRect, date: Date) {
