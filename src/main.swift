@@ -73,11 +73,11 @@ let kIdleSeconds: TimeInterval = {
     return 45
 }()
 
-/// --wardrobe: tap the mug on the pomodoro bar to change its outfit (glasses, headphones, scrub cap, surgeon,
-/// stethoscope, graduation cap); it wears it in the greeting and in Mug Run too, remembered across launches.
-/// Off by default until Ahmad has tried it on the real bar; while off, a tap anywhere on the bar starts or stops a
-/// session exactly as before and the mug wears nothing.
-let kWardrobe = CommandLine.arguments.contains("--wardrobe")
+/// The mug wardrobe (default since v1.23; Ahmad tried it on the real bar: "works very well"): tap the mug on the
+/// pomodoro bar to change its outfit (glasses, headphones, scrub cap, surgeon, stethoscope, graduation cap); it wears
+/// it in the greeting and in Mug Run too, remembered across launches. `--no-wardrobe` turns it off (the mug wears
+/// nothing and a tap anywhere starts or stops a session); `--wardrobe`, from the test phase, is accepted and ignored.
+let kWardrobe = !CommandLine.arguments.contains("--no-wardrobe")
 
 /// The mode switcher is a horizontal slide (a scrubber, like the labs) since v1.19, so six modes stop crowding every
 /// bar. `--classic-modes` brings back the old row of cells; `--scroll-modes`, from the test phase, is ignored.

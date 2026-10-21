@@ -224,7 +224,7 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     skip. Best streak in UserDefaults `quizBestStreak`. The answers are an NSSegmentedControl (proven taps); the
     board animates only during feedback. `bash tools/preview.sh quiz` checks 5,000 questions, scoring, stills.
     Mode indices: the classic switcher now maps through visibleModes (a hidden middle mode used to shift them).
-  - THE MUG WARDROBE (src/Wardrobe.swift, v1.22, `--wardrobe` until approved): tap the MUG on the pomodoro bar
+  - THE MUG WARDROBE (src/Wardrobe.swift, default since v1.23; `--no-wardrobe` turns it off): tap the MUG on the pomodoro bar
     (within 15pt of its middle) and it hops into its next outfit: study glasses, pink headphones, a pink scrub cap
     with hearts, surgeon (teal cap + mask), a raspberry stethoscope, a graduation cap ("Dr. Loulou"), back to just
     coffee. The new outfit goes on at the top of the hop, five sparkles pop and fade (~1 s of frames, then the
@@ -233,8 +233,11 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     wear it too. Hats cover the cup (no steam). Every outfit stays inside the plain mug's steam envelope (measured
     in all three places); with no outfit every mug picture is pixel-identical to v1.21 (greeting and game GIFs
     included). Where a tap landed: the press position if the bar reports mouseDown, else the release event; the
-    log says which ("wardrobe: tap at x=..., press|release" / "pomodoro tap at x=..."), because only the real bar
-    can tell us whether taps carry a position. The stethoscope is the hard one at 20pt (the heart's v1.9 attempt
+    log says which ("wardrobe: tap at x=..., press|release" / "pomodoro tap at x=..."). REAL-BAR ANSWER (v1.22 test,
+    13 taps): every tap carried its position, and always on the RELEASE (NSApp.currentEvent in the button's action);
+    "press" never appeared, so an NSButton subclass on the Touch Bar does not get a usable mouseDown here (which also
+    means Mug Run's hop arrives on the release, through its action fallback). Mug taps landed at x 11-19 with the mug
+    at 12-16; bar taps at 114/222/263 started and stopped focus as before. The stethoscope is the hard one at 20pt (the heart's v1.9 attempt
     looked like an alien sprout): nothing sticks up, the tube goes round the back of the rim, a big chest piece.
     `bash tools/preview.sh wardrobe` renders every outfit x mood, the bar at real pixels, greeting + game, a GIF.
   - Going back: every build is archived on her Mac. `bash ~/Documents/loulou/rollback.sh 1.10`
