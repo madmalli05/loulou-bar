@@ -48,6 +48,17 @@ let kGreetSeconds: TimeInterval = {
     return 6
 }()
 
+/// A wake-up after she has been away this long gets the defibrillator greeting.
+/// --away-seconds shortens it, so the real wake path can be tested with the lid shut for half a minute.
+let kAwayThreshold: TimeInterval = {
+    let a = CommandLine.arguments
+    if let i = a.firstIndex(of: "--away-seconds"), i + 1 < a.count, let v = Double(a[i + 1]) { return v }
+    return 3 * 3600
+}()
+
+/// --defib makes the first greeting after launch the defibrillator one, to look at it without waiting.
+let kForceDefib = CommandLine.arguments.contains("--defib")
+
 /// --fast shrinks the pomodoro to seconds so the fill and the end-of-phase
 /// haptic can actually be observed during testing.
 let kFast = CommandLine.arguments.contains("--fast")
@@ -92,6 +103,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     private var skyView: SkyView?
     private var greetField: NSTextField?
 
+    /// When she last left: system sleep, screen sleep or the lock screen, whichever came first.
+    /// Cleared once a greeting has taken it into account.
+    private var away: Date?
+    private var forceDefib = kForceDefib
     private var tick: Timer?
     private var greetTimer: Timer?
     private var signalSources: [DispatchSourceSignal] = []
@@ -250,19 +265,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         DistributedNotificationCenter.default().addObserver(
             forName: NSNotification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main
         ) { [weak self] _ in self?.greet() }
+
+        // Remember when she left, so a long absence can be told from a quick one.
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.markAway()
+            }
+        }
+        DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name("com.apple.screenIsLocked"), object: nil, queue: .main
+        ) { [weak self] _ in self?.markAway() }
+        // The display can still be dark when didWake arrives. If a long absence is still unspent when the
+        // screen really comes on, greet then (a short one is simply forgotten).
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            guard let self, let a = self.away else { return }
+            if Date().timeIntervalSince(a) >= kAwayThreshold { self.greet() } else { self.away = nil }
+        }
+    }
+
+    private func markAway() { if away == nil { away = Date() } }
+
+    /// Welcome or defibrillator? Decided once per absence, and only while the display is on: a dark wake in
+    /// the middle of the night must not spend it.
+    private func takeGreetingStyle() -> ECGGreetingView.Style {
+        if forceDefib { forceDefib = false; return .defib }
+        guard let a = away, CGDisplayIsAsleep(CGMainDisplayID()) == 0 else { return .welcome }
+        away = nil
+        let secs = Date().timeIntervalSince(a)
+        guard secs >= kAwayThreshold else { return .welcome }
+        Log.write(String(format: "away %.1f h: defibrillator", secs / 3600))
+        return .defib
+    }
+
+    /// Trackpad haptics (the Touch Bar has none): lub is the firm tap, dub the lighter one, the shock a double thump.
+    private func pulseHaptic(_ p: ECGGreetingView.Pulse) {
+        let h = NSHapticFeedbackManager.defaultPerformer
+        switch p {
+        case .lub:   h.perform(.generic, performanceTime: .now)
+        case .dub:   h.perform(.alignment, performanceTime: .now)
+        case .shock:
+            h.perform(.levelChange, performanceTime: .now)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { h.perform(.generic, performanceTime: .now) }
+        }
     }
 
     private func greet() {
         guard kGreetSeconds > 0 else { return }
-        Log.write("greeting")
+        let style = takeGreetingStyle()
+        Log.write(style == .defib ? "greeting (defibrillator)" : "greeting")
         showingGreeting = true
         openBar()
         ecgView?.text = greetingText()
-        ecgView?.play()
+        ecgView?.play(style)
         greetTimer?.invalidate()
         // Hold until the sweep finishes, plus 2s to read it -- independent of
         // --greet-seconds, so the two can never drift apart.
-        let hold = max(kGreetSeconds, ECGGreetingView.duration + 2.0)
+        let hold = max(kGreetSeconds, ECGGreetingView.duration(style) + 2.0)
         greetTimer = Timer.scheduledTimer(withTimeInterval: hold, repeats: false) { [weak self] _ in
             self?.ecgView?.stop()
             self?.showingGreeting = false
@@ -398,6 +458,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             e.heightAnchor.constraint(equalToConstant: 30).isActive = true
             e.target = self
             e.action = #selector(closeBar)
+            e.onPulse = { [weak self] p in self?.pulseHaptic(p) }
             ecgView = e
             item.view = e
             DispatchQueue.main.async { e.play() }

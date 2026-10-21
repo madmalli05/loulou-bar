@@ -4,10 +4,17 @@ import Cocoa
 // ECGGreetingView -- a cardiac monitor on the Touch Bar.
 //
 // A write head sweeps left to right at CONSTANT speed, exactly like a real
-// monitor (no easing -- monitors don't ease). Seven evenly spaced PQRST
-// complexes over 7 seconds: ~60 bpm, a normal resting rhythm. The first and last
-// beats sit inside hearts: the pulse travels heart to heart, and each heart
-// beats as the R spike rises through its cleft.
+// monitor (no easing -- monitors don't ease). Seven evenly spaced complexes
+// over 7 seconds: ~60 bpm, a normal resting rhythm. Each complex is a "lub-dub":
+// the big R spike and, a beat's breath later, a smaller second one. The first and
+// last beats sit inside hearts: the pulse travels heart to heart, and each heart
+// beats twice as the two spikes rise through its cleft.
+//
+// Two styles. WELCOME is the everyday greeting (wake, unlock, login). DEFIB is
+// for a wake-up after hours asleep: a flat line that slides into fibrillation,
+// "Clear!", a white flash and a shock spike, then the rhythm comes back and the
+// greeting with it. Both fire an onPulse callback as the head crosses each
+// beat, which the app turns into trackpad haptics.
 //
 // Monitor-glow look: the trace is drawn twice (wide faint pass + crisp pass),
 // the segment just behind the head runs hot, and the head dot rides the
@@ -19,18 +26,32 @@ import Cocoa
 
 final class ECGGreetingView: NSButton {
 
+    enum Style { case welcome, defib }
+    /// What the write head just crossed: the first and second spike of a beat, or the shock.
+    enum Pulse { case lub, dub, shock }
+
     /// Full sweep, left edge to right edge.
-    static let duration: CFTimeInterval = 7.0
+    static func duration(_ style: Style) -> CFTimeInterval { style == .welcome ? 7.0 : 9.0 }
 
     var text: String = ""
-    private var progress: CGFloat = 0
+    var onPulse: ((Pulse) -> Void)?
+    private(set) var style: Style = .welcome
+    /// Seconds since play(). The picture is a pure function of this, which is how the preview renders any moment.
+    private var elapsed: CFTimeInterval = 0
+    private var progress: CGFloat { CGFloat(min(max(elapsed / Self.duration(style), 0), 1)) }
     private var timer: Timer?
     private var startedAt: CFTimeInterval = 0
+    private(set) var schedule: [(CFTimeInterval, Pulse)] = []
 
-    private let beatCount = 7
+    private var beatCount: Int { style == .welcome ? 7 : 5 }
     private let heartSize: CGFloat = 24
     /// Distance from each edge to the R peak of the first / last beat.
     private let edgeInset: CGFloat = 34
+    /// Where the second spike of a beat sits after the first, in points at full width.
+    private static let dubDx: CGFloat = 15.5
+    /// The shock lands 30% of the way along: the sweep is constant speed, so that is also 30% of the time.
+    private static let shockFraction: CGFloat = 0.30
+    private var shockTime: CFTimeInterval { Self.duration(.defib) * Double(Self.shockFraction) }
 
     override var isFlipped: Bool { true }
     override var allowsVibrancy: Bool { true }
@@ -43,17 +64,46 @@ final class ECGGreetingView: NSButton {
         wantsLayer = true
     }
 
-    func play() {
+    func play(_ style: Style = .welcome) {
         timer?.invalidate()
-        progress = 0
+        prepare(style)
         startedAt = CACurrentMediaTime()
+        let dur = Self.duration(style)
         timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] t in
             guard let self else { t.invalidate(); return }
-            let p = min((CACurrentMediaTime() - self.startedAt) / Self.duration, 1)
-            self.progress = CGFloat(p)          // linear on purpose
+            let before = self.elapsed
+            self.elapsed = min(CACurrentMediaTime() - self.startedAt, dur)   // linear on purpose
+            for (when, pulse) in self.schedule where when > before && when <= self.elapsed { self.onPulse?(pulse) }
             self.needsDisplay = true
-            if p >= 1 { t.invalidate(); self.timer = nil }
+            if self.elapsed >= dur { t.invalidate(); self.timer = nil }
         }
+    }
+
+    /// Choose the style and work out when each pulse happens, without starting the clock.
+    func prepare(_ style: Style) {
+        self.style = style
+        elapsed = 0
+        let r = bounds.width > 10 ? bounds.insetBy(dx: 0, dy: 2) : NSRect(x: 0, y: 0, width: 520, height: 26)
+        schedule = buildSchedule(in: r)
+    }
+
+    /// Jump to a moment (for the preview). No timer, no pulses.
+    func seek(_ t: CFTimeInterval) {
+        elapsed = min(max(t, 0), Self.duration(style))
+        needsDisplay = true
+    }
+
+    private func buildSchedule(in r: NSRect) -> [(CFTimeInterval, Pulse)] {
+        let dur = Self.duration(style)
+        func time(at x: CGFloat) -> CFTimeInterval { Double((x - r.minX) / r.width) * dur }
+        let peaks = rPeaks(in: r)
+        var events: [(CFTimeInterval, Pulse)] = []
+        if style == .defib { events.append((shockTime, .shock)) }
+        for rx in peaks {
+            events.append((time(at: rx), .lub))
+            events.append((time(at: rx + Self.dubDx * squeeze(in: r)), .dub))
+        }
+        return events.sorted { $0.0 < $1.0 }
     }
 
     func stop() { timer?.invalidate(); timer = nil }
@@ -70,19 +120,55 @@ final class ECGGreetingView: NSButton {
         (-16,  0.00),
         ( -6,  0.00),
         ( -3, -0.14),   // Q
-        (  0,  1.00),   // R -- rises through the heart's cleft
+        (  0,  1.00),   // R: "lub" -- rises through the heart's cleft
         (  3, -0.36),   // S
         (  6,  0.00),
-        ( 16,  0.00),
-        ( 22,  0.30),   // T wave
-        ( 30,  0.00)
+        ( 10,  0.00),
+        ( 12.5, -0.10), // q'
+        ( 15.5, 0.62),  // R': "dub", a smaller second spike
+        ( 18.5, -0.22), // s'
+        ( 21,  0.00),
+        ( 27,  0.00),
+        ( 31,  0.22),   // T wave
+        ( 36,  0.00)
     ]
 
+    /// Beats sit evenly between the first and last R peak. In the defib style the first beat comes after the shock.
     private func rPeaks(in r: NSRect) -> [CGFloat] {
-        let first = r.minX + edgeInset
+        let first = style == .welcome ? r.minX + edgeInset : r.minX + r.width * 0.40
         let last  = r.maxX - edgeInset
         let step  = (last - first) / CGFloat(beatCount - 1)
         return (0..<beatCount).map { first + CGFloat($0) * step }
+    }
+
+    /// Narrow each complex as beats get closer, so one beat's T wave never runs into the next one's P wave.
+    private func squeeze(in r: NSRect) -> CGFloat {
+        let peaks = rPeaks(in: r)
+        let spacing = peaks.count > 1 ? peaks[1] - peaks[0] : r.width
+        return min(1.0, spacing / 95)
+    }
+
+    private func shockX(in r: NSRect) -> CGFloat { r.minX + r.width * Self.shockFraction }
+
+    /// Fibrillation: a flat line that gives way to a ragged zigzag. Deterministic, so every wake looks the same.
+    private func fibrillation(from x0: CGFloat, to x1: CGFloat, mid: CGFloat, amp: CGFloat) -> [NSPoint] {
+        var pts: [NSPoint] = []
+        var x = x0
+        var i = 0
+        let span = x1 - x0
+        while x < x1 {
+            let u = Double((x - x0) / span)
+            let e = max(0, min(1, (u - 0.12) / 0.40))
+            let env = CGFloat(e * e * (3 - 2 * e))                       // flat at first, then it takes hold
+            let n = sin(Double(i) * 12.9898 + 4.1) * 43758.5453
+            let frac = CGFloat(n - floor(n))
+            let sign: CGFloat = i % 2 == 0 ? 1 : -1
+            pts.append(NSPoint(x: x, y: mid - sign * amp * 0.62 * env * (0.45 + 0.55 * frac)))
+            x += 4.2
+            i += 1
+        }
+        pts.append(NSPoint(x: x1, y: mid))
+        return pts
     }
 
     private func wavePoints(in r: NSRect) -> [NSPoint] {
@@ -90,10 +176,15 @@ final class ECGGreetingView: NSButton {
         let amp = r.height * 0.42
         var pts = [NSPoint(x: r.minX, y: mid)]
         let peaks = rPeaks(in: r)
-        let spacing = peaks.count > 1 ? peaks[1] - peaks[0] : r.width
-        // Narrow each complex as beats get closer, so one beat's T wave never
-        // runs into the next one's P wave. 5 beats -> 1.0, 7 beats -> ~0.8.
-        let k = min(1.0, spacing / 95)
+        let k = squeeze(in: r)
+        if style == .defib {
+            let s = shockX(in: r)
+            pts += fibrillation(from: r.minX + 4, to: s - 4, mid: mid, amp: amp)
+            // the shock itself: one huge up-and-down artefact, then the line settles
+            pts += [NSPoint(x: s - 3, y: mid), NSPoint(x: s, y: mid - amp * 1.05),
+                    NSPoint(x: s + 3.2, y: mid + amp * 1.0), NSPoint(x: s + 7, y: mid - amp * 0.3),
+                    NSPoint(x: s + 11, y: mid)]
+        }
         for rx in peaks {
             for (dx, dy) in Self.complex {
                 pts.append(NSPoint(x: rx + dx * k, y: mid - dy * amp))
@@ -154,13 +245,16 @@ final class ECGGreetingView: NSButton {
     /// Hearts appear as the sweep reaches them and BEAT as the R spike passes
     /// through: scale 0.55 -> 1.18 (peaking just as the spike crosses the
     /// centre) -> settles at 1.0.
-    private func drawHeart(at c: NSPoint, sweepX: CGFloat) {
+    private func drawHeart(at c: NSPoint, sweepX: CGFloat, squeeze k: CGFloat) {
         let start = c.x - heartSize * 0.6
         let t = max(0, min(1, (sweepX - start) / (heartSize * 1.2)))
         guard t > 0 else { return }
-        let scale: CGFloat = t < 0.55
+        var scale: CGFloat = t < 0.55
             ? 0.55 + 0.63 * (t / 0.55)
             : 1.18 - 0.18 * ((t - 0.55) / 0.45)
+        // ... and the "dub": a second, smaller beat as the second spike passes
+        let d = (sweepX - (c.x + Self.dubDx * k)) / 4.5
+        scale += 0.14 * CGFloat(exp(-Double(d * d)))
         let alpha = min(1, t * 2.5)
         let hp = heartPath(center: c, size: heartSize * scale)
         Palette.pulse.withAlphaComponent(0.22 * alpha).setFill()
@@ -196,8 +290,9 @@ final class ECGGreetingView: NSButton {
 
         // 1. hearts behind the trace, so the line visibly runs through them
         if let first = peaks.first, let last = peaks.last {
-            drawHeart(at: NSPoint(x: first, y: r.midY), sweepX: sweepX)
-            drawHeart(at: NSPoint(x: last,  y: r.midY), sweepX: sweepX)
+            let k = squeeze(in: r)
+            drawHeart(at: NSPoint(x: first, y: r.midY), sweepX: sweepX, squeeze: k)
+            drawHeart(at: NSPoint(x: last,  y: r.midY), sweepX: sweepX, squeeze: k)
         }
 
         // 2. settled trace -- everything already swept, at monitor-glow strength
@@ -224,18 +319,74 @@ final class ECGGreetingView: NSButton {
             NSBezierPath(ovalIn: dot).fill()
         }
 
-        // 5. greeting, lit as the sweep passes, with a dark halo so the
+        // 5. "Clear!" while it charges (defib only)
+        if style == .defib { drawClear(in: r) }
+
+        // 6. greeting, lit as the sweep passes, with a dark halo so the
         //    trace running behind it never costs legibility
+        drawGreeting(in: r, sweepX: sweepX, peaks: peaks)
+
+        // 7. the flash, over everything (defib only)
+        if style == .defib { drawFlash() }
+    }
+
+    /// "Clear!" pulses faster and turns from white to amber as the charge builds, then the shock takes it.
+    private func drawClear(in r: NSRect) {
+        let t0 = 1.0
+        guard elapsed >= t0, elapsed < shockTime else { return }
+        let charge = CGFloat((elapsed - t0) / (shockTime - t0))
+        let fade = CGFloat(min(1, (elapsed - t0) / 0.35))
+        let beat = 1 + 0.07 * CGFloat(sin((elapsed - t0) * (6 + 14 * Double(charge))))
+        let amber = NSColor(srgbRed: 1.0, green: 0.78, blue: 0.20, alpha: 1)
+        let color = NSColor.white.blended(withFraction: charge, of: amber) ?? .white
+        let font = NSFont.systemFont(ofSize: 17, weight: .heavy)
+        let word = "Clear!" as NSString
+        let bolt = "⚡" as NSString
+        let boltFont = NSFont.systemFont(ofSize: 15)
+        let ww = word.size(withAttributes: [.font: font]).width
+        let bw = bolt.size(withAttributes: [.font: boltFont]).width
+        let total = bw + 6 + ww
+        let zoneMid = (r.minX + shockX(in: r)) / 2
+        let y = r.midY + font.capHeight / 2 - font.ascender
+        guard let g = NSGraphicsContext.current?.cgContext else { return }
+        g.saveGState()
+        g.translateBy(x: zoneMid, y: r.midY)
+        g.scaleBy(x: beat, y: beat)
+        g.translateBy(x: -zoneMid, y: -r.midY)
+        let x = zoneMid - total / 2
+        bolt.draw(at: NSPoint(x: x, y: r.midY - boltFont.capHeight / 2 - boltFont.ascender + 1),
+                  withAttributes: [.font: boltFont, .foregroundColor: NSColor.white.withAlphaComponent(fade)])
+        word.draw(at: NSPoint(x: x + bw + 6, y: y), withAttributes: [
+            .font: font, .strokeColor: NSColor.black.withAlphaComponent(0.9 * fade), .strokeWidth: 16])
+        word.draw(at: NSPoint(x: x + bw + 6, y: y), withAttributes: [
+            .font: font, .foregroundColor: color.withAlphaComponent(fade)])
+        g.restoreGState()
+    }
+
+    /// A white flash that snaps on at the shock and drains away.
+    private func drawFlash() {
+        let tf = elapsed - shockTime
+        guard tf >= 0, tf < 0.6 else { return }
+        let a: CGFloat = tf < 0.05 ? CGFloat(tf / 0.05) : CGFloat(pow(1 - (tf - 0.05) / 0.55, 1.8))
+        NSColor.white.withAlphaComponent(a).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 9, yRadius: 9).fill()
+    }
+
+    private func drawGreeting(in r: NSRect, sweepX: CGFloat, peaks: [CGFloat]) {
         guard !text.isEmpty else { return }
         let font = NSFont.systemFont(ofSize: 16, weight: .semibold)
         let totalW = (text as NSString).size(withAttributes: [.font: font]).width
-        var x = r.midX - totalW / 2
+        // welcome: dead centre. defib: centred in the clear stretch between the two hearts
+        let centre = style == .welcome ? r.midX : ((peaks.first ?? r.midX) + 18 + (peaks.last ?? r.midX) - 20) / 2
+        var x = centre - totalW / 2
         let y = r.midY + font.capHeight / 2 - font.ascender
+        // after the shock the greeting fades in; before it there is no greeting
+        let timeGate: CGFloat = style == .welcome ? 1 : CGFloat(max(0, min(1, (elapsed - shockTime - 0.25) / 0.4)))
 
         for ch in text {
             let s = String(ch) as NSString
             let w = s.size(withAttributes: [.font: font]).width
-            let a = max(0, min(1, (sweepX - x + 30) / 30))
+            let a = max(0, min(1, (sweepX - x + 30) / 30)) * timeGate
             if a > 0.01 {
                 let isEmoji = ch.unicodeScalars.contains { $0.properties.isEmojiPresentation }
                 if !isEmoji {

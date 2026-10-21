@@ -122,6 +122,17 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     (the character sheet must be pixel-identical to v1.9's).
     Preview clipped to the real view bounds, or confetti and heads that are cut
     off in the real bar look fine in the still.
+  - The greeting has two styles (src/ECG.swift). WELCOME: seven lub-dub beats in 7 s,
+    a lighter trackpad tap on each dub. DEFIB: after 3+ hours away (system sleep,
+    screen sleep or lock, whichever came first; decided once, only while the display
+    is on, so a dark wake cannot spend it) the line goes flat, fibrillates, "Clear!"
+    charges from white to amber, a white flash, a shock spike and a double thump, then
+    the rhythm and the greeting return (9 s). Test without waiting: launch with
+    `--defib` (first greeting is the defibrillator) or `--away-seconds 20` (shut the lid
+    for 20+ s). `bash tools/preview.sh ecg out.png` renders both styles and writes
+    animated GIFs. The haptics only fire if a finger is on the trackpad.
+  - Going back: every build is archived on her Mac. `bash ~/Documents/loulou/rollback.sh 1.10`
+    reinstalls v1.10 (exercised for real on 2026-10-21); with no argument it lists versions.
   - To test the pomodoro quickly without touching the login agent: unload it,
     `open -n -a /Applications/LoulouBar.app --args --placement 0 --greet-seconds 6 --fast`
     (25s focus, 10s break). Restore with pkill -x LoulouBar and launchctl load.
