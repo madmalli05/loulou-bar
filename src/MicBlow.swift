@@ -120,22 +120,28 @@ final class MicBlow {
     private var until = Date.distantPast
     private var generation = 0
     private var denied = false
-    private var saidBluetooth = false
+    private var asking = false
+    private var saidBluetooth = false, saidSpeakers = false
     /// The detector limits itself within a window; this covers two windows back to back.
     private var lastBlow = Date.distantPast
 
     /// Listen for `seconds` (extends the window if already listening). Asks for the mic the first time;
     /// once refused, it never asks again this launch.
     func listen(for seconds: TimeInterval) {
-        guard !denied else { return }
+        guard !denied, !asking else { return }
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized:
             break
         case .notDetermined:
             Log.write("mic: asking for the microphone")
+            asking = true
+            // stop() while the prompt is up (she closed the bar) means: do not open the mic after Allow
+            let g = generation
             AVCaptureDevice.requestAccess(for: .audio) { [weak self] ok in
                 DispatchQueue.main.async {
-                    if ok { self?.listen(for: seconds) } else { self?.refuse("refused") }
+                    guard let self else { return }
+                    self.asking = false
+                    if !ok { self.refuse("refused") } else if self.generation == g { self.listen(for: seconds) }
                 }
             }
             return
@@ -149,6 +155,13 @@ final class MicBlow {
         let transport = CoreAudioProps.uint32(input, kAudioDevicePropertyTransportType)
         if transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE {
             if !saidBluetooth { saidBluetooth = true; Log.write("mic: input is a Bluetooth headset, not listening") }
+            return
+        }
+        // Music or a video on the speakers reaches the mic as a steady bass rumble, which reads as blowing
+        // (the harness's bass-line scenario fires). Checked only when opening: our own engine may run the output.
+        let output = CoreAudioProps.defaultDevice(output: true)
+        if !listening, CoreAudioProps.isRunning(output), !OutputRoute.read(output).isHeadphones {
+            if !saidSpeakers { saidSpeakers = true; Log.write("mic: sound is playing on the speakers, not listening") }
             return
         }
 

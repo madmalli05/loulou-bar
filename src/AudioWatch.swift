@@ -232,10 +232,9 @@ final class AudioWatch {
     }
 
     private func detach() {
+        // no HasProperty filter here: a device that just went away (headphones off) answers no for everything
         if let l = deviceListener, device != kAudioObjectUnknown {
-            for var a in Self.deviceProps where AudioObjectHasProperty(device, &a) {
-                AudioObjectRemovePropertyListenerBlock(device, &a, .main, l)
-            }
+            for var a in Self.deviceProps { AudioObjectRemovePropertyListenerBlock(device, &a, .main, l) }
         }
         deviceListener = nil
         device = AudioObjectID(kAudioObjectUnknown)

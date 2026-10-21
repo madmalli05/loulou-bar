@@ -9,7 +9,8 @@ _ = NSApplication.shared
 //   3. the blow detector on SYNTHETIC audio (no microphone), drawn as a chart (out.png).
 // On a real Mac (preview.sh passes only out.png, so the mode can also come from SIGNALS):
 //   SIGNALS="live 60" bash tools/preview.sh signals_audio out.png      headphones / sound / camera now, then every change
-//   SIGNALS="live mic 10" bash tools/preview.sh signals_audio out.png  the blow detector on the real mic (asks for it)
+//   SIGNALS="live mic 10" bash tools/preview.sh signals_audio out.png  the blow detector on the real mic (asks for it),
+//                                                                     MicBlow itself, and whether listening opens the output
 
 let outPath = CommandLine.arguments[1]
 let argv = CommandLine.arguments.count > 2 ? Array(CommandLine.arguments.dropFirst(2))
@@ -51,18 +52,32 @@ if argv.first == "live" {
             detector.feed(UnsafeBufferPointer(start: ch, count: Int(buffer.frameLength))) { blows.append($0) }
             peakDb = max(peakDb, detector.lastDb); maxShare = max(maxShare, detector.lastLowShare)
         }
+        // Does opening the mic also open the OUTPUT? If so AudioWatch reads "sound playing" while the app listens.
+        let audio = AudioWatch()
+        audio.onSound = { on in print("\(stamp())  AudioWatch: sound \(on ? "PLAYING" : "stopped")") }
+        audio.start()
+        print("default output running before the mic opens: \(CoreAudioProps.isRunning(CoreAudioProps.defaultDevice(output: true)))")
+        // the app's own path (its own engine, queue and auto-stop) beside this harness's level meter
+        let mic = MicBlow()
+        mic.onBlow = { print(String(format: "%@  MicBlow.onBlow %.2f", stamp(), $0)) }
+        mic.listen(for: seconds)
+        print("MicBlow listening: \(mic.listening)\(mic.listening ? "" : " (not: Bluetooth input, sound on the speakers or refused; see the log)")")
         do { try engine.start() } catch { print("could not start the mic: \(error)"); exit(1) }
         let end = Date().addingTimeInterval(seconds)
         while Date() < end {
             pump(0.25)
             lock.lock()
             let threshold = max(detector.floorDb + BlowDetector.minRiseDb, BlowDetector.minLevelDb)
-            print(String(format: "  %@  level %6.1f dBFS (peak)  low share %.2f  floor %6.1f  threshold %6.1f  %@", stamp(),
-                         peakDb, maxShare, detector.floorDb, threshold, blows.map { String(format: "BLOW %.2f", $0) }.joined(separator: " ")))
+            print(String(format: "  %@  level %6.1f dBFS (peak)  low share %.2f  floor %6.1f  threshold %6.1f  out %@  %@", stamp(),
+                         peakDb, maxShare, detector.floorDb, threshold,
+                         CoreAudioProps.isRunning(CoreAudioProps.defaultDevice(output: true)) ? "running" : "idle",
+                         blows.map { String(format: "BLOW %.2f", $0) }.joined(separator: " ")))
             peakDb = -120; maxShare = 0; blows = []
             lock.unlock()
         }
         engine.stop()
+        pump(0.5)
+        print("MicBlow stopped by itself: \(!mic.listening)")
         exit(0)
     }
 
@@ -316,6 +331,9 @@ add("steady fan, -40 dBFS", 3, 0...0, "broadband") { sr in [(0, noise(3, -40, lo
 add("steady low rumble (AC), -35 dBFS", 3, 0...0, "under the floor") { sr in [(0, noise(3, -35, lowpass: 120, sr: sr, seed: 4))] }
 add("a hummed 'mmm', 1 s, -22 dBFS", 2, 0...1, "may count: harmless", info: true) { sr in
     [(0.5, voiced(1, -22, f0: 120, formants: [], sr: sr, envelope: false))] }
+add("music with a bass line, -25 dBFS", 3, 0...2, "counts: MicBlow does not listen while the speakers play", info: true) { sr in
+    [(0.3, voiced(2.5, -25, f0: 55, f1: 82, formants: [], sr: sr, envelope: false)),
+     (0.3, voiced(2.5, -31, f0: 220, f1: 330, formants: [900, 2500], sr: sr, envelope: false))] }
 
 let sr = 48_000.0, frame = Int(sr * BlowDetector.frameSeconds)
 var traces: [Trace] = []
