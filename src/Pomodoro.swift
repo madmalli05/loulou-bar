@@ -3,6 +3,9 @@ import Cocoa
 /// Palette — one place, so every widget stays visually of a piece.
 enum Palette {
     static let accent     = NSColor.systemPurple
+    /// ECG red. Warm enough to read as blood, not orange; vivid on the
+    /// Touch Bar's black.
+    static let pulse      = NSColor(srgbRed: 1.0, green: 0.22, blue: 0.27, alpha: 1)
     static let accentDim  = NSColor.systemPurple.withAlphaComponent(0.28)
     static let breakColor = NSColor.systemOrange
     static let track      = NSColor.white.withAlphaComponent(0.13)

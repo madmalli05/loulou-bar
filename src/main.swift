@@ -169,10 +169,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         }
     }
 
+    /// The moon ALWAYS opens the bar; closing is the ✕'s job.
+    ///
+    /// It used to toggle on isPresented, but that flag goes stale whenever
+    /// the SYSTEM closes the bar behind our back -- the esc-position close
+    /// box, Now Playing taking over, an app grabbing the strip. The next tap
+    /// then "closed" an already-closed bar and looked dead. Never toggle on
+    /// state you can't observe.
+    ///
+    /// Also: no longer resets to STUDY -- it reopens on whatever mode she
+    /// was last in.
     @objc private func trayTapped() {
         greetTimer?.invalidate()
-        if showingGreeting { ecgView?.stop(); showingGreeting = false; closeBar() }
-        if isPresented { closeBar() } else { mode = .study; openBar() }
+        if showingGreeting { ecgView?.stop(); showingGreeting = false }
+        openBar()
     }
 
     // MARK: - Greeting on wake
@@ -208,7 +218,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         ecgView?.text = greetingText()
         ecgView?.play()
         greetTimer?.invalidate()
-        greetTimer = Timer.scheduledTimer(withTimeInterval: kGreetSeconds, repeats: false) { [weak self] _ in
+        // Hold until the sweep finishes, plus 2s to read it -- independent of
+        // --greet-seconds, so the two can never drift apart.
+        let hold = max(kGreetSeconds, ECGGreetingView.duration + 2.0)
+        greetTimer = Timer.scheduledTimer(withTimeInterval: hold, repeats: false) { [weak self] _ in
             self?.ecgView?.stop()
             self?.showingGreeting = false
             self?.closeBar()
@@ -234,6 +247,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     }
 
     private func openBar() {
+        if let old = fullBar { TouchBarBridge.minimizeFullBar(old) }
         let bar = NSTouchBar()
         bar.delegate = self
         bar.defaultItemIdentifiers = showingGreeting
@@ -433,10 +447,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         return "🕐 " + f.string(from: Date())
     }
 
+    private var tickCount = 0
+
     private func onTick() {
+        tickCount += 1
         pomo.update()
         trayButton.title = pillGlyph()
         if isPresented { refresh() }
+        // Re-claim our Control Strip slot every 5s. Apple's Now Playing
+        // widget takes the slot while media plays; without this the moon
+        // stayed gone until the next close or wake. Deliberately NOT gated on
+        // isPresented, which can be stale -- re-asserting visible:true is
+        // idempotent. (HIDING the item while presented is what breaks things;
+        // see openBar.)
+        if tickCount % 5 == 0 {
+            TouchBarBridge.setControlStripPresence(kTrayItem, visible: true)
+        }
     }
 
     private func refresh() {
