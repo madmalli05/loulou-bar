@@ -22,6 +22,7 @@ cat > "$BUNDLE/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
+  <key>NSDocumentsFolderUsageDescription</key><string>LoulouBar reads your deadlines list and records power cuts in your Documents/loulou folder.</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict>
 </plist>

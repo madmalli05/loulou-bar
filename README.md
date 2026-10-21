@@ -68,15 +68,19 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     enumerated". Read the battery via IOKit, not pmset.
   - The X at the esc position is drawn by macOS. The app is never told when it
     is pressed, so never trust isPresented to mean "our bar is on screen".
-  - A freshly deployed build can sit for 5-45s before the moon appears, and
-    that is macOS asking "LoulouBar would like to access files in your
-    Documents folder". Every new build is a new ad-hoc-signed app as far as
-    macOS is concerned, so it asks again; until someone clicks Allow, the
-    app's main thread is blocked inside open() on ~/Documents/loulou/*.
-    (v1.5's ~30s first launch was this, not a ControlStrip restart as first
-    guessed -- the relaunch of the same build was instant.) Someone must be at
-    the machine to answer it after each deploy. A normal deploy does not need a
-    ControlStrip restart: the SIGTERM handler releases the slot cleanly.
+  - RULE: never touch ~/Documents on the main thread. macOS asks "LoulouBar
+    would like to access files in your Documents folder" the first time a build
+    reads it, and asks AGAIN for every new build (each is a new ad-hoc-signed
+    app). Until someone clicks Allow, open() blocks. v1.5-v1.7 did the read in
+    AppDelegate.init(), so the whole launch froze behind the prompt: 5-45s of
+    no moon, no greeting (this was the "~30s" first mistaken for a ControlStrip
+    restart; a relaunch of the same build was instant). Since v1.7.1 all
+    ~/Documents access (deadlines.txt read + watch, power-log.tsv) runs on
+    background queues: the moon and greeting appear at once, and the horizon /
+    power log simply wait for Allow. Someone should still click it after each
+    deploy. Diagnose a hang with `sample <pid> 1` over ssh: a main thread
+    parked in open() is this. No ControlStrip restart is needed to deploy: the
+    SIGTERM handler releases the slot cleanly.
   - ~/Library/Logs/LoulouBar.log records launch, bar open/close and moon
     shown/hidden. Read it before guessing from photos.
   - 'shutdown stall' reports after a restart are normal macOS behaviour: they

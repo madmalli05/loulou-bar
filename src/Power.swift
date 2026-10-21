@@ -86,12 +86,13 @@ enum PowerMonitor {
     // typical cut windows, which is something no generic widget can know.
 
     private static var lastOnAC: Bool?
-    private static let logURL: URL = {
-        let dir = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Documents/loulou", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("power-log.tsv")
-    }()
+
+    /// Same rule as DeadlineStore: files in ~/Documents are only ever touched
+    /// off the main thread, because macOS can hold open() there behind a
+    /// consent prompt.
+    private static let io = DispatchQueue(label: "ca.loulou.power.io", qos: .utility)
+    private static let logURL = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Documents/loulou/power-log.tsv")
 
     /// Returns true if the mains state just changed (so the UI can shout).
     @discardableResult
@@ -102,11 +103,15 @@ enum PowerMonitor {
         let f = ISO8601DateFormatter()
         let line = "\(f.string(from: Date()))\t\(s.onAC ? "MAINS" : "BATTERY")\t\(s.percent)\n"
         if let data = line.data(using: .utf8) {
-            if FileManager.default.fileExists(atPath: logURL.path),
-               let h = try? FileHandle(forWritingTo: logURL) {
-                h.seekToEndOfFile(); h.write(data); try? h.close()
-            } else {
-                try? data.write(to: logURL)
+            io.async {
+                try? FileManager.default.createDirectory(
+                    at: logURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                if FileManager.default.fileExists(atPath: logURL.path),
+                   let h = try? FileHandle(forWritingTo: logURL) {
+                    h.seekToEndOfFile(); h.write(data); try? h.close()
+                } else {
+                    try? data.write(to: logURL)
+                }
             }
         }
         return true

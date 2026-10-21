@@ -46,25 +46,40 @@ final class DeadlineStore {
 
     static let horizonDays = 30
 
+    /// Read while drawing and only ever assigned, on the main thread.
     private(set) var items: [Deadline] = []
     var onChange: (() -> Void)?
 
-    let url: URL = {
-        let dir = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Documents/loulou", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("deadlines.txt")
-    }()
+    /// ALL file access happens on this queue, never on the main thread.
+    ///
+    /// macOS holds the first open() of a file in ~/Documents until someone
+    /// answers its "would like to access files in your Documents folder"
+    /// prompt -- and asks again for every new build, since each is a new
+    /// ad-hoc-signed app. Reading the file on the main thread froze the whole
+    /// launch (the Touch Bar item was not even created): 42s the first time it
+    /// was caught, with the stack sitting in open() under DeadlineStore.load().
+    private let io = DispatchQueue(label: "ca.loulou.deadlines.io", qos: .utility)
+
+    /// Built without touching the disk.
+    let url: URL = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Documents/loulou/deadlines.txt")
 
     private var source: DispatchSourceFileSystemObject?
 
-    init() { load(); watch() }
+    init() {
+        io.async { [weak self] in
+            guard let self else { return }
+            try? FileManager.default.createDirectory(
+                at: self.url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            self.reload()
+            self.watch()
+        }
+    }
 
     /// Deliberately tolerant: ISO or slashed dates, any run of whitespace or a
     /// tab/comma between date and title, blank lines and # comments ignored.
     /// Tomorrow's spreadsheet export just has to produce one line per row.
-    func load() {
-        guard let raw = try? String(contentsOf: url, encoding: .utf8) else { items = []; return }
+    static func parse(_ raw: String) -> [Deadline] {
         var out: [Deadline] = []
         let fmts = ["yyyy-MM-dd", "yyyy/MM/dd", "dd-MM-yyyy", "dd/MM/yyyy", "MM/dd/yyyy"]
 
@@ -88,7 +103,16 @@ final class DeadlineStore {
                 }
             }
         }
-        items = out.sorted { $0.date < $1.date }
+        return out.sorted { $0.date < $1.date }
+    }
+
+    /// Runs on `io`: read, parse, then hand the result to the main thread.
+    private func reload() {
+        let parsed = (try? String(contentsOf: url, encoding: .utf8)).map(Self.parse) ?? []
+        DispatchQueue.main.async { [weak self] in
+            self?.items = parsed
+            self?.onChange?()
+        }
     }
 
     /// Visible on the axis: not past, within the horizon.
@@ -98,18 +122,18 @@ final class DeadlineStore {
 
     var next: Deadline? { items.first { $0.daysAway >= 0 } }
 
+    /// Runs on `io`.
     private func watch() {
         let fd = open(url.path, O_EVTONLY)
         guard fd >= 0 else { return }
         let s = DispatchSource.makeFileSystemObjectSource(
-            fileDescriptor: fd, eventMask: [.write, .rename, .delete], queue: .main)
+            fileDescriptor: fd, eventMask: [.write, .rename, .delete], queue: io)
         s.setEventHandler { [weak self] in
             guard let self else { return }
-            self.load()
-            self.onChange?()
+            self.reload()
             // editors replace rather than modify; re-arm on rename/delete
             s.cancel()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.watch() }
+            self.io.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.watch() }
         }
         s.setCancelHandler { close(fd) }
         s.resume()
