@@ -280,11 +280,12 @@ final class HelixView: NSButton {
         if replicatingSince == nil { replicatingSince = CACurrentMediaTime(); restartTimer() } else { wake() }
     }
 
-    /// 15 fps is plenty for a slow turn; the running fork gets 30.
+    /// 30 fps throughout. The turn used to run at 15 to save power, but it looked a little laggy on the real bar and
+    /// a frame of the turning helix is a slid image (~0.2 ms), so 30 fps costs only about 0.6% of a core.
     private func restartTimer() {
         timer?.invalidate(); timer = nil
         guard !paused else { return }
-        let t = Timer(timeInterval: replicatingSince == nil ? 1.0 / 15 : 1.0 / 30, repeats: true) { [weak self] _ in self?.tick() }
+        let t = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.tick() }
         RunLoop.main.add(t, forMode: .common)            // keeps running while a touch is being tracked
         timer = t
     }

@@ -204,7 +204,7 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     REPLICATES it (a fork runs along; behind it two daughter molecules, each one old strand and one new,
     lighter one: semi-conservative), then the bar wakes to where she was. A turning helix looks exactly like
     the same helix sliding, so while it only turns it is drawn ONCE into an image that slides (0.2 ms a
-    frame, ~0.3% of a core at 15 fps; drawing it every frame cost 3.6 ms); only the 4.6 s replication is
+    frame, ~0.6% of a core at 30 fps (15 fps looked a little laggy on the real bar); drawing it every frame cost 3.6 ms); only the 4.6 s replication is
     drawn in full (~15% of a core while it plays). The base-pair sequence repeats every 16 rungs so the
     strip tiles. Every touch on the bar resets the idle clock, and it NEVER pops a bar back up: besides
     isPresented (stale when the system closes the bar) it requires NSTouchBar.isVisible, and logs

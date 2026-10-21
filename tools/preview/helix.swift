@@ -70,8 +70,8 @@ do {
     }
     let turning = cost { _ in nil }, replicating = cost { i in Double(i % 110) / 24 }
     NSGraphicsContext.restoreGraphicsState()
-    print(String(format: "frame cost: turning %.2f ms (x 15 fps = %.2f%% of a core), replicating %.2f ms (x 30 fps = %.1f%% for its 4.6 s), only while the idle screen is up",
-                 turning, turning * 15 / 10, replicating, replicating * 30 / 10))
+    print(String(format: "frame cost: turning %.2f ms (x 30 fps = %.2f%% of a core), replicating %.2f ms (x 30 fps = %.1f%% for its 4.6 s), only while the idle screen is up",
+                 turning, turning * 30 / 10, replicating, replicating * 30 / 10))
     let v = HelixView()
     v.frozen = (t: 4.0, replicate: 1.3)
     func pixels(_ flipped: Bool) -> NSBitmapImageRep {
