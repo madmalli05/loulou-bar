@@ -7,19 +7,6 @@ import Cocoa
 //   Greeting fires on wake/unlock/login, then hands the app region back.
 // ===========================================================================
 
-enum Mode: Int, CaseIterable {
-    case study, horizon, clinical, labs, life, game
-    var glyph: String {
-        switch self {
-        case .study:    return "📚"
-        case .horizon:  return "📅"
-        case .clinical: return "💊"
-        case .labs:     return "🧪"
-        case .life:     return "🌍"
-        case .game:     return "🎮"
-        }
-    }
-}
 
 let kTrayItem  = NSTouchBarItem.Identifier("ca.loulou.touchbar.tray")
 let kModeItem  = NSTouchBarItem.Identifier("ca.loulou.touchbar.mode")
@@ -28,6 +15,7 @@ let kPomoBtn   = NSTouchBarItem.Identifier("ca.loulou.touchbar.pomobtn")
 let kPowerItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.power")
 let kSkyItem   = NSTouchBarItem.Identifier("ca.loulou.touchbar.sky")
 let kGameItem  = NSTouchBarItem.Identifier("ca.loulou.touchbar.game")
+let kHelixItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.helix")
 let kGreetItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.greet")
 let kHorizonItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.horizon")
 let kWeightItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.weight")
@@ -68,6 +56,16 @@ let kGreetSlow: Double = {
 /// Mug Run (🎮) is a normal mode since v1.18 (Ahmad played it on the real bar: fair, responsive, set up very well).
 /// `--no-game` hides it; `--game`, from the test phase, is accepted and ignored.
 let kGame = !CommandLine.arguments.contains("--no-game")
+
+/// --idle-helix: leave the open bar untouched for a while (no session or game running) and it settles into a
+/// slowly turning DNA helix; a tap replicates it, then the bar wakes. Off by default until Ahmad has seen it.
+let kIdleHelix = CommandLine.arguments.contains("--idle-helix")
+/// --idle-seconds N: how long untouched before the helix appears (default 45; short for testing).
+let kIdleSeconds: TimeInterval = {
+    let a = CommandLine.arguments
+    if let i = a.firstIndex(of: "--idle-seconds"), i + 1 < a.count, let v = Double(a[i + 1]), v >= 3 { return v }
+    return 45
+}()
 
 /// --scroll-modes turns the mode switcher into a horizontal slide (a scrubber, like the labs), so six modes
 /// stop crowding every bar. Off by default until Ahmad has tried it on the real bar; then it becomes the default.
@@ -158,6 +156,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     private var skyView: SkyView?
     private var gameView: MugRunView?
     private var modeScrubber: ModeScrubber?
+    private var helixView: HelixView?
+    /// The idle screen (the DNA helix) is showing instead of the mode's bar.
+    private var showingIdle = false
+    /// When she last touched anything on the bar: the idle screen waits for kIdleSeconds of nothing.
+    private var lastInteraction = Date()
+    private var idleHeldBackLogged = false
     private var visibleModes: [Mode] { Mode.allCases.filter { kGame || $0 != .game } }
     private var greetField: NSTextField?
 
@@ -291,6 +295,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     @objc private func trayTapped() {
         greetTimer?.invalidate()
         if showingGreeting { ecgView?.stop(); showingGreeting = false }
+        showingIdle = false
+        touch()
         openBar()
     }
 
@@ -416,6 +422,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         let style = takeGreetingStyle()
         Log.write(style == .defib ? "greeting (defibrillator)" : "greeting")
         doctorPill?.director.trigger(.wave)                         // she waves hello while the greeting plays
+        showingIdle = false
         showingGreeting = true
         greetStyle = style
         openBar()
@@ -459,10 +466,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         bar.delegate = self
         bar.defaultItemIdentifiers = showingGreeting
             ? [.flexibleSpace, kECGItem, .flexibleSpace]
-            : items(for: mode)
+            : (showingIdle ? [.flexibleSpace, kHelixItem, .flexibleSpace] : items(for: mode))
         fullBar = bar
+        idleHeldBackLogged = false
         isPresented = TouchBarBridge.presentFullBar(bar, from: kTrayItem, placement: kPlacement)
-        Log.write("bar opened (\(showingGreeting ? "greeting" : "\(mode)"))")
+        Log.write("bar opened (\(showingGreeting ? "greeting" : (showingIdle ? "idle: helix" : "\(mode)")))")
         syncMascot()
         // NOTE: do NOT hide the tray item here. It is the anchor passed to
         // presentSystemModalTouchBar -- hiding it tears down the whole
@@ -474,17 +482,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     /// pomodoro bar, open, and not the greeting. Otherwise it is paused and
     /// costs nothing.
     private func syncMascot() {
-        pomoView?.mascot.paused = !(isPresented && !showingGreeting && mode == .study)
+        let live = isPresented && !showingGreeting && !showingIdle          // a mode's bar is what she is looking at
+        pomoView?.mascot.paused = !(live && mode == .study)
         // the battery monitor sweeps only while the globe bar is what she is looking at
-        powerView?.paused = !(isPresented && !showingGreeting && mode == .life)
+        powerView?.paused = !(live && mode == .life)
         // the game's clock runs only while its bar is what she is looking at (leaving abandons a run)
-        gameView?.paused = !(isPresented && !showingGreeting && mode == .game)
+        gameView?.paused = !(live && mode == .game)
+        // the helix turns only while the idle screen is up
+        helixView?.paused = !(isPresented && showingIdle)
     }
 
     @objc private func closeBar() {
         guard let bar = fullBar else { return }
         TouchBarBridge.minimizeFullBar(bar)   // minimize, never dismiss — dismiss kills the pill
         isPresented = false
+        showingIdle = false
         Log.write("bar closed by us")
         syncMascot()
         // Re-assert our Control Strip slot in case the system dropped it while
@@ -498,6 +510,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
 
     /// Go to a mode (from the segmented control or the sliding strip).
     private func selectMode(_ m: Mode) {
+        touch()
         mode = m
         greetTimer?.invalidate()
         fullBar?.defaultItemIdentifiers = items(for: mode)
@@ -507,12 +520,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
 
     /// Tap cycles which deadline is labelled.
     @objc private func horizonTapped() {
+        touch()
         let n = max(deadlines.onHorizon.count, 1)
         horizonView?.focusIndex = ((horizonView?.focusIndex ?? 0) + 1) % n
         horizonView?.needsDisplay = true
     }
 
     @objc private func weightChanged(_ sender: NSSliderTouchBarItem) {
+        touch()
         let kg = sender.slider.doubleValue
         doseView?.weightKg = kg
         sender.label = weightLabel(kg)   // constant width -- see weightLabel
@@ -521,11 +536,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
 
     /// Tap the readout to cycle drugs.
     @objc private func doseTapped() {
+        touch()
         doseView?.drugIndex = ((doseView?.drugIndex ?? 0) + 1) % DoseBook.drugs.count
         doseView?.needsDisplay = true
     }
 
     @objc private func pomoTapped() {
+        touch()
         pomoView?.mascot.poke()
         pomo.toggle()
         refresh()
@@ -634,6 +651,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         case kLabsItem:
             let ls = LabScrubber()
             ls.onSelect = { [weak self] v in
+                self?.touch()
                 self?.labRangeField?.stringValue = "\(v.range)  \(v.units)"
             }
             ls.scrubber.translatesAutoresizingMaskIntoConstraints = false
@@ -655,11 +673,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             item.view = v
             syncMascot()                        // starts it running if its bar is already up
 
+        case kHelixItem:
+            let h = HelixView()
+            h.translatesAutoresizingMaskIntoConstraints = false
+            h.widthAnchor.constraint(equalToConstant: HelixView.preferredWidth).isActive = true
+            h.heightAnchor.constraint(equalToConstant: 30).isActive = true
+            h.onWake = { [weak self] in self?.wakeFromIdle() }
+            helixView = h
+            item.view = h
+            syncMascot()
+
         case kGameItem:
             let v = MugRunView()
             v.translatesAutoresizingMaskIntoConstraints = false
             v.widthAnchor.constraint(equalToConstant: MugRunView.preferredWidth).isActive = true
             v.heightAnchor.constraint(equalToConstant: MugRunEngine.height).isActive = true
+            v.onTouch = { [weak self] in self?.touch() }
             gameView = v
             item.view = v
             syncMascot()                        // runs only while this bar is up
@@ -711,7 +740,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         }
     }
 
+    /// Something touched the bar: the idle screen waits again from now.
+    private func touch() { lastInteraction = Date() }
+
+    /// The bar has been open and untouched for a while, with nothing running: let it settle into the helix.
+    private func checkIdle() {
+        guard kIdleHelix, isPresented, !showingGreeting, !showingIdle else { return }
+        guard !pomo.isRunning, gameView?.engine.phase != .running else { touch(); return }
+        guard Date().timeIntervalSince(lastInteraction) >= kIdleSeconds else { return }
+        // isPresented goes stale when the SYSTEM closes the bar (its close box, another app...). The helix must
+        // never pop a bar back up that she has put away, so it also needs the bar to really be on screen.
+        guard fullBar?.isVisible == true else {
+            if !idleHeldBackLogged { idleHeldBackLogged = true; Log.write("idle: held back, the bar is not on screen") }
+            return
+        }
+        showingIdle = true
+        Log.write("idle: the helix")
+        openBar()
+    }
+
+    /// A tap on the helix (after it has replicated, or a second tap): back to wherever she was.
+    private func wakeFromIdle() {
+        guard showingIdle else { return }
+        showingIdle = false
+        touch()
+        Log.write("idle: woke up")
+        openBar()
+    }
+
     private func onTick() {
+        checkIdle()
         pomo.update()
         updateDoctor()
         if doctorPill == nil { trayButton.title = pillGlyph() }      // the doctor draws herself

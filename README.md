@@ -195,6 +195,21 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     2% lapses) survives 79% of the first 15 s and 8% of two minutes, the frame cost (~1.3% of a core
     at 60 fps, only while playing), both hosts, stills and a GIF. On her Mac:
     `bash ~/Documents/loulou/mug-run.sh` starts a test instance with the game; `normal-mode.sh` undoes it.
+  - The mode switcher as a SLIDE (src/ModeScrubber.swift, v1.18, `--scroll-modes`): six fixed 38pt cells
+    (228pt) crowded every bar, so it can be a ~152pt NSScrubber window onto the modes (the same technique as
+    the labs scrubber, proven on her bar): flick to slide, tap to choose, an edge fade says there is more.
+    `Mode` lives in src/Mode.swift so the preview tools (which compile everything but main.swift) see it.
+  - THE DNA HELIX IDLE SCREEN (src/Helix.swift, v1.18, `--idle-helix`, `--idle-seconds N`, default 45): leave
+    the open bar untouched (no session or run going) and it settles into a slowly turning double helix; a tap
+    REPLICATES it (a fork runs along; behind it two daughter molecules, each one old strand and one new,
+    lighter one: semi-conservative), then the bar wakes to where she was. A turning helix looks exactly like
+    the same helix sliding, so while it only turns it is drawn ONCE into an image that slides (0.2 ms a
+    frame, ~0.3% of a core at 15 fps; drawing it every frame cost 3.6 ms); only the 4.6 s replication is
+    drawn in full (~15% of a core while it plays). The base-pair sequence repeats every 16 rungs so the
+    strip tiles. Every touch on the bar resets the idle clock, and it NEVER pops a bar back up: besides
+    isPresented (stale when the system closes the bar) it requires NSTouchBar.isVisible, and logs
+    "idle: held back" when that stops it. `bash tools/preview.sh helix` checks cost, both hosts, and that
+    the slid image is the same picture as the full drawing (exact at t = 0, nowhere near a flipped one).
   - Going back: every build is archived on her Mac. `bash ~/Documents/loulou/rollback.sh 1.10`
     reinstalls v1.10 (exercised for real on 2026-10-21); with no argument it lists versions.
   - To test the pomodoro quickly without touching the login agent: unload it,

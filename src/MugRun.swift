@@ -236,6 +236,9 @@ final class MugRunView: NSButton {
         }
     }
 
+    /// Told about every tap (so the bar's idle clock knows she is playing).
+    var onTouch: (() -> Void)?
+
     private var timer: Timer?
     private var lastTick: CFTimeInterval = 0
     private var lastPress: CFTimeInterval = -10
@@ -276,6 +279,7 @@ final class MugRunView: NSButton {
     }
 
     private func hop() {
+        onTouch?()
         engine.tap()
         if engine.phase != shownPhase { updateTimer() }
         needsDisplay = true
