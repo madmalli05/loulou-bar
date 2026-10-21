@@ -148,15 +148,32 @@ do {
 // ============================================================ 3. the note fits, whatever the bar gives it
 print("\nthe note:")
 do {
+    func textWidth(_ s: String, _ f: NSFont) -> CGFloat { (s as NSString).size(withAttributes: [.font: f]).width }
     for w in [W, 520, 640] as [CGFloat] {
         let (r, f) = DiscoArt.card(DiscoScene().message, width: w)
         let ball = DiscoArt.ballCentre(width: w)
-        check("at \(Int(w)) pt: inside the bar, clear of the ball", r.minX > ball.x + DiscoArt.ballRadius + 2 && r.maxX <= w - 4,
+        let whole = textWidth(DiscoScene().message, f) <= r.width - 12 + 0.5     // the rect is rounded to whole points
+        check("at \(Int(w)) pt: inside the bar, clear of the ball, the whole text in the pill",
+              r.minX > ball.x + DiscoArt.ballRadius + 2 && r.maxX <= w - 4 && whole,
               String(format: "(x %.0f-%.0f, font %.1f pt)", r.minX, r.maxX, f.pointSize))
     }
+    // a text too long even at 9 pt: the pill stays on the bar and the text is cut short inside it (no white text past the pill)
     let long = "✨ You found the secret, Loulou! Ahmad says hi from Montreal and loves you 💜"
     let (r, f) = DiscoArt.card(long, width: W)
-    check("a much longer text shrinks to fit", r.maxX <= W - 4, String(format: "(font %.1f pt)", f.pointSize))
+    let lr = Rig(seed: 5); lr.view.message = long; lr.play(); lr.run(until: 6.2)    // after the confetti has gone
+    let (pix, pg) = newSheet(Int(W * 2), Int(H * 2))
+    NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = pg
+    drawTopDown(pg, origin: .zero, scale: 2, height: H) { lr.view.draw(lr.view.bounds) }
+    NSGraphicsContext.restoreGraphicsState()
+    var spill = 0
+    for y in Int(r.minY * 2)..<Int(r.maxY * 2) {
+        for x in Int((r.maxX + 1) * 2)..<pix.pixelsWide {
+            let c = pix.colorAt(x: x, y: y)!
+            if c.redComponent > 0.85 && c.greenComponent > 0.85 && c.blueComponent > 0.85 { spill += 1 }
+        }
+    }
+    check("a much longer text shrinks, then is cut short inside the pill", r.maxX <= W - 4 && spill == 0,
+          String(format: "(font %.1f pt, needs %.0f pt of %.0f; %d white pixels past the pill)", f.pointSize, textWidth(long, f), r.width - 12, spill))
     let (mr, _) = DiscoArt.card(DiscoScene().message, width: W)
     let s = DiscoScene()
     var mugRight: CGFloat = 0

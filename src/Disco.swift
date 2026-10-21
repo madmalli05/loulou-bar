@@ -361,9 +361,13 @@ enum DiscoArt {
         let box = NSBezierPath(roundedRect: r, xRadius: r.height / 2, yRadius: r.height / 2)
         NSColor.black.withAlphaComponent(0.72).setFill(); box.fill()
         colors[3].withAlphaComponent(0.9).setStroke(); box.lineWidth = 1; box.stroke()
-        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.white]
-        let size = (text as NSString).size(withAttributes: attrs)
-        (text as NSString).draw(at: NSPoint(x: r.midX - size.width / 2, y: r.midY - size.height / 2), withAttributes: attrs)
+        // a text too long even at 9 pt ends in "…" inside the pill rather than running over the ball and off the bar
+        let para = NSMutableParagraphStyle()
+        para.alignment = .center
+        para.lineBreakMode = .byTruncatingTail
+        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.white, .paragraphStyle: para]
+        let lineH = (text as NSString).size(withAttributes: attrs).height
+        (text as NSString).draw(in: NSRect(x: r.minX + 6, y: r.midY - lineH / 2, width: r.width - 12, height: lineH), withAttributes: attrs)
         g.restoreGState()
         // sparkles keep popping at its corners
         for (i, x) in [r.minX + 4, r.maxX - 4].enumerated() {
