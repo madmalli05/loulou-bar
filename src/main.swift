@@ -63,6 +63,14 @@ let kGreetSlow: Double = {
     return 1
 }()
 
+/// --fake-battery N shows the monitor (and the mascot's sleepiness) as if the battery were N% and unplugged,
+/// to see every rhythm on the real bar without draining her Mac. Display only: real transitions are still logged.
+let kFakeBattery: Int? = {
+    let a = CommandLine.arguments
+    if let i = a.firstIndex(of: "--fake-battery"), i + 1 < a.count, let v = Int(a[i + 1]), (1...100).contains(v) { return v }
+    return nil
+}()
+
 /// --defib makes the first greeting after launch the defibrillator one, to look at it without waiting.
 let kForceDefib = CommandLine.arguments.contains("--defib")
 
@@ -110,7 +118,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     private var labRangeField: NSTextField?
     private var weightSlider: NSSliderTouchBarItem?
     private var pomoView: PomodoroView?
-    private var powerField: NSTextField?
+    private var powerView: PowerMonitorView?
+    /// When refresh() last ran. It only runs while the bar is open, so a long gap means any mains flip it
+    /// notices is old news: no OFF GRID flash for a cut that happened while the bar was closed.
+    private var lastRefresh = Date.distantPast
     private var skyView: SkyView?
     private var greetField: NSTextField?
 
@@ -385,6 +396,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     /// costs nothing.
     private func syncMascot() {
         pomoView?.mascot.paused = !(isPresented && !showingGreeting && mode == .study)
+        // the battery monitor sweeps only while the globe bar is what she is looking at
+        powerView?.paused = !(isPresented && !showingGreeting && mode == .life)
     }
 
     @objc private func closeBar() {
@@ -536,8 +549,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             labRangeField = f; item.view = f
 
         case kPowerItem:
-            let f = label("", size: 15, weight: .medium, color: Palette.text)
-            powerField = f; item.view = f
+            let v = PowerMonitorView()
+            v.translatesAutoresizingMaskIntoConstraints = false
+            v.widthAnchor.constraint(equalToConstant: PowerMonitorView.preferredWidth).isActive = true
+            v.heightAnchor.constraint(equalToConstant: 30).isActive = true
+            v.power = PowerMonitor.read()
+            powerView = v
+            item.view = v
+            syncMascot()                        // starts it running if its bar is already up
 
         case kSkyItem:
             let v = SkyView()
@@ -599,13 +618,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
 
     private func refresh() {
         let power = PowerMonitor.read()
+        let fresh = Date().timeIntervalSince(lastRefresh) < 5
+        lastRefresh = Date()
         if PowerMonitor.noteTransition(power), !power.onAC {
             // mains just dropped — make sure she notices
             NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
+            if fresh { powerView?.offGrid(); Log.write("mains lost: OFF GRID flash") }
+            else { Log.write("mains lost while the bar was closed: no flash") }
         }
-        powerField?.stringValue = power.display
-        powerField?.textColor   = power.color
-        pomoView?.mascot.lowBattery = !power.onAC && power.percent <= 15
+        var shown = power
+        if let f = kFakeBattery { shown = PowerState(percent: f, onAC: false, charging: false, minutesRemaining: max(1, f * 3)) }
+        powerView?.power = shown
+        pomoView?.mascot.lowBattery = !shown.onAC && shown.percent <= 15
         skyView?.refreshIfNeeded()
         greetField?.stringValue = greetingText()
         if !showingGreeting { pomoView?.needsDisplay = true }

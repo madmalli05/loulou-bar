@@ -226,12 +226,12 @@ final class PowerMonitorView: NSButton {
         ("%" as NSString).draw(at: NSPoint(x: x0 + pw + 0.5, y: 5.0),
                                withAttributes: [.font: NSFont.systemFont(ofSize: 9, weight: .semibold),
                                                 .foregroundColor: numColor.withAlphaComponent(0.8)])
-        let small = NSFont.systemFont(ofSize: 10, weight: .medium)
+        let small = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
         let line2: String
         if power.onAC { line2 = power.charging ? "charging" : "on mains" }
         else if let m = power.minutesRemaining, m > 0 { line2 = String(format: "%dh%02dm", m / 60, m % 60) }
         else { line2 = "on battery" }
-        (line2 as NSString).draw(at: NSPoint(x: x0, y: 16.3), withAttributes: [.font: small, .foregroundColor: NSColor.white.withAlphaComponent(0.72)])
+        (line2 as NSString).draw(at: NSPoint(x: x0, y: 15.9), withAttributes: [.font: small, .foregroundColor: Palette.text])
     }
 
     private var traceX0: CGFloat { 6 }

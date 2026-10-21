@@ -146,6 +146,15 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     ("Clear! on screen", "shock", "flash drawn"): after any change, replay with
     `--defib --greet-slow 2.5` and READ THE LOG, since the Touch Bar cannot be screenshotted
     over ssh (screencapture -b returns black).
+  - The 🌍 bar's power readout is a patient monitor (src/PowerView.swift): a sweeping ECG whose
+    rhythm is the battery (mains: calm sinus; charging: paced, blue spike; battery: faster as it
+    drains, amber from 34%, red and wide from 14%, fibrillation at 5% and below), the number and
+    runtime beside it (runtime in white, 10.5pt: Ahmad wanted it easier to read), and a red OFF GRID
+    flash with the trace gone flat when mains drops while the bar is open (logged as "mains lost").
+    132pt wide, never wider than the old text (up to 135pt): the bar has overflowed before. It runs
+    only while the globe bar is on screen (syncMascot pauses it). `--fake-battery 12` shows any
+    battery level on the real bar without draining it. `bash tools/preview.sh power out.png` renders
+    every state, the real bar around it, and an animated tour.
   - Going back: every build is archived on her Mac. `bash ~/Documents/loulou/rollback.sh 1.10`
     reinstalls v1.10 (exercised for real on 2026-10-21); with no argument it lists versions.
   - To test the pomodoro quickly without touching the login agent: unload it,
