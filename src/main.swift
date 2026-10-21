@@ -63,6 +63,9 @@ let kGreetSlow: Double = {
     return 1
 }()
 
+/// --always-defib makes EVERY greeting (wake, unlock, login) the defibrillator one. For demos.
+let kAlwaysDefib = CommandLine.arguments.contains("--always-defib")
+
 /// --fake-battery N shows the monitor (and the mascot's sleepiness) as if the battery were N% and unplugged,
 /// to see every rhythm on the real bar without draining her Mac. Display only: real transitions are still logged.
 let kFakeBattery: Int? = {
@@ -314,6 +317,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     /// the middle of the night must not spend it.
     private func takeGreetingStyle() -> ECGGreetingView.Style {
         if forceDefib { forceDefib = false; return .defib }
+        if kAlwaysDefib { away = nil; return .defib }
         guard let a = away, CGDisplayIsAsleep(CGMainDisplayID()) == 0 else { return .welcome }
         away = nil
         let secs = Date().timeIntervalSince(a)

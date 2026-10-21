@@ -134,7 +134,7 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     `--defib --greet-slow 2.5` and reading the log should show: Clear! on screen, shock,
     flash drawn, greeting: mug appears, and the real strip width. Test without waiting: launch with
     `--defib` (first greeting is the defibrillator) or `--away-seconds 20` (shut the lid
-    for 20+ s). `bash tools/preview.sh ecg out.png` renders both styles and writes
+    for 20+ s). `--always-defib` makes EVERY greeting the defibrillator (demos). `bash tools/preview.sh ecg out.png` renders both styles and writes
     animated GIFs. The haptics only fire if a finger is on the trackpad.
   - The bar's items are created LAZILY, after greet() has already asked for the bar, so
     ecgView does not exist yet when greet() runs (or is a stale one from the last bar).
