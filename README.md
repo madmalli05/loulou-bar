@@ -45,6 +45,20 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
   - placement 0 keeps the Control Strip alive; placement 1 takes the whole bar.
   - Known trade-off: the Control Strip pill costs the frontmost app ~45pt, which
     can squeeze Safari's tab scrubber when a media player is also showing.
+  - Do NOT call Process.waitUntilExit() (or anything else that spins the run
+    loop) on the main thread while a bar is being presented. AppKit's Touch Bar
+    code runs re-entrantly and aborts with "collection mutated while being
+    enumerated". Read the battery via IOKit, not pmset.
+  - The X at the esc position is drawn by macOS. The app is never told when it
+    is pressed, so never trust isPresented to mean "our bar is on screen".
+  - Restarting ControlStrip immediately before launching the app makes the
+    app's first Touch Bar call block for ~30s. A normal deploy does not need
+    it: the SIGTERM handler releases the Control Strip slot cleanly.
+  - ~/Library/Logs/LoulouBar.log records launch, bar open/close and moon
+    shown/hidden. Read it before guessing from photos.
+  - 'shutdown stall' reports after a restart are normal macOS behaviour: they
+    list whatever was still running 2s in (DriverKit drivers, duetexpertd).
+    Decode with:  spindump -i <file> -o out.txt
 
 ## Uninstall
     bash ~/Documents/loulou/uninstall-touchbar.sh          # dry run
