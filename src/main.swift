@@ -63,9 +63,15 @@ let kGreetSlow: Double = {
     return 1
 }()
 
-/// --doctor-live: the doctor chooses what to do from what is happening (focus, break, low battery, night, wake-up),
-/// and spends her free time mostly studying and listening to patients.
-let kDoctorLive = CommandLine.arguments.contains("--doctor-live")
+/// --emoji-pill keeps the old emoji in the Control Strip pill instead of the doctor (she is the default since v1.16).
+let kEmojiPill = CommandLine.arguments.contains("--emoji-pill")
+
+/// --doctor-reel plays the doctor's whole reel on a loop instead of choosing (for demos and tests).
+let kDoctorReel = CommandLine.arguments.contains("--doctor-reel")
+
+/// The default: the doctor chooses what to do from what is happening (focus, break, low battery, night, wake-up),
+/// and spends her free time mostly studying and listening to patients. (`--doctor-live`, from the test phase, is ignored.)
+let kDoctorLive = !kEmojiPill && !kDoctorReel
 
 /// --fake-hour N: the doctor's clock (her window, and sleeping at night) pretends it is N o'clock. For testing.
 let kFakeHour: Int? = {
@@ -73,10 +79,6 @@ let kFakeHour: Int? = {
     if let i = a.firstIndex(of: "--fake-hour"), i + 1 < a.count, let v = Int(a[i + 1]), (0...23).contains(v) { return v }
     return nil
 }()
-
-/// --doctor-reel puts the doctor in the Control Strip pill instead of the emoji, and plays her whole reel on a loop
-/// (the test phase: see every behaviour). Without it the pill is exactly what it always was.
-let kDoctorReel = CommandLine.arguments.contains("--doctor-reel")
 
 /// --always-defib makes EVERY greeting (wake, unlock, login) the defibrillator one. For demos.
 let kAlwaysDefib = CommandLine.arguments.contains("--always-defib")

@@ -176,6 +176,10 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     `--fast` (25 s focus, 10 s break), `--fake-battery 12`, `--fake-hour 2` (night). On her Mac:
     `bash ~/Documents/loulou/doctor-live.sh [fast|lowbattery|night]`. Still off by default (no
     flag = the emoji pill) until Ahmad approves it; then flip the default.
+    DEFAULT SINCE v1.16: the doctor in live mode needs no flag at all (the login agent's arguments
+    are unchanged). `--emoji-pill` brings the old emoji back, `--doctor-reel` plays the reel;
+    `--doctor-live` is accepted and ignored. To get the emoji pill for good, roll back:
+    `bash ~/Documents/loulou/rollback.sh 1.15` (the doctor is flag-only there, so the emoji is the default).
   - Going back: every build is archived on her Mac. `bash ~/Documents/loulou/rollback.sh 1.10`
     reinstalls v1.10 (exercised for real on 2026-10-21); with no argument it lists versions.
   - To test the pomodoro quickly without touching the login agent: unload it,
