@@ -59,9 +59,10 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     takes it while media plays and Safari is not showing its own media layout
     (on a media-free Safari tab, or in any other app, e.g. Notes). v1.7 claims
     the slot back ONCE whenever a non-Safari app comes to the front (never on a
-    timer, never while Safari is in front). If that turns out not to evict
-    Apple's item, the next step is hide-then-show, which matched v1.5's
-    behaviour but may blink.
+    timer, never while Safari is in front). Confirmed on her Mac 2026-10-20: the
+    moon returns at once in Notes while a video plays, so hide-then-show was not
+    needed. While Safari is in front the moon can still be displaced (accepted;
+    switching to any other app brings it back).
   - Do NOT call Process.waitUntilExit() (or anything else that spins the run
     loop) on the main thread while a bar is being presented. AppKit's Touch Bar
     code runs re-entrantly and aborts with "collection mutated while being
