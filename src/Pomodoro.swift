@@ -123,6 +123,53 @@ final class PomodoroView: NSButton {
 
     deinit { mascot.stop() }
 
+    // MARK: Taps on the mug (the wardrobe)
+
+    /// How far either side of the mug's middle a tap still counts as "on the mug" (it is ~20pt wide).
+    static let mugReach: CGFloat = 15
+
+    static func onMug(_ x: CGFloat, mugAt m: CGFloat) -> Bool { abs(x - m) <= mugReach }
+
+    /// Where the finger landed on the last press, along the bar; nil if the Touch Bar did not say.
+    private var pressX: CGFloat?
+
+    override func mouseDown(with event: NSEvent) {
+        pressX = Self.x(of: event, in: self)
+        super.mouseDown(with: event)          // the button's own tracking: the action still fires on release, as before
+    }
+
+    /// Did the tap that just ended land on the mug? Uses the press if the bar reported one, else the release.
+    /// `how` says which, for the log: on the real bar we only learn from the log whether taps carry a position.
+    func tapOnMug() -> (hit: Bool, x: CGFloat?, how: String) {
+        defer { pressX = nil }
+        if let x = pressX { return (Self.onMug(x, mugAt: mascot.displayX), x, "press") }
+        let e = NSApp.currentEvent
+        if let x = Self.x(of: e, in: self) { return (Self.onMug(x, mugAt: mascot.displayX), x, "release") }
+        return (false, nil, "no position (event type \(e.map { String($0.type.rawValue) } ?? "none"))")
+    }
+
+    private static func x(of event: NSEvent?, in view: NSView) -> CGFloat? {
+        guard let e = event else { return nil }
+        switch e.type {
+        case .leftMouseDown, .leftMouseUp, .leftMouseDragged:
+            guard e.window != nil, e.window === view.window else { return nil }
+            return view.convert(e.locationInWindow, from: nil).x
+        case .directTouch:
+            return e.allTouches().first.map { $0.location(in: view).x }
+        default:
+            return nil
+        }
+    }
+
+    /// For a moment after she changes the outfit, the idle bar says its name instead of "Tap to focus".
+    private var caption: (text: String, until: Date)?
+
+    func showCaption(_ text: String, for seconds: TimeInterval = 1.6) {
+        caption = (text, Date().addingTimeInterval(seconds))
+        needsDisplay = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds + 0.05) { [weak self] in self?.needsDisplay = true }
+    }
+
     /// The bar is TOP-DOWN. Whatever the host does, draw in that space.
     override func draw(_ dirty: NSRect) {
         guard let host = NSGraphicsContext.current else { return }
@@ -170,11 +217,13 @@ final class PomodoroView: NSButton {
         // label: centred while idle, tucked at the right end while a session
         // runs, so the mascot has the rest of the bar to ride along
         let running = e.phase != .idle
+        if let c = caption, Date() >= c.until { caption = nil }
+        let named = running ? nil : caption?.text
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
-            .foregroundColor: running ? Palette.text : Palette.textDim
+            .foregroundColor: running || named != nil ? Palette.text : Palette.textDim
         ]
-        let text = e.label as NSString
+        let text = (named ?? e.label) as NSString
         let size = text.size(withAttributes: attrs)
         let labelX = running ? r.maxX - 12 - size.width : r.midX - size.width / 2
         text.draw(at: NSPoint(x: labelX, y: r.midY - size.height / 2), withAttributes: attrs)
@@ -190,5 +239,6 @@ final class PomodoroView: NSButton {
         // 17pt: with the hop and the stretch at its peak, the head just clears the bar's top edge
         MascotArt.draw(mascot.currentPose, feet: feet, height: 17)
         MascotArt.drawConfetti(mascot.currentConfetti)
+        if let a = mascot.currentSparkleAge { MascotArt.drawSparkles(age: a, feet: feet) }
     }
 }

@@ -40,11 +40,21 @@ final class MascotAnimator {
     var frozenPose: MascotPose?
     var frozenConfetti: [ConfettiPiece]?
     var frozenX: CGFloat?
+    var frozenSparkleAge: CGFloat?
 
     // ---- what the view reads ----
     var currentPose: MascotPose { frozenPose ?? pose }
     var currentConfetti: [ConfettiPiece] { frozenConfetti ?? confetti }
     var displayX: CGFloat { frozenX ?? x }
+    /// How far into the wardrobe sparkles we are; nil when there are none.
+    var currentSparkleAge: CGFloat? {
+        if let f = frozenSparkleAge { return f }
+        guard let s = sparkleStart else { return nil }
+        let a = CGFloat(now().timeIntervalSince(s))
+        return a >= 0 ? a : nil
+    }
+    /// What it is wearing now. A new outfit goes on at the top of the hop (dressUp).
+    private(set) var outfit: MugOutfit = .none
     /// Where it stands on the bar; the view keeps this current so a burst of
     /// confetti starts from the right place.
     var anchor = CGPoint.zero
@@ -79,6 +89,10 @@ final class MascotAnimator {
     private var nextYawn = Date.distantFuture
     private var surprisedUntil: Date?
     private var celebrateUntil: Date?
+    private var nextOutfit: MugOutfit?
+    private var outfitAt = Date.distantFuture
+    private var sparkleStart: Date?
+    private var showOffUntil: Date?
 
     private var generation = 0
     private var pending = false
@@ -117,6 +131,28 @@ final class MascotAnimator {
         wake()
         surprisedUntil = now().addingTimeInterval(0.8)
         hopStart = now()
+        reset()
+    }
+
+    /// Puts an outfit on without any fuss (when the bar is built).
+    func wear(_ o: MugOutfit) {
+        outfit = o
+        nextOutfit = nil
+        pose.outfit = o
+        onChange?()
+    }
+
+    /// She tapped the mug: it crouches, springs, and is wearing the next outfit at the top of the hop,
+    /// with a few sparkles; then it shows it off with a happy face for a moment.
+    func dressUp(_ o: MugOutfit) {
+        guard !paused else { wear(o); return }
+        let t = now()
+        wake()
+        hopStart = t
+        nextOutfit = o
+        outfitAt = t.addingTimeInterval(0.2)
+        sparkleStart = t.addingTimeInterval(0.2)
+        showOffUntil = t.addingTimeInterval(1.2)
         reset()
     }
 
@@ -213,6 +249,8 @@ final class MascotAnimator {
         if let y = yawnEnd { c.append(y) } else if lowBattery, !asleep { c.append(nextYawn) }
         if let s = surprisedUntil { c.append(s) }
         if let u = celebrateUntil { c.append(u) }
+        if nextOutfit != nil { c.append(outfitAt) }
+        if let u = showOffUntil { c.append(u) }
         return c.filter { $0 > t }.min() ?? t.addingTimeInterval(30)
     }
 
@@ -225,7 +263,7 @@ final class MascotAnimator {
         advanceEvents(t)
         pose = computePose(t)
 
-        var animating = hopStart != nil
+        var animating = hopStart != nil || sparkleStart != nil
         if !confetti.isEmpty {
             MascotArt.step(&confetti, dt: dt)
             animating = true
@@ -312,11 +350,18 @@ final class MascotAnimator {
 
         if let s = surprisedUntil, t >= s { surprisedUntil = nil }
         if let c = celebrateUntil, t >= c { celebrateUntil = nil }
+
+        // the wardrobe: the new outfit goes on at the top of the hop; the sparkles last 0.8 s
+        if let o = nextOutfit, t >= outfitAt { outfit = o; nextOutfit = nil }
+        if let s = sparkleStart, t.timeIntervalSince(s) > 0.8 { sparkleStart = nil }
+        if let u = showOffUntil, t >= u { showOffUntil = nil }
     }
 
     private func computePose(_ t: Date) -> MascotPose {
         var p = MascotPose()
+        p.outfit = outfit
         if celebrateUntil != nil        { p.mood = .happy }
+        else if showOffUntil != nil     { p.mood = .happy }
         else if surprisedUntil != nil   { p.mood = .surprised }
         else if asleep                  { p.mood = .asleep }
         else if mode == .rest           { p.mood = .happy }

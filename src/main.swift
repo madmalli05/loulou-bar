@@ -73,6 +73,12 @@ let kIdleSeconds: TimeInterval = {
     return 45
 }()
 
+/// --wardrobe: tap the mug on the pomodoro bar to change its outfit (glasses, headphones, scrub cap, surgeon,
+/// stethoscope, graduation cap); it wears it in the greeting and in Mug Run too, remembered across launches.
+/// Off by default until Ahmad has tried it on the real bar; while off, a tap anywhere on the bar starts or stops a
+/// session exactly as before and the mug wears nothing.
+let kWardrobe = CommandLine.arguments.contains("--wardrobe")
+
 /// The mode switcher is a horizontal slide (a scrubber, like the labs) since v1.19, so six modes stop crowding every
 /// bar. `--classic-modes` brings back the old row of cells; `--scroll-modes`, from the test phase, is ignored.
 let kScrollModes = !CommandLine.arguments.contains("--classic-modes")
@@ -191,6 +197,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         buildTray()
 
         if kFast { pomo.workLength = 25; pomo.restLength = 10 }
+        Wardrobe.enabled = kWardrobe
+        Wardrobe.load()
 
         pomo.onPhaseEnd = { [weak self] phase in
             // trackpad haptics: the Touch Bar has no haptic engine, but this does.
@@ -554,6 +562,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
 
     @objc private func pomoTapped() {
         touch()
+        if kWardrobe, let v = pomoView {
+            // a tap on the mug changes its outfit; anywhere else on the bar starts or stops a session, as always
+            let tap = v.tapOnMug()
+            let at = tap.x.map { String(Int($0)) } ?? "?"
+            if tap.hit {
+                let o = Wardrobe.current.next
+                Wardrobe.wear(o)
+                v.mascot.dressUp(o)
+                if !pomo.isRunning { v.showCaption(o.name) }
+                Log.write("wardrobe: tap at x=\(at) on the mug (at \(Int(v.mascot.displayX)), \(tap.how)) -> \(o.rawValue)")
+                return
+            }
+            Log.write("pomodoro tap at x=\(at) (\(tap.how)), mug at \(Int(v.mascot.displayX))")
+        }
         pomoView?.mascot.poke()
         pomo.toggle()
         refresh()
@@ -597,6 +619,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             v.heightAnchor.constraint(equalToConstant: 28).isActive = true
             v.target = self
             v.action = #selector(pomoTapped)
+            v.mascot.wear(Wardrobe.current)
             pomoView = v
             item.view = v
 

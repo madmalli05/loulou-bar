@@ -32,6 +32,8 @@ struct MascotPose: Equatable {
     /// A raised, waving arm (the mug waves in the greeting). x = how far it is raised 0...1, y = the swing -1...1.
     /// nil = no arm at all, which is every pomodoro pose, so those are drawn exactly as before.
     var wave: CGPoint? = nil
+    /// What the mug is wearing (Wardrobe.swift). .none draws exactly the mug of v1.10-v1.21.
+    var outfit: MugOutfit = .none
 }
 
 struct ConfettiPiece {
@@ -167,8 +169,9 @@ enum MascotArt {
             NSBezierPath(ovalIn: NSRect(x: sx * 3.8 - 1.8, y: -1.9, width: 3.6, height: 1.9)).fill()
         }
 
-        // steam: behind everything, so it reads as rising out of the cup
-        drawSteam(pose, rimY: rimY)
+        // steam: behind everything, so it reads as rising out of the cup (unless a hat covers the cup)
+        drawOutfitBehind(pose.outfit)
+        if !pose.outfit.coversCup { drawSteam(pose, rimY: rimY) }
 
         // handle: a ring on the right, behind the body
         let handle = NSBezierPath()
@@ -233,7 +236,8 @@ enum MascotArt {
         }
 
         drawFace(pose, centre: CGPoint(x: 0, y: -6.6), s: 18.5, eyeBoost: 1.12, blushX: 0.30)
-        if pose.mood == .asleep { drawZ(pose.zStep, origin: CGPoint(x: half + 1.4, y: rimY - 1.5)) }
+        drawOutfit(pose.outfit)
+        if pose.mood == .asleep { drawZ(pose.zStep, origin: zOrigin(pose.outfit, half: half, rimY: rimY)) }
 
         g.restoreGState()
     }

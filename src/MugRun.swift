@@ -387,6 +387,7 @@ enum MugRunArt {
         guard let g = NSGraphicsContext.current?.cgContext else { return }
         let G = MugRunEngine.ground, mx = MugRunEngine.mugX
         var pose = MascotPose()
+        pose.outfit = Wardrobe.current
         var angle: CGFloat = 0, drop: CGFloat = 0
 
         switch e.phase {
