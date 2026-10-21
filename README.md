@@ -43,8 +43,20 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     (e.g. "99 kg" -> "101 kg") pushes neighbouring items off the bar. Pad with
     figure spaces (U+2007).
   - placement 0 keeps the Control Strip alive; placement 1 takes the whole bar.
-  - Known trade-off: the Control Strip pill costs the frontmost app ~45pt, which
-    can squeeze Safari's tab scrubber when a media player is also showing.
+  - Safari's Touch Bar tab strip collapses during video -- and that is Safari's
+    own behaviour, NOT caused by LoulouBar. Reproduced with LoulouBar fully
+    stopped (2026-10-20, macOS 27.0.1). When the ACTIVE tab is the one playing
+    media, Safari swaps in a media layout and shrinks the tab strip to a single
+    thumbnail that ignores taps; with any other tab active (video still playing
+    behind it) the full strip works. Workaround: switch tabs from the keyboard
+    (ctrl-tab, cmd-shift-[ and cmd-shift-]) or click another tab first.
+    History: v1.4/v1.5 hid the moon during browser audio on the theory that it
+    was a width overflow, then slot contention. Both were wrong (earlier photos
+    were confounded by which tab happened to be active). Removed in v1.6; do not
+    re-add -- recover it from tags v1.4/v1.5 if ever needed.
+  - Apple's Now Playing item shares the moon's single Control Strip slot. While
+    media plays and Safari is not showing its own media layout, the item can
+    displace the moon until the bar is closed or the Mac wakes.
   - Do NOT call Process.waitUntilExit() (or anything else that spins the run
     loop) on the main thread while a bar is being presented. AppKit's Touch Bar
     code runs re-entrantly and aborts with "collection mutated while being

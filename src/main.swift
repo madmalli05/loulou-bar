@@ -187,51 +187,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         openBar()
     }
 
-    // MARK: - Yielding the Control Strip slot to media
-
-    /// What we last told ControlStrip. nil = unknown (just after a close),
-    /// which forces the next update to assert.
-    private var trayShown: Bool? = true
-    private var lastAudioAt: Date?
-    /// Keep yielding this long after audio stops, so pauses, ads and gaps
-    /// between songs don't bounce the moon in and out.
-    private let yieldLinger: TimeInterval = 8
-
-    /// No pomodoro exception: a test with a focus session running showed the
-    /// glitch persisting in exactly that case. The pomodoro keeps running
-    /// while the moon steps aside, and still thumps the trackpad at the end.
-    private func shouldYieldToMedia() -> Bool {
-        guard Media.frontmostIsBrowser() else { return false }
-        if Media.isAudioPlaying() { lastAudioAt = Date(); return true }
-        if let t = lastAudioAt, Date().timeIntervalSince(t) < yieldLinger { return true }
-        return false
-    }
-
-    /// Talks to ControlStrip ONLY on a transition. Never while our bar is up
-    /// -- hiding the anchor of a presented bar tears the presentation down.
-    private func updateTrayPresence() {
-        // The greeting is time-bounded; closeBar() re-evaluates when it ends.
-        if showingGreeting { return }
-        let want = !shouldYieldToMedia()
-        if let shown = trayShown, shown == want { return }
-
-        if !want && isPresented {
-            // We BELIEVE our bar is up, but macOS may have closed it behind our
-            // back: the X at the esc position is drawn by the system and we are
-            // never told. Trusting that flag is what stopped the moon yielding
-            // in v1.4 -- it stayed put during playback whenever the bar had been
-            // closed that way. Minimise (harmless if already closed) and hide
-            // the item on the NEXT tick, so the anchor is free by then. Hiding
-            // the anchor of a bar that really is up tears the presentation down.
-            if let bar = fullBar { TouchBarBridge.minimizeFullBar(bar) }
-            isPresented = false
-            Log.write("yield wanted, bar believed open -> minimised; hiding next tick")
-            return
-        }
-        TouchBarBridge.setControlStripPresence(kTrayItem, visible: want)
-        trayShown = want
-        Log.write(want ? "moon shown" : "moon hidden (browser frontmost + audio)")
-    }
+    // NOTE: there is deliberately no "step aside for browser media" logic.
+    // It was tried (v1.4, v1.5) to cure Safari's collapsing Touch Bar tab strip.
+    // An A/B with LoulouBar fully stopped then showed the glitch happens
+    // WITHOUT us: when the ACTIVE tab is the one playing media, Safari collapses
+    // its tab strip to a single thumbnail that cannot be tapped; on any other
+    // tab it works. The moon only ever cost her the slot while a video played.
 
     // MARK: - Greeting on wake
 
@@ -252,9 +213,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
 
     private func observeWakeAndUnlock() {
         NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
-        ) { [weak self] _ in self?.updateTrayPresence() }
-        NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in self?.greet() }
         DistributedNotificationCenter.default().addObserver(
@@ -264,13 +222,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
 
     private func greet() {
         guard kGreetSeconds > 0 else { return }
-        // The moon is the anchor the bar is presented from. If it is currently
-        // yielding to media, bring it back for the greeting; closeBar() then
-        // re-evaluates and yields again.
-        if trayShown == false {
-            TouchBarBridge.setControlStripPresence(kTrayItem, visible: true)
-            trayShown = true
-        }
         Log.write("greeting")
         showingGreeting = true
         openBar()
@@ -329,10 +280,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         TouchBarBridge.minimizeFullBar(bar)   // minimize, never dismiss — dismiss kills the pill
         isPresented = false
         Log.write("bar closed by us")
-        // The moon may be yielding to media right now -- let the one place
-        // that decides, decide. nil forces it to assert either way.
-        trayShown = nil
-        updateTrayPresence()
+        // Re-assert our Control Strip slot in case the system dropped it while
+        // the bar was up. (Never on a timer: that fights Apple's own items.)
+        TouchBarBridge.setControlStripPresence(kTrayItem, visible: true)
     }
 
     @objc private func modeChanged(_ sender: NSSegmentedControl) {
@@ -514,14 +464,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         return "🕐 " + f.string(from: Date())
     }
 
-    private var tickCount = 0
-
     private func onTick() {
-        tickCount += 1
         pomo.update()
         trayButton.title = pillGlyph()
         if isPresented { refresh() }
-        updateTrayPresence()
         // NO periodic Control Strip re-claim. v1.2 re-asserted the slot every
         // 5s to win it back from Apple's Now Playing widget -- and won, which
         // broke Safari's media-aware Touch Bar: with a video playing it was
@@ -554,8 +500,6 @@ if CommandLine.arguments.contains("--probe") {
     print("tz: \(TimeZone.current.identifier)")
     print("macOS: \(ProcessInfo.processInfo.operatingSystemVersionString)")
     print("power: \(PowerMonitor.read().display)")
-    print("audio playing: \(Media.isAudioPlaying())")
-    print("frontmost: \(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?")  browser: \(Media.frontmostIsBrowser())")
     exit(0)
 }
 
