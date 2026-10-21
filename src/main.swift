@@ -16,6 +16,7 @@ let kPowerItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.power")
 let kSkyItem   = NSTouchBarItem.Identifier("ca.loulou.touchbar.sky")
 let kGameItem  = NSTouchBarItem.Identifier("ca.loulou.touchbar.game")
 let kHelixItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.helix")
+let kQuizItem  = NSTouchBarItem.Identifier("ca.loulou.touchbar.quiz")
 let kGreetItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.greet")
 let kHorizonItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.horizon")
 let kWeightItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.weight")
@@ -56,6 +57,9 @@ let kGreetSlow: Double = {
 /// Mug Run (🎮) is a normal mode since v1.18 (Ahmad played it on the real bar: fair, responsive, set up very well).
 /// `--no-game` hides it; `--game`, from the test phase, is accepted and ignored.
 let kGame = !CommandLine.arguments.contains("--no-game")
+
+/// --quiz adds the lab range quiz (🧠) to the modes. Off by default until Ahmad has played it on the real bar.
+let kQuiz = CommandLine.arguments.contains("--quiz")
 
 /// The DNA helix idle screen (default since v1.19): leave the open bar untouched for a while (no session or game
 /// running) and it settles into a slowly turning helix; a tap replicates it, then the bar wakes.
@@ -163,7 +167,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     /// When she last touched anything on the bar: the idle screen waits for kIdleSeconds of nothing.
     private var lastInteraction = Date()
     private var idleHeldBackLogged = false
-    private var visibleModes: [Mode] { Mode.allCases.filter { kGame || $0 != .game } }
+    private var visibleModes: [Mode] { Mode.allCases.filter { (kGame || $0 != .game) && (kQuiz || $0 != .quiz) } }
+    private var quizBar: QuizBar?
     private var greetField: NSTextField?
 
     /// When she last left: system sleep, screen sleep or the lock screen, whichever came first.
@@ -455,6 +460,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
                     kPowerItem, .fixedSpaceSmall, kSkyItem, .flexibleSpace, kCloseItem]
         case .game:
             return [kModeItem, .fixedSpaceSmall, kGameItem, .flexibleSpace, kCloseItem]
+        case .quiz:
+            return [kModeItem, .fixedSpaceSmall, kQuizItem, .flexibleSpace, kCloseItem]
         }
     }
 
@@ -506,7 +513,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     }
 
     @objc private func modeChanged(_ sender: NSSegmentedControl) {
-        selectMode(Mode(rawValue: sender.selectedSegment) ?? .study)
+        // map through the modes actually shown: a hidden mode in the middle would shift every raw index after it
+        let i = sender.selectedSegment
+        selectMode(i >= 0 && i < visibleModes.count ? visibleModes[i] : .study)
     }
 
     /// Go to a mode (from the segmented control or the sliding strip).
@@ -571,7 +580,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             let seg = NSSegmentedControl(labels: visibleModes.map { $0.glyph },
                                          trackingMode: .selectOne,
                                          target: self, action: #selector(modeChanged(_:)))
-            seg.selectedSegment = mode.rawValue
+            seg.selectedSegment = visibleModes.firstIndex(of: mode) ?? 0
             // .separated is the only style that reliably renders emoji labels
             // here; .roundRect at 32pt clipped them to invisible while leaving
             // the hit areas live. 38pt is the smallest that still shows them.
@@ -673,6 +682,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             powerView = v
             item.view = v
             syncMascot()                        // starts it running if its bar is already up
+
+        case kQuizItem:
+            let q = QuizBar(bestStreak: UserDefaults.standard.integer(forKey: "quizBestStreak"),
+                            onBestStreak: { UserDefaults.standard.set($0, forKey: "quizBestStreak") })
+            q.translatesAutoresizingMaskIntoConstraints = false
+            q.widthAnchor.constraint(equalToConstant: QuizBar.preferredWidth).isActive = true
+            q.heightAnchor.constraint(equalToConstant: 30).isActive = true
+            q.onTouch = { [weak self] in self?.touch() }
+            quizBar = q
+            item.view = q
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { Log.write("quiz is \(Int(q.frame.width)) pt wide (asked for \(Int(QuizBar.preferredWidth)))") }
 
         case kHelixItem:
             let h = HelixView()
