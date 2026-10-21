@@ -58,8 +58,9 @@ let kGreetSlow: Double = {
 /// `--no-game` hides it; `--game`, from the test phase, is accepted and ignored.
 let kGame = !CommandLine.arguments.contains("--no-game")
 
-/// --quiz adds the lab range quiz (🧠) to the modes. Off by default until Ahmad has played it on the real bar.
-let kQuiz = CommandLine.arguments.contains("--quiz")
+/// The lab range quiz (🧠) is a normal mode since v1.21 (Ahmad played it on the real bar: "works perfectly").
+/// `--no-quiz` hides it; `--quiz`, from the test phase, is accepted and ignored.
+let kQuiz = !CommandLine.arguments.contains("--no-quiz")
 
 /// The DNA helix idle screen (default since v1.19): leave the open bar untouched for a while (no session or game
 /// running) and it settles into a slowly turning helix; a tap replicates it, then the bar wakes.

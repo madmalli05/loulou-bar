@@ -215,7 +215,7 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     helix off; `--idle-seconds N` still changes the wait. Real-bar log evidence from the test: the strip and the
     game got their full widths, the helix appeared and woke as designed, and "idle: held back" fired whenever
     the bar had already been put away.
-  - THE LAB RANGE QUIZ (src/Quiz.swift, v1.20, `--quiz` until approved): a 7th mode (🧠). A lab comes up with
+  - THE LAB RANGE QUIZ (src/Quiz.swift, default since v1.21; `--no-quiz` hides it): a 7th mode (🧠). Ahmad may later send her own notes to turn into a question set (QuizEngine takes any list of LabValue). A lab comes up with
     its units; three ranges to choose (the real one + two decoys made from it: scaled, shifted, or ANOTHER lab's
     real range when it could genuinely be confused: same units, same number format, within 2x, e.g. Na's 135–145
     for Cl, glucose's 3.9–5.6 for K; a first draft offered 22–28 for K, a give-away the harness caught). Right:
