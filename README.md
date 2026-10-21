@@ -20,6 +20,7 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     src/ECG.swift              the heartbeat greeting
     src/Log.swift              ~/Library/Logs/LoulouBar.log
     src/Sky.swift              two-city sky: Beirut + Montreal, real sun/moon, tap for times
+    tools/preview.sh           render a view offscreen before deploying (bash tools/preview.sh sky)
 
 ## Data she can edit
     ~/Documents/loulou/deadlines.txt    one per line: YYYY-MM-DD  Title
@@ -90,6 +91,14 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
   - 'shutdown stall' reports after a restart are normal macOS behaviour: they
     list whatever was still running 2s in (DriverKit drivers, duetexpertd).
     Decode with:  spindump -i <file> -o out.txt
+  - NSButton-based custom views are TOP-DOWN on the real bar: isFlipped is true by
+    default, and the Touch Bar host draws that way. Geometry written bottom-up
+    (y grows upward) comes out upside down: v1.8's sky shipped with the sea and
+    skyline at the top and the flags at the bottom. Either write top-down, or flip
+    into your own space as SkyView.draw does. ALWAYS preview with
+    `bash tools/preview.sh <name>`: it renders through a bottom-up AND a top-down
+    host and compares every pixel. The first sky harness only drew bottom-up,
+    which is exactly why it looked right in the stills and wrong on the bar.
 
 ## Uninstall
     bash ~/Documents/loulou/uninstall-touchbar.sh          # dry run

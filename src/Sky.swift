@@ -152,7 +152,26 @@ final class SkyView: NSButton {
 
     // MARK: - Draw
 
+    /// NSButton draws top-down by default (isFlipped is true), and the Touch Bar
+    /// host does too. All of this view's geometry is written bottom-up (y grows
+    /// upward: horizon near y=0, sky above), so when the host is top-down we
+    /// flip into that space first. Without this the whole tile came out upside
+    /// down on the real bar: sea and skyline at the top, flags at the bottom.
+    /// Text and emoji are drawn upright either way.
     override func draw(_ dirty: NSRect) {
+        guard let host = NSGraphicsContext.current else { return }
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        if host.isFlipped {
+            let cg = host.cgContext
+            cg.translateBy(x: 0, y: bounds.minY + bounds.maxY)
+            cg.scaleBy(x: 1, y: -1)
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: false)
+        }
+        drawSky()
+    }
+
+    private func drawSky() {
         let date = now()
         let gap: CGFloat = 9
         let tileW = (bounds.width - gap) / 2
