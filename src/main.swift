@@ -56,6 +56,13 @@ let kAwayThreshold: TimeInterval = {
     return 3 * 3600
 }()
 
+/// --greet-slow N stretches the whole greeting N times, to watch it properly while testing.
+let kGreetSlow: Double = {
+    let a = CommandLine.arguments
+    if let i = a.firstIndex(of: "--greet-slow"), i + 1 < a.count, let v = Double(a[i + 1]), v >= 1, v <= 6 { return v }
+    return 1
+}()
+
 /// --defib makes the first greeting after launch the defibrillator one, to look at it without waiting.
 let kForceDefib = CommandLine.arguments.contains("--defib")
 
@@ -116,6 +123,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             print("No Touch Bar on this Mac."); NSApp.terminate(nil); return
         }
         print("placement \(kPlacement)  greet \(kGreetSeconds)s  tz \(TimeZone.current.identifier)")
+        ECGGreetingView.timeScale = kGreetSlow
 
         TouchBarBridge.showsCloseBox(true)
         buildTray()
@@ -306,6 +314,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         case .lub:   h.perform(.generic, performanceTime: .now)
         case .dub:   h.perform(.alignment, performanceTime: .now)
         case .shock:
+            Log.write("defib: shock")
             h.perform(.levelChange, performanceTime: .now)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { h.perform(.generic, performanceTime: .now) }
         }

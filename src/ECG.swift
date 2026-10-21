@@ -30,8 +30,12 @@ final class ECGGreetingView: NSButton {
     /// What the write head just crossed: the first and second spike of a beat, or the shock.
     enum Pulse { case lub, dub, shock }
 
+    /// Stretches the whole greeting (sweep, "Clear!", flash, haptics). 1 normally; --greet-slow makes it
+    /// longer so a test can be watched properly.
+    static var timeScale: Double = 1
+
     /// Full sweep, left edge to right edge.
-    static func duration(_ style: Style) -> CFTimeInterval { style == .welcome ? 7.0 : 9.0 }
+    static func duration(_ style: Style) -> CFTimeInterval { (style == .welcome ? 7.0 : 9.0) * timeScale }
 
     var text: String = ""
     var onPulse: ((Pulse) -> Void)?
@@ -42,6 +46,8 @@ final class ECGGreetingView: NSButton {
     private var timer: Timer?
     private var startedAt: CFTimeInterval = 0
     private(set) var schedule: [(CFTimeInterval, Pulse)] = []
+    private var loggedClear = false
+    private var loggedFlash = false
 
     private var beatCount: Int { style == .welcome ? 7 : 5 }
     private let heartSize: CGFloat = 24
@@ -83,6 +89,8 @@ final class ECGGreetingView: NSButton {
     func prepare(_ style: Style) {
         self.style = style
         elapsed = 0
+        loggedClear = false
+        loggedFlash = false
         let r = bounds.width > 10 ? bounds.insetBy(dx: 0, dy: 2) : NSRect(x: 0, y: 0, width: 520, height: 26)
         schedule = buildSchedule(in: r)
     }
@@ -332,10 +340,11 @@ final class ECGGreetingView: NSButton {
 
     /// "Clear!" pulses faster and turns from white to amber as the charge builds, then the shock takes it.
     private func drawClear(in r: NSRect) {
-        let t0 = 1.0
+        let t0 = 1.0 * Self.timeScale
         guard elapsed >= t0, elapsed < shockTime else { return }
+        if !loggedClear { loggedClear = true; Log.write("defib: Clear! on screen") }
         let charge = CGFloat((elapsed - t0) / (shockTime - t0))
-        let fade = CGFloat(min(1, (elapsed - t0) / 0.35))
+        let fade = CGFloat(min(1, (elapsed - t0) / (0.35 * Self.timeScale)))
         let beat = 1 + 0.07 * CGFloat(sin((elapsed - t0) * (6 + 14 * Double(charge))))
         let amber = NSColor(srgbRed: 1.0, green: 0.78, blue: 0.20, alpha: 1)
         let color = NSColor.white.blended(withFraction: charge, of: amber) ?? .white
@@ -365,8 +374,10 @@ final class ECGGreetingView: NSButton {
 
     /// A white flash that snaps on at the shock and drains away.
     private func drawFlash() {
-        let tf = elapsed - shockTime
+        let k = Self.timeScale
+        let tf = (elapsed - shockTime) / k          // in unscaled seconds, so the flash keeps its shape when stretched
         guard tf >= 0, tf < 0.6 else { return }
+        if !loggedFlash { loggedFlash = true; Log.write("defib: flash drawn") }
         let a: CGFloat = tf < 0.05 ? CGFloat(tf / 0.05) : CGFloat(pow(1 - (tf - 0.05) / 0.55, 1.8))
         NSColor.white.withAlphaComponent(a).setFill()
         NSBezierPath(roundedRect: bounds, xRadius: 9, yRadius: 9).fill()
@@ -381,7 +392,7 @@ final class ECGGreetingView: NSButton {
         var x = centre - totalW / 2
         let y = r.midY + font.capHeight / 2 - font.ascender
         // after the shock the greeting fades in; before it there is no greeting
-        let timeGate: CGFloat = style == .welcome ? 1 : CGFloat(max(0, min(1, (elapsed - shockTime - 0.25) / 0.4)))
+        let timeGate: CGFloat = style == .welcome ? 1 : CGFloat(max(0, min(1, (elapsed - shockTime - 0.25 * Self.timeScale) / (0.4 * Self.timeScale))))
 
         for ch in text {
             let s = String(ch) as NSString
