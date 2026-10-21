@@ -166,6 +166,16 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     and runs the director in virtual time. PHASE 2 (after Ahmad approves): map her to the app's
     state (focus -> study, break -> coffee, session end -> cheer, wake/unlock/greeting -> wave,
     low battery -> sleepy, night -> sleep, otherwise wander) and make her the default.
+  - PHASE 2 (v1.15, `--doctor-live`): the doctor chooses what to do from what is happening. Priority:
+    wake/unlock/greeting -> wave; session finished -> cheer; focus running -> study; break -> coffee by
+    the wall; unplugged at 15% or less -> resting, sleepy; night (23:00-05:00) -> asleep in bed;
+    otherwise a weighted pick where study (34) and patient (42) dominate (the rest: wander 9, coffee 7,
+    rest 5, stand 3): measured in simulation as ~78% of her time and ~80% of her activities.
+    She walks between scenes (a short commute at 10pt/s) so nothing jumps, and a higher-priority
+    change cuts the current scene short, starting from where she actually is. Test flags:
+    `--fast` (25 s focus, 10 s break), `--fake-battery 12`, `--fake-hour 2` (night). On her Mac:
+    `bash ~/Documents/loulou/doctor-live.sh [fast|lowbattery|night]`. Still off by default (no
+    flag = the emoji pill) until Ahmad approves it; then flip the default.
   - Going back: every build is archived on her Mac. `bash ~/Documents/loulou/rollback.sh 1.10`
     reinstalls v1.10 (exercised for real on 2026-10-21); with no argument it lists versions.
   - To test the pomodoro quickly without touching the login agent: unload it,

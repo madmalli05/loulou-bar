@@ -63,6 +63,17 @@ let kGreetSlow: Double = {
     return 1
 }()
 
+/// --doctor-live: the doctor chooses what to do from what is happening (focus, break, low battery, night, wake-up),
+/// and spends her free time mostly studying and listening to patients.
+let kDoctorLive = CommandLine.arguments.contains("--doctor-live")
+
+/// --fake-hour N: the doctor's clock (her window, and sleeping at night) pretends it is N o'clock. For testing.
+let kFakeHour: Int? = {
+    let a = CommandLine.arguments
+    if let i = a.firstIndex(of: "--fake-hour"), i + 1 < a.count, let v = Int(a[i + 1]), (0...23).contains(v) { return v }
+    return nil
+}()
+
 /// --doctor-reel puts the doctor in the Control Strip pill instead of the emoji, and plays her whole reel on a loop
 /// (the test phase: see every behaviour). Without it the pill is exactly what it always was.
 let kDoctorReel = CommandLine.arguments.contains("--doctor-reel")
@@ -104,6 +115,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     private var trayItem: NSCustomTouchBarItem!
     private var trayButton: NSButton!
     private var doctorPill: DoctorPill?
+    private var doctorLowBattery = false
+    private var doctorTicks = 0
     private var trayWidth: NSLayoutConstraint!
 
     private var fullBar: NSTouchBar?
@@ -157,7 +170,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             // trackpad haptics: the Touch Bar has no haptic engine, but this does.
             NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
             // a finished session earns confetti; a finished break, a happy hop
-            if phase == .work { self?.pomoView?.mascot.celebrate() } else { self?.pomoView?.mascot.stretch() }
+            if phase == .work { self?.pomoView?.mascot.celebrate(); self?.doctorPill?.director.trigger(.cheer) } else { self?.pomoView?.mascot.stretch() }
             self?.refresh()
         }
 
@@ -196,7 +209,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
 
     private func buildTray() {
         trayItem = NSCustomTouchBarItem(identifier: kTrayItem)
-        if kDoctorReel {
+        if kDoctorReel || kDoctorLive {
             let pill = DoctorPill()
             pill.target = self
             pill.action = #selector(trayTapped)
@@ -208,7 +221,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             trayItem.view = pill
             pill.director.onSegment = { Log.write("doctor: \($0)") }
             pill.director.paused = false
-            pill.director.play(DoctorDirector.reel)
+            if kDoctorLive { pill.director.startLive() } else { pill.director.play(DoctorDirector.reel) }
         } else {
             trayButton = NSButton(title: pillGlyph(), target: self, action: #selector(trayTapped))
             trayButton.bezelColor = Palette.accent
@@ -219,6 +232,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             trayItem.view = trayButton
         }
         TouchBarBridge.addToControlStrip(trayItem)
+    }
+
+    /// Tell the doctor what is going on, once a second (the battery only every 30 s: it changes slowly).
+    private func updateDoctor() {
+        guard let pill = doctorPill, kDoctorLive else { return }
+        if doctorTicks % 30 == 0 {
+            var p = PowerMonitor.read()
+            if let f = kFakeBattery { p = PowerState(percent: f, onAC: false, charging: false, minutesRemaining: nil) }
+            doctorLowBattery = !p.onAC && p.percent <= 15
+        }
+        doctorTicks += 1
+        var s = DoctorDirector.Situation()
+        s.focusing = pomo.isRunning && pomo.phase == .work
+        s.onBreak = pomo.isRunning && pomo.phase == .rest
+        s.lowBattery = doctorLowBattery
+        s.day = DayPart.at(hour: kFakeHour ?? Calendar.current.component(.hour, from: Date()))
+        if s != pill.director.situation { pill.director.situation = s }
     }
 
     /// Emoji only — the Control Strip hard-clamps injected items to ~one glyph.
@@ -370,6 +400,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         guard kGreetSeconds > 0 else { return }
         let style = takeGreetingStyle()
         Log.write(style == .defib ? "greeting (defibrillator)" : "greeting")
+        doctorPill?.director.trigger(.wave)                         // she waves hello while the greeting plays
         showingGreeting = true
         greetStyle = style
         openBar()
@@ -636,6 +667,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
 
     private func onTick() {
         pomo.update()
+        updateDoctor()
         if doctorPill == nil { trayButton.title = pillGlyph() }      // the doctor draws herself
         if isPresented { refresh() }
         // NO periodic Control Strip re-claim. v1.2 re-asserted the slot every

@@ -16,8 +16,9 @@ import Cocoa
 
 enum DayPart {
     case morning, afternoon, evening, night
-    static func now(_ date: Date = Date()) -> DayPart {
-        switch Calendar.current.component(.hour, from: date) {
+    static func now(_ date: Date = Date()) -> DayPart { at(hour: Calendar.current.component(.hour, from: date)) }
+    static func at(hour: Int) -> DayPart {
+        switch hour {
         case 5..<12:  return .morning
         case 12..<18: return .afternoon
         case 18..<23: return .evening

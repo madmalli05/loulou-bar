@@ -184,4 +184,80 @@ do {
     }
     CGImageDestinationFinalize(dest)
 }
+// ---- LIVE mode: her free-time mix, then a scripted day that exercises every trigger
+do {
+    func baseName(_ n: String) -> String { String(n.split(separator: "[").first ?? "").trimmingCharacters(in: .whitespaces) }
+    // 1. thirty minutes of nothing in particular: what does she do, and for how long?
+    var seed: UInt64 = 42
+    func rng(_ r: ClosedRange<Double>) -> Double {
+        seed = seed &* 6364136223846793005 &+ 1442695040888963407
+        return r.lowerBound + (r.upperBound - r.lowerBound) * Double(seed >> 11) / Double(1 << 53)
+    }
+    let w = World(); let d = DoctorDirector()
+    d.now = { w.t }; d.schedule = { w.schedule($0, $1) }; d.random = rng
+    var log: [(Date, String)] = []
+    var redraws = 0
+    d.onSegment = { log.append((w.t, baseName($0))) }; d.onChange = { redraws += 1 }
+    d.situation = DoctorDirector.Situation(focusing: false, onBreak: false, lowBattery: false, day: .afternoon)
+    d.paused = false; d.startLive()
+    let start = w.t, minutes = 30.0
+    w.run(to: start.addingTimeInterval(minutes * 60))
+    var time: [String: Double] = [:], count: [String: Int] = [:]
+    for (i, e) in log.enumerated() {
+        let end = i + 1 < log.count ? log[i + 1].0 : w.t
+        time[e.1, default: 0] += end.timeIntervalSince(e.0); count[e.1, default: 0] += 1
+    }
+    let total = time.values.reduce(0, +)
+    print("free time, \(Int(minutes)) simulated minutes, \(redraws) redraws = \(Int(Double(redraws) / minutes)) per minute:")
+    for (k, v) in time.sorted(by: { $0.value > $1.value }) {
+        print(String(format: "  %-22@ %5.1f%% of her time   %3d times", k as NSString, 100 * v / total, count[k] ?? 0))
+    }
+    let favourite = ((time["study"] ?? 0) + (time["patient"] ?? 0)) / total
+    let picks = Double((count["study"] ?? 0) + (count["patient"] ?? 0)) / Double(log.filter { $0.1 != "walk" }.count)
+    print(String(format: "study + patient: %.0f%% of her time, %.0f%% of her activities (walking between scenes aside) -> %@", 100 * favourite, 100 * picks, favourite >= 0.7 ? "THE TWO MOST COMMON" : "NOT DOMINANT ENOUGH"))
+}
+
+do {
+    // 2. a scripted day: every trigger in turn
+    let w = World(); let d = DoctorDirector()
+    d.now = { w.t }; d.schedule = { w.schedule($0, $1) }
+    var seed: UInt64 = 7
+    d.random = { r in seed = seed &* 6364136223846793005 &+ 1442695040888963407; return r.lowerBound + (r.upperBound - r.lowerBound) * Double(seed >> 11) / Double(1 << 53) }
+    let t0 = w.t
+    var timeline: [(Double, String)] = []
+    d.onSegment = { timeline.append((w.t.timeIntervalSince(t0), $0)) }
+    func sit(_ f: (inout DoctorDirector.Situation) -> Void) { var s = d.situation; f(&s); d.situation = s }
+    d.situation = DoctorDirector.Situation(focusing: false, onBreak: false, lowBattery: false, day: .afternoon)
+    let script: [(Double, String, () -> Void)] = [
+        (25, "FOCUS STARTS", { sit { $0.focusing = true } }),
+        (55, "FOCUS ENDS: break starts, cheer", { sit { $0.focusing = false; $0.onBreak = true }; d.trigger(.cheer) }),
+        (85, "break over", { sit { $0.onBreak = false } }),
+        (92, "UNLOCK: wave", { d.trigger(.wave) }),
+        (110, "BATTERY LOW", { sit { $0.lowBattery = true } }),
+        (135, "plugged in", { sit { $0.lowBattery = false } }),
+        (142, "NIGHT FALLS", { sit { $0.day = .night } }),
+        (165, "unlock at night: wave", { d.trigger(.wave) }),
+        (178, "MORNING", { sit { $0.day = .morning } }),
+    ]
+    for (at, name, act) in script { w.schedule(at) { timeline.append((at, ">>> " + name)); act() } }
+    d.paused = false; d.startLive()
+    // sample frames for a GIF at 6 fps while the scenario plays
+    let fps = 6.0, sc: CGFloat = 4, total = 195.0
+    let n = Int(total * fps)
+    let dest = CGImageDestinationCreateWithURL(URL(fileURLWithPath: outPath.replacingOccurrences(of: ".png", with: "-live.gif")) as CFURL,
+                                               UTType.gif.identifier as CFString, n, nil)!
+    CGImageDestinationSetProperties(dest, [kCGImagePropertyGIFDictionary as String: [kCGImagePropertyGIFLoopCount as String: 0]] as CFDictionary)
+    for i in 0..<n {
+        w.run(to: t0.addingTimeInterval(Double(i) / fps))
+        let (rep, g) = newSheet(Int(pillW * sc) + 30, Int(pillH * sc) + 30)
+        NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = g
+        NSColor.black.setFill(); NSRect(x: 0, y: 0, width: rep.pixelsWide, height: rep.pixelsHeight).fill()
+        drawTopDown(g, origin: CGPoint(x: 15, y: 15), scale: sc, height: pillH) { drawPill(d.frame) }
+        NSGraphicsContext.restoreGraphicsState()
+        CGImageDestinationAddImage(dest, rep.cgImage!, [kCGImagePropertyGIFDictionary as String: [kCGImagePropertyGIFDelayTime as String: 1.0 / fps]] as CFDictionary)
+    }
+    CGImageDestinationFinalize(dest)
+    print("a scripted day (what she does when):")
+    for (at, what) in timeline { print(String(format: "  %6.1f s  %@", at, what as NSString)) }
+}
 print("wrote \(outPath), -strip.png, -walk.png and -reel.gif")
