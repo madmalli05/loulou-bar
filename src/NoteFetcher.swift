@@ -113,6 +113,7 @@ final class NoteFetcher {
         defaults.set(id, forKey: Key.hash)
         defaults.set(0, forKey: Key.shown)
         defaults.set(now(), forKey: Key.arrived)
+        lastShown = nil                                         // a new note's first greeting always counts
         log("note: new (\(note.count) chars, \(id))")
         onNew?(note)
     }
