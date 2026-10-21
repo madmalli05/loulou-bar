@@ -65,8 +65,13 @@ let kGreetSlow: Double = {
     return 1
 }()
 
-/// --game adds the Mug Run game (🎮) to the mode switcher. Off by default until Ahmad has played it on the real bar.
-let kGame = CommandLine.arguments.contains("--game")
+/// Mug Run (🎮) is a normal mode since v1.18 (Ahmad played it on the real bar: fair, responsive, set up very well).
+/// `--no-game` hides it; `--game`, from the test phase, is accepted and ignored.
+let kGame = !CommandLine.arguments.contains("--no-game")
+
+/// --scroll-modes turns the mode switcher into a horizontal slide (a scrubber, like the labs), so six modes
+/// stop crowding every bar. Off by default until Ahmad has tried it on the real bar; then it becomes the default.
+let kScrollModes = CommandLine.arguments.contains("--scroll-modes")
 
 /// --emoji-pill keeps the old emoji in the Control Strip pill instead of the doctor (she is the default since v1.16).
 let kEmojiPill = CommandLine.arguments.contains("--emoji-pill")
@@ -152,6 +157,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     private var lastRefresh = Date.distantPast
     private var skyView: SkyView?
     private var gameView: MugRunView?
+    private var modeScrubber: ModeScrubber?
+    private var visibleModes: [Mode] { Mode.allCases.filter { kGame || $0 != .game } }
     private var greetField: NSTextField?
 
     /// When she last left: system sleep, screen sleep or the lock screen, whichever came first.
@@ -486,7 +493,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     }
 
     @objc private func modeChanged(_ sender: NSSegmentedControl) {
-        mode = Mode(rawValue: sender.selectedSegment) ?? .study
+        selectMode(Mode(rawValue: sender.selectedSegment) ?? .study)
+    }
+
+    /// Go to a mode (from the segmented control or the sliding strip).
+    private func selectMode(_ m: Mode) {
+        mode = m
         greetTimer?.invalidate()
         fullBar?.defaultItemIdentifiers = items(for: mode)
         syncMascot()
@@ -527,7 +539,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         switch id {
 
         case kModeItem:
-            let seg = NSSegmentedControl(labels: Mode.allCases.filter { kGame || $0 != .game }.map { $0.glyph },
+            if kScrollModes {
+                let ms = ModeScrubber(modes: visibleModes, selected: mode)
+                ms.onSelect = { [weak self] m in self?.selectMode(m) }
+                ms.scrubber.translatesAutoresizingMaskIntoConstraints = false
+                ms.scrubber.widthAnchor.constraint(equalToConstant: ModeScrubber.preferredWidth).isActive = true
+                ms.scrubber.heightAnchor.constraint(equalToConstant: 30).isActive = true
+                modeScrubber = ms
+                item.view = ms.scrubber
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { Log.write("mode strip is \(Int(ms.scrubber.frame.width)) pt wide (asked for \(Int(ModeScrubber.preferredWidth)))") }
+                break
+            }
+            let seg = NSSegmentedControl(labels: visibleModes.map { $0.glyph },
                                          trackingMode: .selectOne,
                                          target: self, action: #selector(modeChanged(_:)))
             seg.selectedSegment = mode.rawValue
