@@ -190,11 +190,12 @@ enum ModeTransitionArt {
         // 2. the terminal: a bouton full of vesicles, the cleft, the next cell's membrane
         drawTerminal(p, ax, lit: smooth((p - (arrive - 0.2)) / 0.1) * fadeIn * fadeOut, g)
 
-        // 3. every node fires as the impulse lands on it, and fades back
+        // 3. every node fires as the impulse lands on it, and fades back; it goes dark with the axon behind the
+        //    impulse, so no spent node is left hanging in the black
         for k in 0...sheaths {
             let since = p - landing(k)
             guard since >= 0 else { continue }
-            let f = exp(-since / 0.12) * fadeOut
+            let f = exp(-since / 0.12) * fadeOut * smooth((ax.nodes[k] - (glide - 280)) / 170)
             guard f > 0.01 else { continue }
             glow(g, at: NSPoint(x: ax.nodes[k], y: ax.mid), radius: 9, color: spark, alpha: 0.55 * f)
             spark.withAlphaComponent(f).setFill()
