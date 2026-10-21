@@ -4,8 +4,8 @@ import Cocoa
 // ECGGreetingView -- a cardiac monitor on the Touch Bar.
 //
 // A write head sweeps left to right at CONSTANT speed, exactly like a real
-// monitor (no easing -- monitors don't ease). Five evenly spaced PQRST
-// complexes give a calm resting rhythm over 6 seconds. The first and last
+// monitor (no easing -- monitors don't ease). Seven evenly spaced PQRST
+// complexes over 7 seconds: ~60 bpm, a normal resting rhythm. The first and last
 // beats sit inside hearts: the pulse travels heart to heart, and each heart
 // beats as the R spike rises through its cleft.
 //
@@ -20,14 +20,14 @@ import Cocoa
 final class ECGGreetingView: NSButton {
 
     /// Full sweep, left edge to right edge.
-    static let duration: CFTimeInterval = 6.0
+    static let duration: CFTimeInterval = 7.0
 
     var text: String = ""
     private var progress: CGFloat = 0
     private var timer: Timer?
     private var startedAt: CFTimeInterval = 0
 
-    private let beatCount = 5
+    private let beatCount = 7
     private let heartSize: CGFloat = 24
     /// Distance from each edge to the R peak of the first / last beat.
     private let edgeInset: CGFloat = 34
@@ -89,9 +89,14 @@ final class ECGGreetingView: NSButton {
         let mid = r.midY
         let amp = r.height * 0.42
         var pts = [NSPoint(x: r.minX, y: mid)]
-        for rx in rPeaks(in: r) {
+        let peaks = rPeaks(in: r)
+        let spacing = peaks.count > 1 ? peaks[1] - peaks[0] : r.width
+        // Narrow each complex as beats get closer, so one beat's T wave never
+        // runs into the next one's P wave. 5 beats -> 1.0, 7 beats -> ~0.8.
+        let k = min(1.0, spacing / 95)
+        for rx in peaks {
             for (dx, dy) in Self.complex {
-                pts.append(NSPoint(x: rx + dx, y: mid - dy * amp))
+                pts.append(NSPoint(x: rx + dx * k, y: mid - dy * amp))
             }
         }
         pts.append(NSPoint(x: r.maxX, y: mid))

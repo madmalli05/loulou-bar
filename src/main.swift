@@ -247,7 +247,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     }
 
     private func openBar() {
-        if let old = fullBar { TouchBarBridge.minimizeFullBar(old) }
+        // Only replace a bar we think is up (e.g. the greeting firing over an
+        // open bar). Minimising an already-closed bar replayed the anchor
+        // animation and made the moon slide away on every tap.
+        if isPresented, let old = fullBar { TouchBarBridge.minimizeFullBar(old) }
         let bar = NSTouchBar()
         bar.delegate = self
         bar.defaultItemIdentifiers = showingGreeting
@@ -454,15 +457,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         pomo.update()
         trayButton.title = pillGlyph()
         if isPresented { refresh() }
-        // Re-claim our Control Strip slot every 5s. Apple's Now Playing
-        // widget takes the slot while media plays; without this the moon
-        // stayed gone until the next close or wake. Deliberately NOT gated on
-        // isPresented, which can be stale -- re-asserting visible:true is
-        // idempotent. (HIDING the item while presented is what breaks things;
-        // see openBar.)
-        if tickCount % 5 == 0 {
-            TouchBarBridge.setControlStripPresence(kTrayItem, visible: true)
-        }
+        // NO periodic Control Strip re-claim. v1.2 re-asserted the slot every
+        // 5s to win it back from Apple's Now Playing widget -- and won, which
+        // broke Safari's media-aware Touch Bar: with a video playing it was
+        // left with nothing but back/forward. It also made the moon vanish and
+        // slide back in 0-5s after opening the bar. Now Playing gets the slot
+        // while media plays; we re-claim only on our own close and on wake.
+        // Never fight Apple's own Control Strip items for space.
     }
 
     private func refresh() {
