@@ -32,6 +32,7 @@ let kWeightItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.weight")
 let kDoseItem   = NSTouchBarItem.Identifier("ca.loulou.touchbar.dose")
 let kLabsItem   = NSTouchBarItem.Identifier("ca.loulou.touchbar.labs")
 let kLabRange   = NSTouchBarItem.Identifier("ca.loulou.touchbar.labrange")
+let kECGItem   = NSTouchBarItem.Identifier("ca.loulou.touchbar.ecg")
 let kSoonItem  = NSTouchBarItem.Identifier("ca.loulou.touchbar.soon")
 let kCloseItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.close")
 
@@ -78,6 +79,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     private let pomo = PomodoroEngine()
     private let deadlines = DeadlineStore()
     private var horizonView: HorizonView?
+    private var ecgView: ECGGreetingView?
+    /// The greeting is a moment, not a mode: full-width ECG, no switcher,
+    /// no close box. It plays, then hands the app region straight back.
+    private var showingGreeting = false
     private var doseView: DoseView?
     private var labScrubber: LabScrubber?
     private var labRangeField: NSTextField?
@@ -166,6 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
 
     @objc private func trayTapped() {
         greetTimer?.invalidate()
+        if showingGreeting { ecgView?.stop(); showingGreeting = false; closeBar() }
         if isPresented { closeBar() } else { mode = .study; openBar() }
     }
 
@@ -197,10 +203,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
 
     private func greet() {
         guard kGreetSeconds > 0 else { return }
-        mode = .life
+        showingGreeting = true
         openBar()
+        ecgView?.text = greetingText()
+        ecgView?.play()
         greetTimer?.invalidate()
         greetTimer = Timer.scheduledTimer(withTimeInterval: kGreetSeconds, repeats: false) { [weak self] _ in
+            self?.ecgView?.stop()
+            self?.showingGreeting = false
             self?.closeBar()
         }
     }
@@ -226,7 +236,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     private func openBar() {
         let bar = NSTouchBar()
         bar.delegate = self
-        bar.defaultItemIdentifiers = items(for: mode)
+        bar.defaultItemIdentifiers = showingGreeting
+            ? [.flexibleSpace, kECGItem, .flexibleSpace]
+            : items(for: mode)
         fullBar = bar
         isPresented = TouchBarBridge.presentFullBar(bar, from: kTrayItem, placement: kPlacement)
         // NOTE: do NOT hide the tray item here. It is the anchor passed to
@@ -303,6 +315,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             v.action = #selector(pomoTapped)
             pomoView = v
             item.view = v
+
+        case kECGItem:
+            let e = ECGGreetingView()
+            e.text = greetingText()
+            e.translatesAutoresizingMaskIntoConstraints = false
+            e.widthAnchor.constraint(equalToConstant: 520).isActive = true
+            e.heightAnchor.constraint(equalToConstant: 30).isActive = true
+            e.target = self
+            e.action = #selector(closeBar)
+            ecgView = e
+            item.view = e
+            DispatchQueue.main.async { e.play() }
 
         case kHorizonItem:
             let h = HorizonView()
@@ -425,7 +449,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         powerField?.textColor   = power.color
         clockField?.stringValue = clockText()
         greetField?.stringValue = greetingText()
-        pomoView?.needsDisplay  = true
+        if !showingGreeting { pomoView?.needsDisplay = true }
         horizonView?.needsDisplay = true
     }
 }
