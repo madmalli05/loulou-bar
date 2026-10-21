@@ -11,6 +11,9 @@ import Cocoa
 // Two halves:
 //   MascotArt       pure drawing. A MascotPose in, pixels out. No state, no clock.
 //   MascotAnimator  the timeline that decides the pose. Event-driven.
+// The outfits are drawn in Wardrobe.swift, the tricks of v1.24 (her headphones,
+// the fortune's flip, blowing on the coffee, the focus guardian, the typing
+// reactions) in MugTricks.swift.
 //
 // Battery: there is no frame loop. Blinks, glances and the nap's floating Z are
 // scheduled events (a few redraws a minute); only a hop (~0.6s) and a confetti
@@ -19,7 +22,18 @@ import Cocoa
 // Everything is drawn TOP-DOWN (y grows downward), like every view on the bar.
 // ===========================================================================
 
-enum MascotMood { case neutral, excited, happy, asleep, sleepy, surprised }
+enum MascotMood {
+    case neutral, excited, happy, asleep, sleepy, surprised
+    /// The mug's reactions (v1.24): a side-eye with one brow up (focus guardian), eyes squeezed against a gust,
+    /// a wince (a burst of backspaces), a wink (copy), wide shouting eyes (caps lock).
+    case suspicious, squint, wince, wink, shouting
+}
+
+/// A puff of steam from a keystroke: how old it is and which side of the cup it leaves from (-1 / +1).
+struct SteamPuff: Equatable {
+    var age: CGFloat
+    var side: CGFloat
+}
 
 struct MascotPose: Equatable {
     var mood: MascotMood = .neutral
@@ -34,6 +48,36 @@ struct MascotPose: Equatable {
     var wave: CGPoint? = nil
     /// What the mug is wearing (Wardrobe.swift). .none draws exactly the mug of v1.10-v1.21.
     var outfit: MugOutfit = .none
+
+    // The mug's tricks (v1.24). Every default draws exactly the mug of v1.23.
+    /// Her own headphones are connected: black over-ears on top of the outfit (in place of the pink pair or the grad cap).
+    var headphones = false
+    /// Turned over for the coffee-cup reading: radians about the middle of the cup (pi = upside down).
+    var flip: CGFloat = 0
+    /// The saucer it is turned over onto, 0 ... 1 (it fades in and out), and the settling dots above it, 0 ... 3.
+    var saucer: CGFloat = 0
+    var dots = 0
+    /// A hat that popped off for the reading: 0 on ... 1 gone (up and faded).
+    var hatOff: CGFloat = 0
+    /// A hat lifting in a gust: radians, about the left end of its brim.
+    var hatTilt: CGFloat = 0
+    /// A sideways shiver, in points.
+    var jitter: CGFloat = 0
+    /// Steam blown sideways and breaking up: 0 ... 1 through the gust (nil: no gust), and how hard she blew, 0 ... 1.
+    var gust: CGFloat? = nil
+    var gustStrength: CGFloat = 1
+    /// The invitation to blow: a wisp of wind drifting in toward the steam, step 0 ... 2 (nil: none).
+    var windHint: Int? = nil
+    /// The focus guardian taps its wristwatch: seconds into the gesture (nil: no arms).
+    var wristTap: CGFloat? = nil
+    /// Typing: little puffs of steam, one per keystroke.
+    var puffs: [SteamPuff] = []
+    /// Fast typing sets the coffee on fire: 0 ... 1 (it cools), and which flicker frame.
+    var fire: CGFloat = 0
+    var flicker = 0
+    /// Paste: a tiny copy of the mug pops out, seconds into it (nil: none), toward this side (-1 left, +1 right).
+    var clone: CGFloat? = nil
+    var cloneSide: CGFloat = 1
 }
 
 struct ConfettiPiece {
@@ -157,21 +201,43 @@ enum MascotArt {
         let half: CGFloat = 7.8           // body half-width
         let rimY: CGFloat = -13.2         // centre of the opening
         let bottomY: CGFloat = -1.5
+        let outfit = pose.outfit.under(headphones: pose.headphones)
+
+        if let a = pose.clone { drawClone(pose, age: a, feet: feet, height: h) }      // behind the mug
 
         g.saveGState()
-        g.translateBy(x: feet.x, y: feet.y - pose.lift)
+        g.translateBy(x: feet.x + pose.jitter, y: feet.y - pose.lift)
         g.scaleBy(x: (1 + 0.2 * pose.squash) * k, y: (1 - 0.2 * pose.squash) * k)   // squash and stretch, about the feet
         g.translateBy(x: bx, y: 0)
 
-        // little feet
-        mugEdge.setFill()
-        for sx in [-1.0, 1.0] as [CGFloat] {
-            NSBezierPath(ovalIn: NSRect(x: sx * 3.8 - 1.8, y: -1.9, width: 3.6, height: 1.9)).fill()
+        // the coffee-cup reading: the cup turns over about the middle of the whole mug (handle included, so an
+        // upturned cup takes the same room as an upright one), onto a saucer under its mouth; dots as it settles
+        let pivot = CGPoint(x: -bx, y: (rimY + bottomY) / 2)
+        if pose.saucer > 0 { drawSaucer(pose.saucer, at: 2 * pivot.x) }
+        for i in 0..<pose.dots {
+            NSColor.white.withAlphaComponent(0.9).setFill()
+            NSBezierPath(ovalIn: NSRect(x: 2 * pivot.x - 4.0 + 3.2 * CGFloat(i), y: -17.2, width: 1.6, height: 1.6)).fill()
+        }
+        if pose.flip != 0 {
+            g.translateBy(x: pivot.x, y: pivot.y); g.rotate(by: pose.flip); g.translateBy(x: -pivot.x, y: -pivot.y)
+        }
+        if pose.fire > 0 { drawFireStreak(pose.fire, flicker: pose.flicker) }
+        if let w = pose.windHint { drawWindHint(w, rimY: rimY) }
+
+        // little feet (not on top of an upturned cup)
+        if cos(pose.flip) > 0 {
+            mugEdge.setFill()
+            for sx in [-1.0, 1.0] as [CGFloat] {
+                NSBezierPath(ovalIn: NSRect(x: sx * 3.8 - 1.8, y: -1.9, width: 3.6, height: 1.9)).fill()
+            }
         }
 
         // steam: behind everything, so it reads as rising out of the cup (unless a hat covers the cup)
-        drawOutfitBehind(pose.outfit)
-        if !pose.outfit.coversCup { drawSteam(pose, rimY: rimY) }
+        drawOutfitBehind(outfit)
+        if !outfit.coversCup && pose.flip == 0 {
+            if pose.fire > 0 { drawFlame(pose.fire, flicker: pose.flicker, rimY: rimY) } else { drawSteam(pose, rimY: rimY) }
+            drawPuffs(pose.puffs, rimY: rimY, underHat: false)
+        }
 
         // handle: a ring on the right, behind the body
         let handle = NSBezierPath()
@@ -234,10 +300,13 @@ enum MascotArt {
             NSColor(srgbRed: 0.98, green: 0.90, blue: 0.78, alpha: 1).setFill()
             NSBezierPath(ovalIn: NSRect(x: hand.x - 1.6, y: hand.y - 1.6, width: 3.2, height: 3.2)).fill()
         }
+        if let w = pose.wristTap { drawWristTap(w, half: half) }
 
         drawFace(pose, centre: CGPoint(x: 0, y: -6.6), s: 18.5, eyeBoost: 1.12, blushX: 0.30)
-        drawOutfit(pose.outfit)
-        if pose.mood == .asleep { drawZ(pose.zStep, origin: zOrigin(pose.outfit, half: half, rimY: rimY)) }
+        drawOutfit(outfit, hatOff: pose.hatOff, hatTilt: pose.hatTilt)
+        if pose.headphones { drawBlackHeadphones(overCap: outfit.coversCup && pose.hatOff == 0) }
+        if outfit.coversCup && pose.flip == 0 { drawPuffs(pose.puffs, rimY: rimY, underHat: true) }
+        if pose.mood == .asleep { drawZ(pose.zStep, origin: zOrigin(outfit, half: half, rimY: rimY)) }
 
         g.restoreGState()
     }
@@ -248,11 +317,12 @@ enum MascotArt {
         switch pose.mood {
         case .asleep:   return
         case .sleepy:   wisps = [(0.4, 1.8, 0.5)]
-        case .excited:  wisps = [(-3.0, 2.9, -1.2), (0.0, 3.2, 1.0), (3.0, 2.7, -1.0)]
+        case .excited, .shouting: wisps = [(-3.0, 2.9, -1.2), (0.0, 3.2, 1.0), (3.0, 2.7, -1.0)]
         case .happy:    wisps = [(-2.4, 2.9, -1.1), (1.6, 3.2, 1.1)]
         case .surprised: wisps = [(-2.4, 3.2, -0.4), (1.6, 3.2, 0.4)]
-        case .neutral:  wisps = [(-2.2, 2.8, -1.0), (1.8, 3.1, 1.0)]
+        case .neutral, .suspicious, .squint, .wince, .wink: wisps = [(-2.2, 2.8, -1.0), (1.8, 3.1, 1.0)]
         }
+        if let u = pose.gust { drawBlownSteam(wisps, u: u, strength: pose.gustStrength, rimY: rimY); return }
         let sway = pose.look * 0.5
         for w in wisps {
             let p = NSBezierPath()
@@ -261,12 +331,17 @@ enum MascotArt {
             p.curve(to: NSPoint(x: w.x + sway, y: y0 - w.h),
                     controlPoint1: NSPoint(x: w.x + w.lean * 1.6, y: y0 - w.h * 0.35),
                     controlPoint2: NSPoint(x: w.x - w.lean * 1.6, y: y0 - w.h * 0.7))
-            p.lineCapStyle = .round
-            NSColor(srgbRed: 0.30, green: 0.18, blue: 0.40, alpha: 0.45).setStroke()   // a thin dark edge so it shows on white too
-            p.lineWidth = 2.5; p.stroke()
-            NSColor.white.withAlphaComponent(0.95).setStroke()
-            p.lineWidth = 1.6; p.stroke()
+            wisp(p)
         }
+    }
+
+    /// One wisp of steam: white, with a thin dark edge so it shows on white too.
+    static func wisp(_ p: NSBezierPath, alpha a: CGFloat = 1) {
+        p.lineCapStyle = .round
+        NSColor(srgbRed: 0.30, green: 0.18, blue: 0.40, alpha: 0.45 * a).setStroke()
+        p.lineWidth = 2.5; p.stroke()
+        NSColor.white.withAlphaComponent(0.95 * a).setStroke()
+        p.lineWidth = 1.6; p.stroke()
     }
 
     // MARK: - Face
@@ -282,8 +357,8 @@ enum MascotArt {
 
         // eyes
         switch pose.mood {
-        case .neutral, .excited, .sleepy, .surprised:
-            let k: CGFloat = pose.mood == .excited ? 1.2 : (pose.mood == .surprised ? 1.4 : 1.0)
+        case .neutral, .excited, .sleepy, .surprised, .shouting:
+            let k: CGFloat = pose.mood == .excited ? 1.2 : (pose.mood == .surprised ? 1.4 : (pose.mood == .shouting ? 1.55 : 1.0))
             var open = 1 - pose.blink
             if pose.mood == .sleepy { open *= 0.5 }
             for sx in [-1.0, 1.0] as [CGFloat] {
@@ -332,6 +407,60 @@ enum MascotArt {
                 ink.setStroke()
                 a.stroke()
             }
+        case .suspicious:                           // half-lidded, cut hard to one side, the left brow raised
+            let cut = 0.055 * s
+            for sx in [-1.0, 1.0] as [CGFloat] {
+                let cx = sx * ex + cut
+                let lid = eyeY - r * 0.2
+                let e = NSBezierPath()
+                e.move(to: NSPoint(x: cx - r, y: lid))
+                e.curve(to: NSPoint(x: cx + r, y: lid), controlPoint1: NSPoint(x: cx - r, y: lid + r * 1.5),
+                        controlPoint2: NSPoint(x: cx + r, y: lid + r * 1.5))
+                e.close()
+                ink.setFill()
+                e.fill()
+                let brow = NSBezierPath()
+                if sx < 0 {
+                    brow.move(to: NSPoint(x: cx - r * 1.2, y: eyeY - r * 1.7))
+                    brow.curve(to: NSPoint(x: cx + r * 1.1, y: eyeY - r * 1.9), controlPoint1: NSPoint(x: cx - r * 0.6, y: eyeY - r * 2.7),
+                               controlPoint2: NSPoint(x: cx + r * 0.5, y: eyeY - r * 2.6))
+                } else {
+                    brow.move(to: NSPoint(x: cx - r * 1.2, y: eyeY - r * 1.0))
+                    brow.line(to: NSPoint(x: cx + r * 1.2, y: eyeY - r * 1.25))
+                }
+                brow.lineWidth = 0.85
+                brow.lineCapStyle = .round
+                ink.setStroke()
+                brow.stroke()
+            }
+        case .squint, .wince:                       // > <, squeezed shut
+            for sx in [-1.0, 1.0] as [CGFloat] {
+                let cx = sx * ex
+                let a = NSBezierPath()
+                a.move(to: NSPoint(x: cx + sx * r, y: eyeY - r * 0.85))
+                a.line(to: NSPoint(x: cx - sx * r * 0.9, y: eyeY))
+                a.line(to: NSPoint(x: cx + sx * r, y: eyeY + r * 0.85))
+                a.lineWidth = 1.0
+                a.lineCapStyle = .round
+                a.lineJoinStyle = .round
+                ink.setStroke()
+                a.stroke()
+            }
+        case .wink:                                 // the left eye open, the right one shut in a happy arc
+            let cx = -ex + look
+            ink.setFill()
+            NSBezierPath(ovalIn: NSRect(x: cx - r, y: eyeY - r, width: 2 * r, height: 2 * r)).fill()
+            NSColor.white.setFill()
+            NSBezierPath(ovalIn: NSRect(x: cx - r * 0.05, y: eyeY - r + r * 0.15, width: r * 0.62, height: r * 0.62)).fill()
+            let a = NSBezierPath()
+            a.move(to: NSPoint(x: ex + look - r * 1.15, y: eyeY + r * 0.55))
+            a.curve(to: NSPoint(x: ex + look + r * 1.15, y: eyeY + r * 0.55),
+                    controlPoint1: NSPoint(x: ex + look - r * 0.5, y: eyeY - r * 1.35),
+                    controlPoint2: NSPoint(x: ex + look + r * 0.5, y: eyeY - r * 1.35))
+            a.lineWidth = 1.0
+            a.lineCapStyle = .round
+            ink.setStroke()
+            a.stroke()
         }
 
         // blush
@@ -387,6 +516,44 @@ enum MascotArt {
         case .surprised:
             ink.setFill()
             NSBezierPath(ovalIn: NSRect(x: -0.04 * s, y: my - 0.01 * s, width: 0.08 * s, height: 0.09 * s)).fill()
+        case .suspicious:                           // flat and unimpressed, pulled to one side
+            let m = NSBezierPath()
+            m.move(to: NSPoint(x: -0.02 * s, y: my + 0.03 * s))
+            m.line(to: NSPoint(x: 0.10 * s, y: my + 0.005 * s))
+            m.lineWidth = 0.9
+            m.lineCapStyle = .round
+            ink.setStroke()
+            m.stroke()
+        case .squint:                               // teeth chattering: a zigzag
+            let m = NSBezierPath(), w = 0.2 * s
+            m.move(to: NSPoint(x: -w / 2, y: my + 0.03 * s))
+            for i in 1...4 {
+                m.line(to: NSPoint(x: -w / 2 + w * CGFloat(i) / 4, y: my + (i % 2 == 1 ? 0.0 : 0.03) * s))
+            }
+            m.lineWidth = 0.8
+            m.lineCapStyle = .round
+            m.lineJoinStyle = .round
+            ink.setStroke()
+            m.stroke()
+        case .wince:                                // gritted teeth
+            let t = NSBezierPath(roundedRect: NSRect(x: -0.11 * s, y: my - 0.015 * s, width: 0.22 * s, height: 0.1 * s),
+                                 xRadius: 0.035 * s, yRadius: 0.035 * s)
+            NSColor.white.setFill()
+            t.fill()
+            t.lineWidth = 0.6
+            ink.setStroke()
+            t.stroke()
+            let gap = NSBezierPath()
+            gap.move(to: NSPoint(x: -0.1 * s, y: my + 0.035 * s))
+            gap.line(to: NSPoint(x: 0.1 * s, y: my + 0.035 * s))
+            gap.lineWidth = 0.45
+            gap.stroke()
+        case .wink:      openMouth(0.19 * s, 0.10 * s)
+        case .shouting:                             // a big round shout
+            ink.setFill()
+            NSBezierPath(ovalIn: NSRect(x: -0.095 * s, y: my - 0.045 * s, width: 0.19 * s, height: 0.165 * s)).fill()
+            NSColor(srgbRed: 1, green: 0.5, blue: 0.6, alpha: 1).setFill()
+            NSBezierPath(ovalIn: NSRect(x: -0.055 * s, y: my + 0.055 * s, width: 0.11 * s, height: 0.055 * s)).fill()
         }
     }
 

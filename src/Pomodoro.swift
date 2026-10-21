@@ -29,6 +29,8 @@ final class PomodoroEngine {
     var workLength: TimeInterval = 25 * 60
     var restLength: TimeInterval =  5 * 60
     var onPhaseEnd: ((Phase) -> Void)?
+    /// The clock (the preview runs it in simulated time).
+    var now: () -> Date = { Date() }
 
     var duration: TimeInterval {
         switch phase {
@@ -41,12 +43,12 @@ final class PomodoroEngine {
     /// 0...1 through the current phase.
     var progress: Double {
         guard let s = startedAt, phase != .idle else { return 0 }
-        return min(max(Date().timeIntervalSince(s) / duration, 0), 1)
+        return min(max(now().timeIntervalSince(s) / duration, 0), 1)
     }
 
     var remaining: TimeInterval {
         guard let s = startedAt, phase != .idle else { return duration }
-        return max(duration - Date().timeIntervalSince(s), 0)
+        return max(duration - now().timeIntervalSince(s), 0)
     }
 
     var isRunning: Bool { phase != .idle && startedAt != nil }
@@ -55,9 +57,9 @@ final class PomodoroEngine {
         if isRunning { stop() } else { start(.work) }
     }
 
-    func start(_ p: Phase, at date: Date = Date()) {
+    func start(_ p: Phase, at date: Date? = nil) {
         phase = p
-        startedAt = date
+        startedAt = date ?? now()
     }
 
     func stop() {
@@ -161,13 +163,76 @@ final class PomodoroView: NSButton {
         }
     }
 
+    /// The clock for its captions and messages (the preview runs it in simulated time).
+    var now: () -> Date = { Date() }
+
     /// For a moment after she changes the outfit, the idle bar says its name instead of "Tap to focus".
     private var caption: (text: String, until: Date)?
 
     func showCaption(_ text: String, for seconds: TimeInterval = 1.6) {
-        caption = (text, Date().addingTimeInterval(seconds))
+        caption = (text, now().addingTimeInterval(seconds))
         needsDisplay = true
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds + 0.05) { [weak self] in self?.needsDisplay = true }
+    }
+
+    /// Lines that stand in for the label for a while, in any phase ("👀 Focus!", a fortune), the earliest first.
+    private var messages: [(text: String, from: Date, until: Date)] = []
+
+    func say(_ text: String, after delay: TimeInterval = 0, for seconds: TimeInterval) {
+        let from = now().addingTimeInterval(delay)
+        messages.append((text, from, from.addingTimeInterval(seconds)))
+        needsDisplay = true
+        for d in [delay, delay + seconds] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + d + 0.05) { [weak self] in self?.needsDisplay = true }
+        }
+    }
+
+    // MARK: The mug's tricks (v1.24)
+
+    /// The coffee-cup fortune (Fortune.swift). Off: no invitation, and every mug tap is the wardrobe's, as in v1.23.
+    var fortunesEnabled = false
+    var deck = FortuneDeck()
+    /// The break (its start) whose fortune has been read: one reading per break, later taps change the outfit.
+    private var fortuneBreak: Date?
+
+    /// Should a tap on the mug read her fortune? Only the first one of each break.
+    var fortuneDue: Bool {
+        guard fortunesEnabled, let e = engine, e.phase == .rest, let s = e.startedAt else { return false }
+        return s != fortuneBreak
+    }
+
+    /// The cup turns over onto its saucer ("☕ Reading your cup…"), comes back up, and the bar reads her fortune for
+    /// 6 s instead of the countdown. Returns the fortune's number, for the log.
+    @discardableResult
+    func readFortune() -> Int {
+        let f = deck.draw()
+        fortuneBreak = engine?.startedAt
+        mascot.readFortune()
+        say("☕ Reading your cup…", for: MascotAnimator.fortuneReveal)
+        say(f.text, after: MascotAnimator.fortuneReveal, for: 6)
+        return f.index
+    }
+
+    /// What the label says at `t`: a message or the fortune's invitation (any phase), the outfit's name (idle only),
+    /// else the engine's own "Tap to focus" / "Focus 12:34" / "Break 4:59". `said`: a message or the invitation;
+    /// `own`: nothing stands in for the engine's label.
+    func labelLine(at t: Date) -> (text: String, said: Bool, own: Bool) {
+        guard let e = engine else { return ("", false, true) }
+        let said = messages.first { t >= $0.from && t < $0.until }?.text ?? invitation(e, at: t)
+        let named = said ?? (e.phase == .idle ? caption.flatMap { t < $0.until ? $0.text : nil } : nil)
+        return (named ?? e.label, said != nil, named == nil)
+    }
+
+    /// The first 4 s of a break invite her to tap the mug for her fortune.
+    private func invitation(_ e: PomodoroEngine, at t: Date) -> String? {
+        guard fortuneDue, let s = e.startedAt, t.timeIntervalSince(s) < 4 else { return nil }
+        return "☕ Tap the mug for your fortune"
+    }
+
+    /// The focus guardian (she opened a distraction during a session): a side-eye, a tap on its watch, "👀 Focus!".
+    func focusNudge() {
+        mascot.focusNudge()
+        say("👀 Focus!", for: 2)
     }
 
     /// The bar is TOP-DOWN. Whatever the host does, draw in that space.
@@ -215,23 +280,28 @@ final class PomodoroView: NSButton {
         }
 
         // label: centred while idle, tucked at the right end while a session
-        // runs, so the mascot has the rest of the bar to ride along
+        // runs, so the mascot has the rest of the bar to ride along. A message
+        // (the fortune, "Focus!") stands in for it in any phase; the outfit's name only while idle.
         let running = e.phase != .idle
-        if let c = caption, Date() >= c.until { caption = nil }
-        let named = running ? nil : caption?.text
+        let t = now()
+        if let c = caption, t >= c.until { caption = nil }
+        messages.removeAll { t >= $0.until }
+        let line = labelLine(at: t)
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
-            .foregroundColor: running || named != nil ? Palette.text : Palette.textDim
+            .foregroundColor: running || !line.own ? Palette.text : Palette.textDim
         ]
-        let text = (named ?? e.label) as NSString
+        let text = line.text as NSString
         let size = text.size(withAttributes: attrs)
-        let labelX = running ? r.maxX - 12 - size.width : r.midX - size.width / 2
+        let labelX = running ? r.maxX - 12 - size.width : max(r.midX - size.width / 2, r.minX + 32)
         text.draw(at: NSPoint(x: labelX, y: r.midY - size.height / 2), withAttributes: attrs)
 
         // the mascot rides the leading edge of the fill, but never over the
-        // label: it waits just before it while the fill finishes underneath
+        // label: it waits just before it while the fill finishes underneath.
+        // A longer message moves it aside; a shorter one never makes it dash.
+        let room = line.said && running ? max(size.width, (e.label as NSString).size(withAttributes: attrs).width) : size.width
         let edge = r.minX + r.width * CGFloat(p)
-        let limit = running ? labelX - 18 : r.maxX
+        let limit = running ? r.maxX - 12 - room - 18 : r.maxX
         let target = running ? min(max(edge - 3, r.minX + 12), limit) : r.minX + 16
         mascot.follow(target)
         let feet = CGPoint(x: mascot.displayX, y: r.maxY - 0.5)
