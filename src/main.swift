@@ -25,7 +25,7 @@ let kModeItem  = NSTouchBarItem.Identifier("ca.loulou.touchbar.mode")
 let kPomoBar   = NSTouchBarItem.Identifier("ca.loulou.touchbar.pomobar")
 let kPomoBtn   = NSTouchBarItem.Identifier("ca.loulou.touchbar.pomobtn")
 let kPowerItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.power")
-let kClockItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.clock")
+let kSkyItem   = NSTouchBarItem.Identifier("ca.loulou.touchbar.sky")
 let kGreetItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.greet")
 let kHorizonItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.horizon")
 let kWeightItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.weight")
@@ -89,7 +89,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     private var weightSlider: NSSliderTouchBarItem?
     private var pomoView: PomodoroView?
     private var powerField: NSTextField?
-    private var clockField: NSTextField?
+    private var skyView: SkyView?
     private var greetField: NSTextField?
 
     private var tick: Timer?
@@ -283,7 +283,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             return [kModeItem, .fixedSpaceSmall, kLabsItem, .fixedSpaceSmall, kLabRange, .flexibleSpace, kCloseItem]
         case .life:
             return [kModeItem, .fixedSpaceSmall, kGreetItem, .fixedSpaceSmall,
-                    kPowerItem, .fixedSpaceSmall, kClockItem, .flexibleSpace, kCloseItem]
+                    kPowerItem, .fixedSpaceSmall, kSkyItem, .flexibleSpace, kCloseItem]
         }
     }
 
@@ -449,9 +449,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             let f = label("", size: 15, weight: .medium, color: Palette.text)
             powerField = f; item.view = f
 
-        case kClockItem:
-            let f = label("", size: 15, weight: .regular, color: Palette.textDim)
-            clockField = f; item.view = f
+        case kSkyItem:
+            let v = SkyView()
+            v.translatesAutoresizingMaskIntoConstraints = false
+            v.widthAnchor.constraint(equalToConstant: SkyView.preferredWidth).isActive = true
+            v.heightAnchor.constraint(equalToConstant: 30).isActive = true
+            skyView = v
+            item.view = v
 
         case kGreetItem:
             let f = label(greetingText(), size: 18, weight: .semibold, color: Palette.text)
@@ -490,11 +494,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         }
     }
 
-    private func clockText() -> String {
-        let f = DateFormatter(); f.dateFormat = "EEE HH:mm"
-        return "🕐 " + f.string(from: Date())
-    }
-
     private func onTick() {
         pomo.update()
         trayButton.title = pillGlyph()
@@ -516,7 +515,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         }
         powerField?.stringValue = power.display
         powerField?.textColor   = power.color
-        clockField?.stringValue = clockText()
+        skyView?.refreshIfNeeded()
         greetField?.stringValue = greetingText()
         if !showingGreeting { pomoView?.needsDisplay = true }
         horizonView?.needsDisplay = true

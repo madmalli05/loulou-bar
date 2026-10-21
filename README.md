@@ -17,6 +17,9 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     src/Power.swift            battery + mains transition logging
     src/Deadlines.swift        30-day horizon + file watcher
     src/Clinical.swift         dose aid + lab reference
+    src/ECG.swift              the heartbeat greeting
+    src/Log.swift              ~/Library/Logs/LoulouBar.log
+    src/Sky.swift              two-city sky: Beirut + Montreal, real sun/moon, tap for times
 
 ## Data she can edit
     ~/Documents/loulou/deadlines.txt    one per line: YYYY-MM-DD  Title
@@ -28,7 +31,7 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     calendar  deadline horizon, 30-day axis, tap cycles the label
     pill      weight slider + dose readout (STUDY AID ONLY - not a clinical tool)
     tube      lab reference scrubber, lookup only
-    globe     power, clock, greeting
+    globe     power, two-city sky (tap: both clock times), greeting
 
 ## Hard-won notes
   - Custom NSViews do NOT receive Touch Bar taps. Subclass NSButton.
