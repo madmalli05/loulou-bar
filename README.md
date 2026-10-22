@@ -247,7 +247,7 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     requirement (identifier + certificate) is the same for every build and permissions survive updates. The first
     signed build asks once more. build.sh falls back to ad-hoc (with a warning) on a Mac without that keychain;
     losing the keychain only means one more round of permission prompts.
-  - NOTES FROM AHMAD (v1.24, `--notes` until approved): he edits a SECRET gist
+  - NOTES FROM AHMAD (default since v1.25; `--no-notes` turns it off): he edits a SECRET gist
     (https://gist.github.com/madmalli05/a46d6f9a6da622f6b61ed8f70d57a541, file loulou-note.txt; lines starting
     with # are instructions to him). NoteFetcher (src/NoteFetcher.swift) fetches it at launch, wake, unlock and
     every minute while the screen is on, with a unique query so GitHub's 5-min cache is skipped (ETag, so an

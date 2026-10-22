@@ -82,8 +82,9 @@ let kWardrobe = !CommandLine.arguments.contains("--no-wardrobe")
 /// --notes: Ahmad's notes. He edits a secret gist; the app fetches it (launch, wake, unlock, every minute) and the
 /// next greetings show it as a line after "Good morning" ("💌  Ahmad: ..."), for 3 greetings or 48 hours. The doctor
 /// carries an envelope until a greeting has shown it, and tapping her then opens it. Off by default until Ahmad has
-/// tried it on the real bar.
-let kNotes = CommandLine.arguments.contains("--notes")
+/// tried it on the real bar. Default since v1.25 (Ahmad: "works perfectly"); `--no-notes` turns it off, `--notes`
+/// from the test phase is accepted and ignored.
+let kNotes = !CommandLine.arguments.contains("--no-notes")
 /// --fake-note "text": as if the gist had just said this (testing).
 let kFakeNote: String? = {
     let a = CommandLine.arguments
