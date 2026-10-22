@@ -278,6 +278,15 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     (Enter after 40+ keys) -> her thumbs-up and a paper plane; cmd-S -> a green 'saved' tick. Log: 'keys: watching',
     'keys: on fire at N wpm', 'keys: backspace burst', 'keys: long message sent', 'keys: caps lock on/off'.
     `--fake-typing N` types at N wpm for 30 s, 10 s after launch, through the real path.
+  - MODE TRANSITION (v1.28, `--transition` until approved; Ahmad picked the NEURON over the ECG sweep): switching
+    modes shows, for 0.4 s in the content area (the mode slide and the close box stay put), an action potential
+    jumping node to node along a myelinated axon and bursting at a synapse (vesicles pop, transmitter crosses the
+    cleft, the receiving cell lights up), then the new mode appears. ModeTransitionView (src/ModeTransition.swift)
+    is ONE persistent view started from selectMode, never from makeItem, so its completion always comes. A second
+    switch within 1 s goes straight there; it never plays over the greeting or the helix; openBar/closeBar cancel
+    it; the mode views stay paused while it covers them. Log per switch: 'transition: neuron study -> life' and
+    'transition: neuron done, N frames drawn at W x H pt' (N ~23 = seen; 0 = never reached the screen). Real-bar
+    risk to watch: the items are swapped twice within 0.4 s. `--transition-style ecg`, `--transition-slow N`.
   - Going back: every build is archived on her Mac. `bash ~/Documents/loulou/rollback.sh 1.10`
     reinstalls v1.10 (exercised for real on 2026-10-21); with no argument it lists versions.
   - To test the pomodoro quickly without touching the login agent: unload it,

@@ -140,11 +140,11 @@ enum ModeTransitionArt {
 
     private static func axon(in box: NSRect) -> Axon {
         let boutonR: CGFloat = 8.5
-        let bouton = NSPoint(x: box.maxX - 27, y: box.midY)
+        let bouton = NSPoint(x: box.maxX - 35, y: box.midY)     // room for the whole receiving cell inside the bar
         let x0 = box.minX + 6, x1 = bouton.x - boutonR, gap: CGFloat = 5
         let length = (x1 - x0 - gap) / CGFloat(sheaths)
         let nodes = (0...sheaths).map { x0 + gap / 2 + CGFloat($0) * length }
-        return Axon(mid: box.midY, nodes: nodes, bouton: bouton, boutonR: boutonR, cleftX: box.maxX - 6, gap: gap)
+        return Axon(mid: box.midY, nodes: nodes, bouton: bouton, boutonR: boutonR, cleftX: box.maxX - 15, gap: gap)
     }
 
     /// When the impulse lands on stop k (the nodes, then the terminal).
@@ -247,9 +247,11 @@ enum ModeTransitionArt {
         axon.withAlphaComponent(0.95 * lit).setStroke(); bulb.stroke()
         if burst > 0 {
             glow(g, at: c, radius: 10 + 14 * burst, color: spark, alpha: 0.7 * (1 - burst) * fadeOut)
-            // and a ring that pulses out from it: the burst the new mode arrives on
-            let ring = r + 13 * smooth(burst / 0.7)
-            let o = NSBezierPath(ovalIn: NSRect(x: c.x - ring, y: c.y - ring, width: 2 * ring, height: 2 * ring))
+            // and a ring that pulses out from it: the burst the new mode arrives on. Wider than tall, so it spreads
+            // along the bar and never runs off its top and bottom (the bar is 30 pt; a round one was cut there)
+            let s = smooth(burst / 0.7)
+            let rx = r + 13 * s, ry = r + 5.5 * s
+            let o = NSBezierPath(ovalIn: NSRect(x: c.x - rx, y: c.y - ry, width: 2 * rx, height: 2 * ry))
             o.lineWidth = 1.5
             spark.withAlphaComponent(0.8 * (1 - smooth(burst / 0.7)) * fadeOut).setStroke(); o.stroke()
         }
@@ -259,8 +261,10 @@ enum ModeTransitionArt {
         membrane.move(to: NSPoint(x: ax.cleftX + 3, y: ax.mid - 12))
         membrane.curve(to: NSPoint(x: ax.cleftX + 3, y: ax.mid + 12),
                        controlPoint1: NSPoint(x: ax.cleftX - 3, y: ax.mid - 5), controlPoint2: NSPoint(x: ax.cleftX - 3, y: ax.mid + 5))
-        let cell = membrane.copy() as! NSBezierPath
-        cell.line(to: NSPoint(x: ax.cleftX + 12, y: ax.mid + 12)); cell.line(to: NSPoint(x: ax.cleftX + 12, y: ax.mid - 12)); cell.close()
+        let cell = membrane.copy() as! NSBezierPath           // the cell body: rounded on the far side, inside the bar
+        cell.curve(to: NSPoint(x: ax.cleftX + 3, y: ax.mid - 12),
+                   controlPoint1: NSPoint(x: ax.cleftX + 13, y: ax.mid + 12), controlPoint2: NSPoint(x: ax.cleftX + 13, y: ax.mid - 12))
+        cell.close()
         let received = smooth((burst - 0.35) / 0.2) * (1 - smooth((burst - 0.7) / 0.3))
         let tint = myelin.blended(withFraction: received, of: spark) ?? myelin
         tint.withAlphaComponent((0.15 + 0.2 * received) * lit).setFill(); cell.fill()

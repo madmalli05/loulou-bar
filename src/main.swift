@@ -26,6 +26,7 @@ let kLabRange   = NSTouchBarItem.Identifier("ca.loulou.touchbar.labrange")
 let kECGItem   = NSTouchBarItem.Identifier("ca.loulou.touchbar.ecg")
 let kSoonItem  = NSTouchBarItem.Identifier("ca.loulou.touchbar.soon")
 let kCloseItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.close")
+let kTransitionItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.transition")
 
 let kPlacement: Int64 = {
     let a = CommandLine.arguments
@@ -98,6 +99,23 @@ let kFakeTyping: Double? = {
     let a = CommandLine.arguments
     if let i = a.firstIndex(of: "--fake-typing"), i + 1 < a.count, let v = Double(a[i + 1]), v > 0 { return v }
     return nil
+}()
+
+/// --transition: switching modes plays a 0.4 s nerve impulse in the content area (Ahmad picked the neuron over the
+/// ECG sweep): it jumps node to node along a myelinated axon and bursts at a synapse, then the new mode appears.
+/// The mode slide stays put; a second switch within a second goes straight there. Off by default until Ahmad has
+/// tried it on the real bar. `--transition-style ecg` shows the other style, `--transition-slow N` stretches it N
+/// times (1...8) to watch it.
+let kTransition = CommandLine.arguments.contains("--transition")
+let kTransitionStyle: ModeTransitionArt.Style = {
+    let a = CommandLine.arguments
+    if let i = a.firstIndex(of: "--transition-style"), i + 1 < a.count, let s = ModeTransitionArt.Style(rawValue: a[i + 1]) { return s }
+    return .neuron
+}()
+let kTransitionSlow: Double = {
+    let a = CommandLine.arguments
+    if let i = a.firstIndex(of: "--transition-slow"), i + 1 < a.count, let v = Double(a[i + 1]), v >= 1, v <= 8 { return v }
+    return 1
 }()
 
 /// --fake-note "text": as if the gist had just said this (testing).
@@ -188,6 +206,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     private var capsOn = false
     /// A fast typing streak is on (the mug's fire is kept alight by her keys until it cools).
     private var keysOnFire = false
+    /// The mode transition (--transition): ONE view, started from selectMode, so its completion always arrives (a
+    /// view started in makeItem may never be asked for again -- v1.11's defibrillator trap -- and the bar would be
+    /// left showing the transition).
+    private lazy var transitionView: ModeTransitionView = {
+        let v = ModeTransitionView()
+        v.style = kTransitionStyle
+        v.translatesAutoresizingMaskIntoConstraints = false
+        v.widthAnchor.constraint(equalToConstant: ModeTransitionView.preferredWidth).isActive = true
+        v.heightAnchor.constraint(equalToConstant: 30).isActive = true
+        return v
+    }()
+    /// When she last switched modes: a second switch within a second goes straight there (she is flicking through).
+    private var lastModeSwitch = Date.distantPast
     private var doctorLowBattery = false
     private var doctorTicks = 0
     private var trayWidth: NSLayoutConstraint!
@@ -277,6 +308,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             }
             notes.onNew = { [weak self] _ in self?.noteArrived() }
         }
+        if kTransition { ModeTransitionView.duration *= kTransitionSlow }
         if kKeys {
             keys.onKey = { [weak self] e in self?.keyPressed(e) }
             keys.onRhythm = { [weak self] r in self?.typingRhythm(r) }
@@ -609,6 +641,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         // Only replace a bar we think is up (e.g. the greeting firing over an
         // open bar). Minimising an already-closed bar replayed the anchor
         // animation and made the moon slide away on every tap.
+        if kTransition { transitionView.cancel() }     // nothing may land on top of a greeting, the helix or a new bar
         if isPresented, let old = fullBar { TouchBarBridge.minimizeFullBar(old) }
         let bar = NSTouchBar()
         bar.delegate = self
@@ -630,7 +663,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     /// pomodoro bar, open, and not the greeting. Otherwise it is paused and
     /// costs nothing.
     private func syncMascot() {
-        let live = isPresented && !showingGreeting && !showingIdle          // a mode's bar is what she is looking at
+        // a mode's bar is what she is looking at (not while the transition covers it: the completion resumes it)
+        let live = isPresented && !showingGreeting && !showingIdle && !(kTransition && transitionView.isPlaying)
         pomoView?.mascot.paused = !(live && mode == .study)
         // the battery monitor sweeps only while the globe bar is what she is looking at
         powerView?.paused = !(live && mode == .life)
@@ -711,6 +745,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
 
     @objc private func closeBar() {
         guard let bar = fullBar else { return }
+        if kTransition { transitionView.cancel() }
         TouchBarBridge.minimizeFullBar(bar)   // minimize, never dismiss — dismiss kills the pill
         isPresented = false
         showingIdle = false
@@ -730,8 +765,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     /// Go to a mode (from the segmented control or the sliding strip).
     private func selectMode(_ m: Mode) {
         touch()
+        let from = mode
         mode = m
         greetTimer?.invalidate()
+        if kTransition {
+            let now = Date()
+            let quick = now.timeIntervalSince(lastModeSwitch) < 1.0
+            lastModeSwitch = now
+            transitionView.cancel()                    // one still playing gives way to this switch (its completion is dropped)
+            if m != from, !quick, isPresented, !showingGreeting, !showingIdle {
+                // the content area plays the impulse; the mode slide and the close box stay where they are
+                fullBar?.defaultItemIdentifiers = [kModeItem, .fixedSpaceSmall, kTransitionItem, .flexibleSpace, kCloseItem]
+                Log.write("transition: \(kTransitionStyle.rawValue) \(from) -> \(m)")
+                transitionView.play { [weak self] in
+                    guard let self, self.isPresented, !self.showingGreeting, !self.showingIdle else { return }
+                    self.fullBar?.defaultItemIdentifiers = self.items(for: self.mode)
+                    self.syncMascot()
+                    self.refresh()
+                }
+                syncMascot()
+                refresh()
+                return
+            }
+        }
         fullBar?.defaultItemIdentifiers = items(for: mode)
         syncMascot()
         refresh()
@@ -810,6 +866,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             seg.segmentStyle = .separated
             for i in 0..<seg.segmentCount { seg.setWidth(38, forSegment: i) }
             item.view = seg
+
+        case kTransitionItem:
+            transitionView.removeFromSuperview()           // it may still sit in a bar that openBar replaced
+            item.view = transitionView                     // constraints are set once, in the lazy initialiser
 
         case kPomoBar:
             let v = PomodoroView()
