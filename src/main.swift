@@ -79,6 +79,18 @@ let kIdleSeconds: TimeInterval = {
 /// nothing and a tap anywhere starts or stops a session); `--wardrobe`, from the test phase, is accepted and ignored.
 let kWardrobe = !CommandLine.arguments.contains("--no-wardrobe")
 
+/// --notes: Ahmad's notes. He edits a secret gist; the app fetches it (launch, wake, unlock, every 10 min) and the
+/// next greetings show it as a line after "Good morning" ("💌  Ahmad: ..."), for 3 greetings or 48 hours. The doctor
+/// carries an envelope until a greeting has shown it, and tapping her then opens it. Off by default until Ahmad has
+/// tried it on the real bar.
+let kNotes = CommandLine.arguments.contains("--notes")
+/// --fake-note "text": as if the gist had just said this (testing).
+let kFakeNote: String? = {
+    let a = CommandLine.arguments
+    if let i = a.firstIndex(of: "--fake-note"), i + 1 < a.count { return a[i + 1] }
+    return nil
+}()
+
 /// The mode switcher is a horizontal slide (a scrubber, like the labs) since v1.19, so six modes stop crowding every
 /// bar. `--classic-modes` brings back the old row of cells; `--scroll-modes`, from the test phase, is ignored.
 let kScrollModes = !CommandLine.arguments.contains("--classic-modes")
@@ -137,6 +149,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     private var trayItem: NSCustomTouchBarItem!
     private var trayButton: NSButton!
     private var doctorPill: DoctorPill?
+    /// Ahmad's notes: a secret gist on his GitHub (lines starting with # are instructions to him, not shown).
+    private let notes = NoteFetcher(url: URL(string: "https://gist.githubusercontent.com/madmalli05/a46d6f9a6da622f6b61ed8f70d57a541/raw/loulou-note.txt")!)
+    /// Lines that follow the greeting (Ahmad's note). Built by greet(), read by makeItem.
+    private var greetMessages: [String] = []
+    /// This greeting carries Ahmad's note: count it as read once its line is actually on screen.
+    private var greetHasNote = false
+    /// The one line of a heads-up (Ahmad's note on its own), when greetStyle == .headsUp.
+    private var headsUpLine = ""
+    /// When the last greeting started: a note that lands just after it (the fetch on wake loses the race with the
+    /// greeting) is shown at once instead of waiting hours for the next one.
+    private var lastGreetAt = Date.distantPast
+    /// A note arrived while a greeting was on screen: show it when that greeting ends.
+    private var noteAfterGreeting = false
+    /// When the greeting or heads-up on screen ends, her mode's bar opens (she reached for it) instead of closing.
+    private var reopenAfterGreeting = false
     private var doctorLowBattery = false
     private var doctorTicks = 0
     private var trayWidth: NSLayoutConstraint!
@@ -217,6 +244,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         Log.write("launch v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")  placement \(kPlacement)")
         installSignalHandlers()
         observeWakeAndUnlock()
+        if kNotes {
+            if let n = kFakeNote {
+                // testing: no fetching (it would overwrite the fake), and after the launch greeting so the envelope shows
+                DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in self?.notes.simulate(n) }
+            } else {
+                notes.start()                              // the cached note works at once; the fetch lands in the background
+            }
+            notes.onNew = { [weak self] _ in self?.noteArrived() }
+        }
         greet()
 
         tick = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
@@ -282,6 +318,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         s.onBreak = pomo.isRunning && pomo.phase == .rest
         s.lowBattery = doctorLowBattery
         s.day = DayPart.at(hour: kFakeHour ?? Calendar.current.component(.hour, from: Date()))
+        s.noteWaiting = kNotes && notes.pending != nil && notes.shownCount == 0   // an envelope until a greeting shows it
         if s != pill.director.situation { pill.director.situation = s }
     }
 
@@ -308,6 +345,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     /// Also: no longer resets to STUDY -- it reopens on whatever mode she
     /// was last in.
     @objc private func trayTapped() {
+        // the doctor is holding up Ahmad's envelope: a tap opens it (the greeting, with his note)
+        if kNotes, kGreetSeconds > 0, !showingGreeting, doctorPill?.director.situation.noteWaiting == true {
+            Log.write("note: opened from the doctor's envelope")
+            showNote(thenOpen: true)                       // she reached for her bar: it opens after the note
+            return
+        }
         greetTimer?.invalidate()
         if showingGreeting { ecgView?.stop(); showingGreeting = false }
         showingIdle = false
@@ -437,19 +480,71 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         let style = takeGreetingStyle()
         Log.write(style == .defib ? "greeting (defibrillator)" : "greeting")
         doctorPill?.director.trigger(.wave)                         // she waves hello while the greeting plays
+        lastGreetAt = Date()
+        greetMessages = []
+        greetHasNote = false
+        if kNotes, let note = notes.pending {
+            greetMessages.append("💌  Ahmad: \(note)")
+            greetHasNote = true                                     // counted as read when its line comes on screen
+        }
         showingIdle = false
         showingGreeting = true
         greetStyle = style
         openBar()
         greetTimer?.invalidate()
-        // Hold until the sweep finishes, plus 2s to read it -- independent of
-        // --greet-seconds, so the two can never drift apart.
-        let hold = max(kGreetSeconds, ECGGreetingView.duration(style) + 2.0)
+        // Hold until the sweep finishes, plus 2s to read it, plus every message -- independent of
+        // --greet-seconds, so the two can never drift apart. With no messages this is duration + 2 s, as before.
+        let hold = max(kGreetSeconds, ECGGreetingView.holdTime(style, text: greetingText(), messages: greetMessages))
+        reopenAfterGreeting = false
         greetTimer = Timer.scheduledTimer(withTimeInterval: hold, repeats: false) { [weak self] _ in
-            self?.ecgView?.stop()
-            self?.showingGreeting = false
-            self?.closeBar()
+            self?.endGreeting(reopen: false)
         }
+    }
+
+    /// The greeting (or a heads-up) is over: put the bar away -- or give her mode back -- and play a note that
+    /// arrived meanwhile. If the system's own X already closed the bar, only the flags are cleared: closing a
+    /// closed bar replays the anchor animation (the pill slides away for nothing).
+    private func endGreeting(reopen: Bool) {
+        ecgView?.stop()
+        showingGreeting = false
+        if fullBar?.isVisible == true {
+            if reopen { openBar() } else { closeBar() }
+        } else {
+            isPresented = false
+            syncMascot()
+        }
+        if noteAfterGreeting {
+            noteAfterGreeting = false
+            showNote(thenOpen: false)
+        }
+    }
+
+    /// A new note from Ahmad was fetched. Right after a greeting that went without it (the wake fetch lost the race),
+    /// it plays at once; during one, as soon as it ends; otherwise the doctor's envelope and the next greeting carry it.
+    private func noteArrived() {
+        guard kNotes, kGreetSeconds > 0 else { return }
+        if showingGreeting { if !greetHasNote { noteAfterGreeting = true } }
+        else if Date().timeIntervalSince(lastGreetAt) < 120 { showNote(thenOpen: false) }
+    }
+
+    /// Ahmad's note on its own: one quick heartbeat sweep and the line (a long one slides), then her bar back as it
+    /// was -- or opened, when she tapped the doctor's envelope to get here. Never over a Mug Run or a dark screen.
+    private func showNote(thenOpen: Bool) {
+        guard kNotes, let note = notes.pending, !showingGreeting, gameView?.engine.phase != .running,
+              CGDisplayIsAsleep(CGMainDisplayID()) == 0 else { return }
+        Log.write("note: shown on its own")
+        let reopen = thenOpen || (isPresented && fullBar?.isVisible == true && !showingIdle)
+        greetTimer?.invalidate()
+        showingIdle = false
+        showingGreeting = true
+        greetStyle = .headsUp
+        headsUpLine = "💌  Ahmad: \(note)"
+        greetMessages = []
+        greetHasNote = true
+        openBar()
+        reopenAfterGreeting = reopen
+        greetTimer = Timer.scheduledTimer(withTimeInterval: ECGGreetingView.holdTime(.headsUp, text: headsUpLine),
+                                          repeats: false) { [weak self] _ in self?.endGreeting(reopen: reopen) }
     }
 
     // MARK: - Full bar
@@ -507,6 +602,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         gameView?.paused = !(live && mode == .game)
         // the helix turns only while the idle screen is up
         helixView?.paused = !(isPresented && showingIdle)
+    }
+
+    /// A tap on the greeting ends it now: the hold timer, the view's clock and the flag, so nothing closes the bar
+    /// twice (with messages the greeting can be up for ~20 s, long enough for a stale timer to matter).
+    @objc private func greetingTapped() {
+        greetTimer?.invalidate()
+        noteAfterGreeting = false                           // dismissed: the doctor's envelope still carries a new note
+        endGreeting(reopen: reopenAfterGreeting)
     }
 
     @objc private func closeBar() {
@@ -627,12 +730,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             ecgView?.stop()                     // a view from an earlier bar must not keep pulsing (double haptics)
             ecgView?.onPulse = nil
             let e = ECGGreetingView()
-            e.text = greetingText()
+            e.text = greetStyle == .headsUp ? headsUpLine : greetingText()
+            e.messages = greetStyle == .headsUp ? [] : greetMessages
+            e.onMessagesShown = { [weak self] in
+                guard let self, self.greetHasNote else { return }
+                self.notes.markShown()                              // wake, unlock and screen-on within a minute count once
+            }
             e.translatesAutoresizingMaskIntoConstraints = false
             e.widthAnchor.constraint(equalToConstant: ECGGreetingView.preferredWidth).isActive = true
             e.heightAnchor.constraint(equalToConstant: 30).isActive = true
             e.target = self
-            e.action = #selector(closeBar)
+            e.action = #selector(greetingTapped)
             e.onPulse = { [weak self] p in self?.pulseHaptic(p) }
             ecgView = e
             item.view = e

@@ -325,14 +325,14 @@ for st in [ECGGreetingView.Style.welcome, .defib] {
 }
 check("heads-up is ~5 s", abs(hu - 5.0) < 0.01, String(format: "%.2f s", hu))
 let huOver = (headsUpLong as NSString).size(withAttributes: [.font: font]).width - 400
-check("a long heads-up finishes its slide before the bar closes", huLong >= huEnd + 0.8 + Double(huOver) / 30 + 1.0,
+check("a long heads-up finishes its slide before the bar closes", huLong >= huEnd + 0.8 + Double(huOver) / 50 + 1.0,
       String(format: "(%.0f pt to slide, %.2f s in all)", huOver, huLong))
 let h3 = G.holdTime(.welcome, text: text, messages: three)
 check("three lines: the hold covers every line", h3 == s3.last!.start + s3.last!.length && h3 > 9.0 + 9.0, String(format: "%.2f s", h3))
 check("the first line waits for the greeting to be read", s3[0].start == G.duration(.welcome) + G.tail)
 check("lines follow one another without a gap", zip(s3, s3.dropFirst()).allSatisfy { abs($0.start + $0.length - $1.start) < 1e-9 })
 check("every line gets ~3 s or more", s3.allSatisfy { $0.length >= 3.0 })
-check("a sliding line moves at 30 pt/s or slower", sd[0].scrollTo - sd[0].scrollFrom >= (430 - 226) / 30.0 * 0.5,
+check("a sliding line moves at 50 pt/s or slower (fast enough that a 140-character note does not hold the bar 40 s)", sd[0].scrollTo - sd[0].scrollFrom >= (430 - 226) / 50.0 * 0.5,
       String(format: "%.1f s to slide", sd[0].scrollTo - sd[0].scrollFrom))
 
 // with no messages, the new draw path is the old picture (the first sheet and GIFs are compared with an older

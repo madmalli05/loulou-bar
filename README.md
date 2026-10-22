@@ -240,6 +240,30 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     at 12-16; bar taps at 114/222/263 started and stopped focus as before. The stethoscope is the hard one at 20pt (the heart's v1.9 attempt
     looked like an alien sprout): nothing sticks up, the tube goes round the back of the rim, a big chest piece.
     `bash tools/preview.sh wardrobe` renders every outfit x mood, the bar at real pixels, greeting + game, a GIF.
+  - SIGNING (2026-10-21, ships with v1.24): builds are signed with a fixed self-signed identity ("LoulouBar
+    Signing", SHA-1 4D6CDD60...638D, kept in its own keychain on Ahmad's Mac: ~/Library/Keychains/
+    loulou-signing.keychain-db, passwords in ~/.config/loulou-signing). An ad-hoc signature changes with every
+    build, so macOS treated each update as a new app and asked for Documents again; now the designated
+    requirement (identifier + certificate) is the same for every build and permissions survive updates. The first
+    signed build asks once more. build.sh falls back to ad-hoc (with a warning) on a Mac without that keychain;
+    losing the keychain only means one more round of permission prompts.
+  - NOTES FROM AHMAD (v1.24, `--notes` until approved): he edits a SECRET gist
+    (https://gist.github.com/madmalli05/a46d6f9a6da622f6b61ed8f70d57a541, file loulou-note.txt; lines starting
+    with # are instructions to him). NoteFetcher (src/NoteFetcher.swift) fetches it at launch, wake, unlock and
+    every 10 min while the screen is on (ETag, so an unchanged note costs a 304; a request cut off by sleep is
+    superseded after 15 s), keeps the last note offline, cuts it to 140 characters at a word. A note is "pending"
+    for its first 3 showings or 48 h. greet() adds "💌  Ahmad: <note>" to the greeting's message phase
+    (ECGGreetingView.messages: the line crossfades in on a heartbeat after the greeting; a long one slides at
+    50 pt/s; holdTime covers it). It counts as SHOWN only when its line is really on screen (onMessagesShown), so
+    a greeting tapped away during its sweep does not use it up. Lines are drawn whole (not letter by letter), so
+    Arabic joins and runs right to left; a mostly right-to-left line starts at its right end.
+    Until a greeting has shown it, the doctor carries a pink envelope and holds it up now and then; tapping her then
+    plays the note on its own (the .headsUp style: one quick sweep and the line) and opens her bar after.
+    The wake fetch usually loses the race with the wake greeting, so a note that lands within 2 min after a
+    greeting that went without it plays at once the same way (or right after the greeting, if it is still up).
+    endGreeting() only closes a bar that is still visible (after the system's X it just clears the flags).
+    The log says 'note: new (N chars, hash)', 'note: shown n of 3', 'note: shown on its own', never the text. Do
+    not test with --fake-note on her Mac: a simulated note is stored like a real one and would greet her later.
   - Going back: every build is archived on her Mac. `bash ~/Documents/loulou/rollback.sh 1.10`
     reinstalls v1.10 (exercised for real on 2026-10-21); with no argument it lists versions.
   - To test the pomodoro quickly without touching the login agent: unload it,

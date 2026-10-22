@@ -5,7 +5,7 @@ import CryptoKit
 // NoteFetcher -- notes from Ahmad.
 //
 // He edits a secret GitHub gist; the app reads its raw text at launch, on
-// wake/unlock and every 30 minutes while the screen is on (an ETag makes an
+// wake/unlock and every 10 minutes while the screen is on (an ETag makes an
 // unchanged note a tiny 304). Lines starting with '#' are his own reminders and
 // never shown. A new note is "pending" for her next 3 greetings or 48 hours,
 // whichever comes first; the last one is kept, so it still works offline.
@@ -19,7 +19,7 @@ final class NoteFetcher {
     static let maxLength = 140
     static let showings = 3
     static let freshFor: TimeInterval = 48 * 3600
-    static let every: TimeInterval = 30 * 60
+    static let every: TimeInterval = 10 * 60      // a note Ahmad writes reaches her within minutes; a 304 costs nothing
 
     /// A different note arrived (the doctor holds an envelope).
     var onNew: ((String) -> Void)?
@@ -35,6 +35,10 @@ final class NoteFetcher {
     private let defaults: UserDefaults
     private var timer: Timer?
     private var inFlight = false
+    /// A request that never came back (the lid closed under it) must not block the wake and unlock fetches: one
+    /// older than 15 s is superseded, and its late answer is ignored.
+    private var startedAt = Date.distantPast
+    private var generation = 0
     private var lastErrorLog: Date?
     private var lastShown: Date?
 
@@ -66,6 +70,9 @@ final class NoteFetcher {
               now().timeIntervalSince(arrived) < Self.freshFor else { return nil }
         return t
     }
+
+    /// How many greetings have shown the current note.
+    var shownCount: Int { defaults.integer(forKey: Key.shown) }
 
     /// A greeting showed the pending note. Wake, unlock and the screen coming on can each greet within seconds of
     /// one another; that is one return to the laptop, so calls within a minute count once.
@@ -120,7 +127,7 @@ final class NoteFetcher {
 
     // MARK: - fetching
 
-    /// Fetches now, on every wake and unlock, and every 30 minutes while the screen is on.
+    /// Fetches now, on every wake and unlock, and every 10 minutes while the screen is on.
     func start() {
         fetch(reason: "launch")
         NSWorkspace.shared.notificationCenter.addObserver(
@@ -138,12 +145,18 @@ final class NoteFetcher {
     }
 
     func fetch(reason: String) {
-        guard !inFlight else { return }
+        guard !inFlight || now().timeIntervalSince(startedAt) > 15 else { return }
         inFlight = true
+        startedAt = now()
+        generation += 1
+        let g = generation
         var req = URLRequest(url: url)
         if text != nil, let tag = defaults.string(forKey: Key.etag) { req.setValue(tag, forHTTPHeaderField: "If-None-Match") }
         load(req) { [weak self] data, response, error in
-            DispatchQueue.main.async { self?.finish(reason, data, response, error) }
+            DispatchQueue.main.async {
+                guard let self, self.generation == g else { return }      // superseded: a newer fetch owns the answer
+                self.finish(reason, data, response, error)
+            }
         }
     }
 

@@ -75,8 +75,9 @@ final class ECGGreetingView: NSButton {
 
     /// Lines are drawn like the greeting itself.
     private static let lineFont = NSFont.systemFont(ofSize: 16, weight: .semibold)
-    /// Marquee speed. Slow enough to read while it moves.
-    private static let scrollSpeed: CGFloat = 30
+    /// Marquee speed. Slow enough to read while it moves (~6 characters a second), quick enough that Ahmad's longest
+    /// note (140 characters) does not hold the bar for 40 s: it was 30 pt/s.
+    private static let scrollSpeed: CGFloat = 50
     private static let fade: CFTimeInterval = 0.3
     /// The heads-up stays 5 s in all (a longer line that has to slide gets the time it needs).
     private static let headsUpRead: CFTimeInterval = 3.4
@@ -127,6 +128,9 @@ final class ECGGreetingView: NSButton {
     /// Lines shown one after another once the greeting has been read. Set before play().
     var messages: [String] = []
     var onPulse: ((Pulse) -> Void)?
+    /// The first message line has come on screen: main counts Ahmad's note as read only then, so a greeting tapped
+    /// away during its sweep does not use the note up.
+    var onMessagesShown: (() -> Void)?
     private(set) var style: Style = .welcome
     /// Seconds since play(). The picture is a pure function of this, which is how the preview renders any moment.
     private var elapsed: CFTimeInterval = 0
@@ -596,6 +600,10 @@ final class ECGGreetingView: NSButton {
     private func drawGreeting(in r: NSRect, sweepX: CGFloat, peaks: [CGFloat]) {
         guard !text.isEmpty else { return }
         if style == .headsUp {
+            if !loggedMessages, elapsed >= Self.duration(style) {             // the sweep has lit the line: it has been seen
+                loggedMessages = true
+                if let f = onMessagesShown { DispatchQueue.main.async(execute: f) }
+            }
             // lit by the sweep like the greeting; a line too wide slides once the sweep is done
             let t0 = Self.duration(style) + 0.8
             let slide = CGFloat((elapsed - t0) * Double(Self.scrollSpeed))
@@ -650,7 +658,11 @@ final class ECGGreetingView: NSButton {
     private func drawMessage(in r: NSRect) {
         guard let i = slots.lastIndex(where: { $0.start <= elapsed }) else { return }
         let s = slots[i]
-        if !loggedMessages { loggedMessages = true; Log.write("greeting: messages start") }
+        if !loggedMessages {
+            loggedMessages = true
+            Log.write("greeting: messages start")
+            if let f = onMessagesShown { DispatchQueue.main.async(execute: f) }   // not from inside draw()
+        }
         let t = elapsed - s.start
         var a = CGFloat(min(1, t / Self.fade))
         if i < slots.count - 1 { a *= CGFloat(max(0, min(1, (s.length - t) / Self.fade))) }
@@ -668,37 +680,72 @@ final class ECGGreetingView: NSButton {
         return 0.16 * bump(0.08) + 0.10 * bump(0.25)
     }
 
-    /// One line in the lane between the hearts: centred if it fits, otherwise starting at the left and slid
-    /// `slide` points along (never past its end), fading out over the last 10 pt at either side.
-    /// `alpha` gives each character's brightness from its x, the halo is skipped behind emoji, as in the greeting.
+    /// One line in the lane between the hearts: centred if it fits, otherwise slid `slide` points along (never past
+    /// its end), fading out over the last 10 pt at either side. `alpha` gives the brightness at an x (the sweep
+    /// lighting the heads-up). The line is drawn WHOLE, not a character at a time, so Arabic joins and runs right to
+    /// left; a mostly right-to-left line starts at its right end and slides the other way. The fades are a mask
+    /// over the whole line, so colour emoji fade with it.
     private func drawLine(_ line: String, in r: NSRect, slide: CGFloat, alpha: (CGFloat) -> CGFloat) {
+        guard let g = NSGraphicsContext.current?.cgContext else { return }
         let font = Self.lineFont
+        let rtl = Self.isRightToLeft(line)
         let (inner, outer) = Self.lane(style, r)
         let w = (line as NSString).size(withAttributes: [.font: font]).width
         let over = max(0, w - inner.width)
-        var x = over > 0 ? inner.minX - min(max(slide, 0), over) : inner.midX - w / 2
+        let s = min(max(slide, 0), over)
+        let x = over == 0 ? inner.midX - w / 2 : (rtl ? inner.maxX - w + s : inner.minX - s)
         let y = r.midY + font.capHeight / 2 - font.ascender
-        NSGraphicsContext.saveGraphicsState()
-        NSBezierPath(rect: NSRect(x: outer.minX, y: bounds.minY, width: outer.width, height: bounds.height)).addClip()
-        for ch in line {
-            let s = String(ch) as NSString
-            let cw = s.size(withAttributes: [.font: font]).width
-            let c = x + cw / 2
-            let edge = max(0, min(1, (c - outer.minX) / 10, (outer.maxX - c) / 10))
-            let a = alpha(x) * edge
-            if a > 0.01, let g = NSGraphicsContext.current?.cgContext {
-                if Self.isColourEmoji(ch) {
-                    g.saveGState(); g.setAlpha(a)          // a colour emoji ignores the text colour's alpha
-                    s.draw(at: NSPoint(x: x, y: y), withAttributes: [.font: font])
-                    g.restoreGState()
-                } else {
-                    s.draw(at: NSPoint(x: x, y: y), withAttributes: [
-                        .font: font, .strokeColor: NSColor.black.withAlphaComponent(0.9 * a), .strokeWidth: 16])
-                    s.draw(at: NSPoint(x: x, y: y), withAttributes: [.font: font, .foregroundColor: Palette.text.withAlphaComponent(a)])
-                }
-            }
-            x += cw
+        let lane = NSRect(x: outer.minX, y: bounds.minY, width: outer.width, height: bounds.height)
+
+        // brightness along the lane: the soft ends times the caller's alpha
+        let cols = max(1, Int(lane.width.rounded(.up)))
+        var px = [UInt8](repeating: 0, count: cols * 4)
+        var any = false
+        for i in 0..<cols {
+            let cx = lane.minX + CGFloat(i) + 0.5
+            let edge = max(0, min(1, (cx - outer.minX) / 10, (outer.maxX - cx) / 10))
+            let a = UInt8(max(0, min(1, alpha(cx) * edge)) * 255)
+            if a > 2 { any = true }
+            px[i * 4 + 3] = a
         }
-        NSGraphicsContext.restoreGraphicsState()
+        guard any, let provider = CGDataProvider(data: Data(px) as CFData),
+              let mask = CGImage(width: cols, height: 1, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: cols * 4,
+                                 space: CGColorSpaceCreateDeviceRGB(),
+                                 bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                                 provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+        else { return }
+
+        let para = NSMutableParagraphStyle()
+        para.baseWritingDirection = rtl ? .rightToLeft : .leftToRight
+        let halo = NSMutableAttributedString(string: line, attributes: [
+            .font: font, .paragraphStyle: para,
+            .strokeColor: NSColor.black.withAlphaComponent(0.9), .strokeWidth: 16])      // positive = outline only
+        let ns = line as NSString
+        ns.enumerateSubstrings(in: NSRange(location: 0, length: ns.length), options: .byComposedCharacterSequences) { sub, range, _, _ in
+            if let c = sub?.first, Self.isColourEmoji(c) { halo.addAttribute(.strokeColor, value: NSColor.clear, range: range) }
+        }
+        let face = NSAttributedString(string: line, attributes: [.font: font, .paragraphStyle: para, .foregroundColor: Palette.text])
+
+        g.saveGState()
+        g.clip(to: lane)
+        g.beginTransparencyLayer(auxiliaryInfo: nil)
+        halo.draw(at: NSPoint(x: x, y: y))
+        face.draw(at: NSPoint(x: x, y: y))
+        g.setBlendMode(.destinationIn)                  // keep the line only as bright as the mask says
+        g.draw(mask, in: lane)
+        g.endTransparencyLayer()
+        g.restoreGState()
+    }
+
+    /// Mostly Arabic / Hebrew letters: lay the line out right to left.
+    static func isRightToLeft(_ s: String) -> Bool {
+        var rtl = 0, ltr = 0
+        for u in s.unicodeScalars where u.properties.isAlphabetic {
+            switch u.value {
+            case 0x0590...0x08FF, 0xFB1D...0xFDFF, 0xFE70...0xFEFF: rtl += 1
+            default: ltr += 1
+            }
+        }
+        return rtl > ltr
     }
 }
