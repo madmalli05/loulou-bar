@@ -348,6 +348,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         // the doctor is holding up Ahmad's envelope: a tap opens it (the greeting, with his note)
         if kNotes, kGreetSeconds > 0, !showingGreeting, doctorPill?.director.situation.noteWaiting == true {
             Log.write("note: opened from the doctor's envelope")
+            touch()                                        // a tap is a touch, like every other path into the bar
             showNote(thenOpen: true)                       // she reached for her bar: it opens after the note
             return
         }
@@ -508,7 +509,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         ecgView?.stop()
         showingGreeting = false
         if fullBar?.isVisible == true {
-            if reopen { openBar() } else { closeBar() }
+            // her bar comes back: the idle helix waits from now, not from her last touch before the note
+            // (otherwise it took over within a second of the note ending)
+            if reopen { touch(); openBar() } else { closeBar() }
         } else {
             isPresented = false
             syncMascot()
