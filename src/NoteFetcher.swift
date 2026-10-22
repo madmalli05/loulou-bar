@@ -5,7 +5,7 @@ import CryptoKit
 // NoteFetcher -- notes from Ahmad.
 //
 // He edits a secret GitHub gist; the app reads its raw text at launch, on
-// wake/unlock and every 10 minutes while the screen is on (an ETag makes an
+// wake/unlock and every minute while the screen is on (an ETag makes an
 // unchanged note a tiny 304). Lines starting with '#' are his own reminders and
 // never shown. A new note is "pending" for her next 3 greetings or 48 hours,
 // whichever comes first; the last one is kept, so it still works offline.
@@ -19,7 +19,7 @@ final class NoteFetcher {
     static let maxLength = 140
     static let showings = 3
     static let freshFor: TimeInterval = 48 * 3600
-    static let every: TimeInterval = 10 * 60      // a note Ahmad writes reaches her within minutes; a 304 costs nothing
+    static let every: TimeInterval = 60      // a note Ahmad writes reaches her within a minute; a 304 is 0 bytes, ~0.13 s
 
     /// A different note arrived (the doctor holds an envelope).
     var onNew: ((String) -> Void)?
@@ -127,7 +127,7 @@ final class NoteFetcher {
 
     // MARK: - fetching
 
-    /// Fetches now, on every wake and unlock, and every 10 minutes while the screen is on.
+    /// Fetches now, on every wake and unlock, and every minute while the screen is on.
     func start() {
         fetch(reason: "launch")
         NSWorkspace.shared.notificationCenter.addObserver(
@@ -150,7 +150,12 @@ final class NoteFetcher {
         startedAt = now()
         generation += 1
         let g = generation
-        var req = URLRequest(url: url)
+        // GitHub's file server keeps a copy for up to 5 min (max-age=300); a unique query always reaches the latest
+        // note (the ETag still turns an unchanged one into an empty 304). Measured 2026-10-21.
+        var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let items = parts?.queryItems ?? []
+        parts?.queryItems = items + [URLQueryItem(name: "t", value: String(Int(now().timeIntervalSince1970)))]
+        var req = URLRequest(url: parts?.url ?? url)
         if text != nil, let tag = defaults.string(forKey: Key.etag) { req.setValue(tag, forHTTPHeaderField: "If-None-Match") }
         load(req) { [weak self] data, response, error in
             DispatchQueue.main.async {

@@ -79,7 +79,7 @@ let kIdleSeconds: TimeInterval = {
 /// nothing and a tap anywhere starts or stops a session); `--wardrobe`, from the test phase, is accepted and ignored.
 let kWardrobe = !CommandLine.arguments.contains("--no-wardrobe")
 
-/// --notes: Ahmad's notes. He edits a secret gist; the app fetches it (launch, wake, unlock, every 10 min) and the
+/// --notes: Ahmad's notes. He edits a secret gist; the app fetches it (launch, wake, unlock, every minute) and the
 /// next greetings show it as a line after "Good morning" ("💌  Ahmad: ..."), for 3 greetings or 48 hours. The doctor
 /// carries an envelope until a greeting has shown it, and tapping her then opens it. Off by default until Ahmad has
 /// tried it on the real bar.

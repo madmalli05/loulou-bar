@@ -250,8 +250,8 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
   - NOTES FROM AHMAD (v1.24, `--notes` until approved): he edits a SECRET gist
     (https://gist.github.com/madmalli05/a46d6f9a6da622f6b61ed8f70d57a541, file loulou-note.txt; lines starting
     with # are instructions to him). NoteFetcher (src/NoteFetcher.swift) fetches it at launch, wake, unlock and
-    every 10 min while the screen is on (ETag, so an unchanged note costs a 304; a request cut off by sleep is
-    superseded after 15 s), keeps the last note offline, cuts it to 140 characters at a word. A note is "pending"
+    every minute while the screen is on, with a unique query so GitHub's 5-min cache is skipped (ETag, so an
+    unchanged note is an empty 304; a request cut off by sleep is superseded after 15 s), keeps the last note offline, cuts it to 140 characters at a word. A note is "pending"
     for its first 3 showings or 48 h. greet() adds "💌  Ahmad: <note>" to the greeting's message phase
     (ECGGreetingView.messages: the line crossfades in on a heartbeat after the greeting; a long one slides at
     50 pt/s; holdTime covers it). It counts as SHOWN only when its line is really on screen (onMessagesShown), so
