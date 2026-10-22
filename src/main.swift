@@ -298,6 +298,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     private var fullGameView: BarGameView?
     private var fullGameWidth: NSLayoutConstraint?
     private var fullGameSince = Date.distantPast
+    /// The mode she was in before the self-test (--games-demo) borrowed the 🎮 bar.
+    private var demoReturnMode: Mode = .study
     private var doctorLowBattery = false
     private var doctorTicks = 0
     private var trayWidth: NSLayoutConstraint!
@@ -868,33 +870,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     private func gamesDemo(step: Int = 0) {
         let tour = GameKind.playable
         if step == 0 {
+            if showingGreeting || showingDisco {           // the launch greeting (or a note) is still up: after it
+                DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.gamesDemo() }
+                return
+            }
             Log.write("games demo: start")
+            touch()
+            demoReturnMode = mode
             mode = .game
             playingMugRun = false
             openBar()
         }
         guard step < tour.count else {
             Log.write("games demo: done")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.closeBar() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.endGamesDemo(stopped: false) }
             return
         }
         let k = tour[step]
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
-            guard let self, self.isPresented, self.mode == .game, !self.showingGreeting, !self.showingIdle,
-                  self.fullGame == nil else { Log.write("games demo: stopped"); return }
+            guard let self else { return }
+            guard self.isPresented, self.mode == .game, !self.showingGreeting, !self.showingIdle,
+                  self.fullGame == nil else { self.endGamesDemo(stopped: true); return }
             self.startGame(k, demo: true)
             DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
                 guard let self else { return }
                 if k.fullBar {
-                    guard self.fullGame == k else { Log.write("games demo: stopped"); return }
+                    guard self.fullGame == k else { self.endGamesDemo(stopped: true); return }
                     self.leaveFullGame(reopen: true, why: "the demo")
                 } else {
-                    guard self.playingMugRun else { Log.write("games demo: stopped"); return }
+                    guard self.playingMugRun else { self.endGamesDemo(stopped: true); return }
                     self.backToGameMenu()
                 }
                 self.gamesDemo(step: step + 1)
             }
         }
+    }
+
+    /// The self-test is over: its bar closes (unless something else has the bar now) and her own mode comes back.
+    private func endGamesDemo(stopped: Bool) {
+        if stopped { Log.write("games demo: stopped") }
+        else if isPresented, mode == .game, !showingGreeting, !showingIdle, !showingDisco, fullGame == nil { closeBar() }
+        mode = demoReturnMode
     }
 
     /// The ‹ beside Mug Run: back to the menu.
@@ -903,6 +919,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         guard kGames, mode == .game, playingMugRun else { return }
         playingMugRun = false
         Log.write("games: back to the menu from mug run")
+        gameMenu?.reload()
         fullBar?.defaultItemIdentifiers = items(for: .game)
         syncMascot()
     }
@@ -913,6 +930,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         fullGame = nil
         fullGameView?.paused = true
         let v = fullGameView
+        fullGameView = nil                                 // nothing may unpause it again (a Memory round would replay)
+        fullGameWidth = nil
         Log.write("games: left \(k.key) (\(why); \(v?.framesDrawn ?? 0) frames at \(Int(v?.bounds.width ?? 0)) pt)")
         touch()
         gameMenu?.reload()                                 // the tile shows her new best
@@ -941,6 +960,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.fitFullGame(v, k, retry: false) }
             } else {
                 Log.write("games: \(k.key) is not on the bar (\(v.framesDrawn) frames at \(Int(c.constant)) pt)")
+                leaveFullGame(reopen: true, why: "not on the bar")      // never a blank bar at placement 1
             }
             return
         }
@@ -1262,12 +1282,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             b.translatesAutoresizingMaskIntoConstraints = false
             b.widthAnchor.constraint(equalToConstant: GameBackButton.preferredWidth).isActive = true
             b.heightAnchor.constraint(equalToConstant: 30).isActive = true
-            b.onBack = { [weak self] in self?.backToGameMenu() }
+            b.onBack = { [weak self] in DispatchQueue.main.async { self?.backToGameMenu() } }   // after the tap: its item goes
             item.view = b
 
         case kFullGameItem:
             fullGameView?.paused = true                    // a view from an earlier bar must not keep ticking
-            guard let k = fullGame, let v = k.makeView() else { Log.write("games: no view for \(fullGame?.key ?? "?")"); return nil }
+            guard let k = fullGame, let v = k.makeView() else {
+                Log.write("games: no view for \(fullGame?.key ?? "?")")
+                DispatchQueue.main.async { [weak self] in self?.leaveFullGame(reopen: true, why: "no view") }
+                return nil
+            }
             v.translatesAutoresizingMaskIntoConstraints = false
             let saved = UserDefaults.standard.double(forKey: "discoWidth")
             let wc = v.widthAnchor.constraint(equalToConstant: saved > 0 ? CGFloat(saved) : DiscoView.preferredWidth)
@@ -1275,8 +1299,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             fullGameWidth = wc
             v.heightAnchor.constraint(equalToConstant: 30).isActive = true
             v.onTouch = { [weak self] in self?.touch() }
-            // after the tap has finished: the bar that holds this view is replaced
-            v.onExit = { DispatchQueue.main.async { [weak self] in self?.leaveFullGame(reopen: true, why: "its back button") } }
+            // after the tap has finished: the bar that holds this view is replaced. A tap on the ‹ proves the bar is
+            // up, so it always brings the menu back, even if the app thought the game had gone (never stranded at
+            // placement 1, where the pill is hidden).
+            v.onExit = { [weak self] in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    if self.fullGame != nil { self.leaveFullGame(reopen: true, why: "its back button") }
+                    else { Log.write("games: back button on a game already left"); self.touch(); self.openBar() }
+                }
+            }
             v.onHaptic = { firm in NSHapticFeedbackManager.defaultPerformer.perform(firm ? .generic : .alignment, performanceTime: .now) }
             fullGameView = v
             item.view = v
