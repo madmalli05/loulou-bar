@@ -326,6 +326,11 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     wide', 'disco: widened to N pt' / 'too wide', 'disco: done, N frames drawn at W pt', 'disco: over, back to <mode>';
     the trigger logs 'disco: five taps on the mug at x=...'.
     `--disco-now` starts the show 15 s after launch (log-only check).
+  - THE DOCTOR BOPS (v1.36, `--bop` until approved): while sound plays, the doctor bops with little music notes
+    (standing; nodding over her book when studying; swaying with her coffee on a break; not while treating a patient;
+    music at night keeps her up). AudioWatch.soundPlaying: the default output 'running somewhere', debounced (on after
+    1.5 s, off 3 s after it stops); an app holding the output open while silent can keep her going a little.
+    Log: 'audio: sound playing/stopped'. `--fake-sound` pretends sound plays from launch.
   - Going back: every build is archived on her Mac. `bash ~/Documents/loulou/rollback.sh 1.10`
     reinstalls v1.10 (exercised for real on 2026-10-21); with no argument it lists versions.
   - To test the pomodoro quickly without touching the login agent: unload it,

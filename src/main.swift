@@ -152,6 +152,14 @@ let kDisco = !CommandLine.arguments.contains("--no-disco")
 /// --disco-now: also start the show 15 s after launch (a log-only check on her bar, with nobody tapping).
 let kDiscoNow = CommandLine.arguments.contains("--disco-now")
 
+/// --bop: while sound plays (music, a video, a voice note), the doctor bops along with little music notes: standing,
+/// nodding over her book, swaying with her coffee; never while treating a patient, and music late at night keeps her
+/// up. From the same CoreAudio watcher as the headphones (no permission): on after 1.5 s of sound, off 3 s after it
+/// stops. Off by default until Ahmad has tried it on the real bar.
+let kBop = CommandLine.arguments.contains("--bop")
+/// --fake-sound: pretend sound is playing from launch (testing without playing anything).
+let kFakeSound = CommandLine.arguments.contains("--fake-sound")
+
 /// --fake-note "text": as if the gist had just said this (testing).
 let kFakeNote: String? = {
     let a = CommandLine.arguments
@@ -360,9 +368,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             }
             notes.onNew = { [weak self] _ in self?.noteArrived() }
         }
-        if kHeadphones {
+        if kHeadphones || kBop {
             audio.onHeadphones = { [weak self] on, _ in self?.headphonesChanged(on) }
+            audio.onSound = { [weak self] _ in self?.updateDoctor() }      // she starts or stops bopping at once
             audio.start()                                  // event-driven CoreAudio listeners: nothing runs while nothing changes
+            if kBop && kFakeSound { audio.simulateSound(true) }
             if kFakeHeadphones {
                 var on = false
                 let t = Timer(timeInterval: 20, repeats: true) { [weak self] _ in on.toggle(); self?.audio.simulateHeadphones(on) }
@@ -453,6 +463,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         s.noteWaiting = kNotes && notes.pending != nil && notes.shownCount == 0   // an envelope until a greeting shows it
         s.typing = kKeys && Date().timeIntervalSince(lastKeyAt) < 4              // she is typing: the doctor types too
         s.headphones = kHeadphones && headphonesOn                                // black over-ears, like hers
+        s.soundPlaying = kBop && audio.soundPlaying                               // she bops along
         if s != pill.director.situation { pill.director.situation = s }
     }
 
@@ -801,7 +812,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     /// Her headphones connected or disconnected: the mug hops into (or out of) black ones if its bar is up, every
     /// other mug and the doctor simply wear them from now on. Her saved outfit is not touched.
     private func headphonesChanged(_ on: Bool) {
-        guard on != headphonesOn else { return }
+        guard kHeadphones, on != headphonesOn else { return }
         headphonesOn = on
         Wardrobe.headphones = on
         pomoView?.mascot.headphonesConnected = on
