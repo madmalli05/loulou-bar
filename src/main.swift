@@ -103,10 +103,10 @@ let kFakeTyping: Double? = {
 
 /// --transition: switching modes plays a 0.4 s nerve impulse in the content area (Ahmad picked the neuron over the
 /// ECG sweep): it jumps node to node along a myelinated axon and bursts at a synapse, then the new mode appears.
-/// The mode slide stays put; a second switch within a second goes straight there. Off by default until Ahmad has
-/// tried it on the real bar. `--transition-style ecg` shows the other style, `--transition-slow N` stretches it N
-/// times (1...8) to watch it.
-let kTransition = CommandLine.arguments.contains("--transition")
+/// The mode slide stays put; a second switch within a second goes straight there. Default since v1.29 (Ahmad: "very
+/// good", 20% faster); `--no-transition` turns it off, `--transition` is ignored. `--transition-style ecg` shows the
+/// other style, `--transition-slow N` stretches it N times (1...8) to watch it.
+let kTransition = !CommandLine.arguments.contains("--no-transition")
 let kTransitionStyle: ModeTransitionArt.Style = {
     let a = CommandLine.arguments
     if let i = a.firstIndex(of: "--transition-style"), i + 1 < a.count, let s = ModeTransitionArt.Style(rawValue: a[i + 1]) { return s }

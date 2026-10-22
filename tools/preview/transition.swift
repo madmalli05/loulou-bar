@@ -210,10 +210,15 @@ for style in ModeTransitionArt.Style.allCases {
     let up = curve.map { $0.above }.reduce(0, +), down = curve.map { $0.below }.reduce(0, +)
     check("the spike / the leap goes UP (top 6pt lit, bottom 6pt much less)", up > 3 * max(1, down), "(\(up) lit pixels in the top band over all frames, \(down) in the bottom)")
     check("frame 0 and the last frame are black (it starts and ends on nothing)", curve.first!.lit == 0 && curve.last!.lit == 0)
-    check("the first frame is quiet (nothing jarring appears at once)", curve[1].lit < 0.05, String(format: "(%.1f%% of pixels lit)", curve[1].lit * 100))
+    // a frame is 1/60 s whatever the length, so a shorter transition moves further in each one: the limits for one
+    // frame scale with it (they were set at 0.4 s; at 0.32 s each frame covers 25% more of the animation)
+    let perFrame = 0.4 / ModeTransitionView.duration
+    check("the first frame is quiet (nothing jarring appears at once)", curve[1].lit < 0.05 * perFrame,
+          String(format: "(%.1f%% of pixels lit, limit %.1f%%)", curve[1].lit * 100, 5 * perFrame))
     let jolts = zip(curve, curve.dropFirst()).map { abs($0.1.mean - $0.0.mean) }
     let peak = curve.map { $0.mean }.max()!
-    check("no frame jumps in brightness (under a third of the peak)", jolts.max()! < peak / 3, String(format: "(largest change %.2f between frames, peak %.2f, in mean / 255)", jolts.max()!, peak))
+    check("no frame jumps in brightness (under a third of the peak, per 0.4 s of animation)", jolts.max()! < peak / 3 * perFrame,
+          String(format: "(largest change %.2f between frames, peak %.2f, in mean / 255)", jolts.max()!, peak))
     print("  brightness by frame: " + curve.map { String(format: "%.1f", $0.mean) }.joined(separator: " "))
     // cost: every frame of the transition drawn at 2x, many times
     let (_, g) = newSheet(Int(W * 2), Int(H * 2))

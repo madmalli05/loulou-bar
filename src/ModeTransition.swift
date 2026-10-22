@@ -319,7 +319,7 @@ final class ModeTransitionView: NSButton {
     /// About the room the widest mode takes to the right of the mode slide; it draws to whatever bounds it gets.
     static let preferredWidth: CGFloat = 560
     /// One transition. Short on purpose: a page turn, not a show, and she may be flicking through modes.
-    static var duration: CFTimeInterval = 0.4
+    static var duration: CFTimeInterval = 0.32      // Ahmad, after seeing it on her bar: 20% faster than the first 0.4 s
 
     var style: ModeTransitionArt.Style = .ecg
     /// The clock. The preview swaps in virtual time and calls tick() itself.
