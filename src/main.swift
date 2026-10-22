@@ -133,8 +133,12 @@ let kFakeHeadphones = CommandLine.arguments.contains("--fake-headphones")
 /// --fortune: the Lebanese coffee-cup reading. When a focus session ends the bar says "☕ Tap the mug for your
 /// fortune"; her first tap on the mug in that break turns it over onto a saucer ("Reading your cup…"), it comes back
 /// up and the bar reads one of 86 fortunes for 6 s (no repeats until she has seen them all); later taps in the same
-/// break change the outfit as usual. Off by default until Ahmad has tried it on the real bar.
-let kFortune = CommandLine.arguments.contains("--fortune")
+/// break change the outfit as usual.
+/// SHELVED (v1.33): Ahmad loved it ("execution is perfect") but is not sure he wants it yet, so it ships in every
+/// build switched OFF and comes back with one command, no rebuild: on her Mac `bash ~/Documents/loulou/fortune-on.sh`
+/// (writes the `featureFortune` default and restarts the app; fortune-off.sh shelves it again). `--fortune` still
+/// switches it on for a single run. The deck (UserDefaults mugFortuneDeck) carries on where it left off.
+let kFortune = CommandLine.arguments.contains("--fortune") || UserDefaults.standard.bool(forKey: "featureFortune")
 
 /// --fake-note "text": as if the gist had just said this (testing).
 let kFakeNote: String? = {
@@ -327,6 +331,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
 
         Log.trimIfLarge()
         Log.write("launch v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")  placement \(kPlacement)")
+        Log.write("shelved features: fortune \(kFortune ? "ON" : "off")")
         installSignalHandlers()
         observeWakeAndUnlock()
         if kNotes {
