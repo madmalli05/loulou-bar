@@ -264,7 +264,8 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     endGreeting() only closes a bar that is still visible (after the system's X it just clears the flags).
     The log says 'note: new (N chars, hash)', 'note: shown n of 3', 'note: shown on its own', never the text. Do
     not test with --fake-note on her Mac: a simulated note is stored like a real one and would greet her later.
-  - KEYBOARD INTERACTION (v1.26, `--keys` until approved): KeyWatch (src/KeyWatch.swift) is a listen-only
+  - KEYBOARD INTERACTION (default since v1.27; `--no-keys` turns it off; granting Input Monitoring makes macOS
+    Quit & Reopen the app without its arguments, so a test flag is lost then): KeyWatch (src/KeyWatch.swift) is a listen-only
     CGEventTap on the main run loop; Input Monitoring is asked once (IOHIDRequestAccess), then rechecked every 60 s
     so it starts without a relaunch (macOS may still want one: 'keys: event tap refused' once in the log). Password
     fields switch on secure input and the tap gets nothing. Only kinds of keys and the typing rhythm are used:

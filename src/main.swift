@@ -89,8 +89,10 @@ let kNotes = !CommandLine.arguments.contains("--no-notes")
 /// message goes and a green "saved" tick on cmd-S; the battery monitor's line blips with every key and shows her
 /// wpm; during a focus session the mug puffs steam with her keys, catches fire on a fast streak, winces at deletes,
 /// winks at cmd-C, pops a copy of itself at cmd-V and shouts while caps lock is on.
-/// Off by default until Ahmad has tried it on the real bar.
-let kKeys = CommandLine.arguments.contains("--keys")
+/// Default since v1.27 (Ahmad: "amazing"); `--no-keys` turns it off (no tap, no prompt), `--keys` is ignored.
+/// Granting Input Monitoring makes macOS "Quit & Reopen" the app WITHOUT its arguments: fine now that typing is the
+/// default, but a test flag is lost that way (relaunch the test script after granting).
+let kKeys = !CommandLine.arguments.contains("--no-keys")
 /// --fake-typing N: 10 s after launch, types at N wpm for 30 s through the real path (testing without a keyboard).
 let kFakeTyping: Double? = {
     let a = CommandLine.arguments
