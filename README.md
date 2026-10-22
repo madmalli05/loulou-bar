@@ -23,6 +23,10 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     src/Mascot.swift           the mascot's drawing (a coffee mug; the v1.9 heart is behind MascotArt.style): a pose in, pixels out (no state, no clock)
     src/MascotAnimator.swift   its timeline: event-driven, injectable clock, pausable
     src/Wardrobe.swift         the mug's outfits (MugOutfit, Wardrobe) and their drawing, plus the dress-up sparkles
+    src/GameMenu.swift         the 🎮 game menu (tiles), GameKind, Mug Run's ‹ back button
+    src/GameHost.swift         BarGame: what the app needs from a full-bar game; which games this build has
+    src/GameGerms.swift        Germ Smash (full bar)       src/GameHeartbeat.swift   Heartbeat (full bar)
+    src/GameLabSort.swift      Lab Sort (full bar)         src/GameMemory.swift      Memory Rounds (full bar)
     tools/preview.sh           render a view offscreen before deploying (bash tools/preview.sh sky)
 
 ## Data she can edit
@@ -331,6 +335,16 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     music at night keeps her up). AudioWatch.soundPlaying: the default output 'running somewhere', debounced (on after
     1.5 s, off 3 s after it stops); an app holding the output open while silent can keep her going a little.
     Log: 'audio: sound playing/stopped'. `--fake-sound` pretends sound plays from launch.
+  - THE GAMES (v1.38, `--games` until approved): the 🎮 mode opens on a GAME MENU (a row of tiles: best score or NEW, a
+    brighter rim on the last one played; no timer). Mug Run plays in place with a ‹ item beside it. Germ Smash, Heartbeat,
+    Lab Sort and Memory take over the WHOLE bar like the disco (placement 1, kFullGameItem) through the BarGame protocol
+    (paused, onExit, onTouch, onHaptic, framesDrawn), starting at the disco's saved width (UserDefaults discoWidth, 988 pt
+    on her bar) and checked by framesDrawn (fitFullGame). Each has a ‹ in its first 28 pt back to the menu; a greeting, a
+    tap on the pill (the system put the bar away) or the system's X (checkFullGame on the 1 s tick, isVisible) also end
+    it; a full-bar game never goes idle into the helix and never gets a note on top. Saved: game.<name>.best,
+    game.labsort.level/.solved/.best/.board, game.opened.<name>, game.last. `--games-demo` opens every game once by
+    itself 15 s after launch (log only). Heartbeat judges a tap at its RELEASE minus 90 ms; each song logs the real
+    'release lag': `defaults write ca.loulou.touchbar game.heartbeat.compensationMs -int N` (the median) tunes it.
   - Going back: every build is archived on her Mac. `bash ~/Documents/loulou/rollback.sh 1.10`
     reinstalls v1.10 (exercised for real on 2026-10-21); with no argument it lists versions.
   - To test the pomodoro quickly without touching the login agent: unload it,
