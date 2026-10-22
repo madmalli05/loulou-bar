@@ -56,6 +56,9 @@ final class MascotAnimator {
     /// switches the microphone on only while this is true; onWantsBlowChange says when it flips.
     var wantsBlow: Bool { invitesBlow && started && !paused && mode == .idle && !asleep && now() < blowUntil }
     var onWantsBlowChange: ((Bool) -> Void)?
+    /// How much further left than the plain mug it reaches (the watch arm, the fire's streak): the view keeps it
+    /// that much further from the bar's left end while it lasts, or the bar's edge would cut them off.
+    var leftReach: CGFloat { nudgeStart != nil || fireUntil != nil ? 7 : 0 }
     /// How long the reading takes before the cup is upright again and the fortune can be said.
     static let fortuneReveal: TimeInterval = 2.4
 
@@ -151,6 +154,9 @@ final class MascotAnimator {
     private var pending = false
 
     func stop() { generation += 1; pending = false }
+
+    /// A bar rebuilt without being closed first drops this mug mid-invitation: the microphone must still hear "off".
+    deinit { if wantedBlow { onWantsBlowChange?(false) } }
 
     // MARK: - Inputs from the app
 

@@ -549,6 +549,14 @@ do {
     let reopened = a.wantsBlow
     a.lowBattery = true; w.run(for: 13)
     check("bar reopened: on again; low battery naps at 12 s and the invitation ends with it", reopened && !a.wantsBlow)
+    // a bar rebuilt without closing drops its mug mid-invitation: the microphone still hears "off"
+    var heard: [Bool] = []
+    do {
+        let b = animator(w, seed: 72)
+        b.invitesBlow = true; b.onWantsBlowChange = { heard.append($0) }
+        b.update(phase: .idle, progress: 0); w.run(for: 1)
+    }
+    check("a mug dropped mid-invitation says off as it goes", heard == [true, false])
 }
 // h. the redraw budget: frames only while something moves, 30 fps at most, quiet again afterwards
 do {
@@ -608,6 +616,27 @@ do {
     ap.keystroke(); ap.onFire(); ap.wince(); ap.wink(); ap.pasteClone(); ap.focusNudge(); ap.blown(strength: 1); ap.readFortune(); ap.capsLock = true
     wp.run(for: 60)
     check("paused (bar hidden): no redraws whatever happens", wp.changes.count == n0)
+}
+// h2. at the very start of a session the mug stands at the bar's left end: the watch arm and the fire's streak
+// must not be cut off there (the mug steps right for them, then back)
+do {
+    func leftmost(_ v: PomodoroView) -> Double {
+        edges { MascotArt.draw(v.mascot.currentPose, feet: CGPoint(x: 40 + v.mascot.displayX, y: 60), height: 17) }.left - 40
+    }
+    for (name, act) in [("focus nudge", { (v: PomodoroView) in v.focusNudge() }),
+                        ("on fire", { (v: PomodoroView) in v.mascot.onFire() })] as [(String, (PomodoroView) -> Void)] {
+        let w = World(); let (v, e) = liveBar(w, seed: 111)
+        e.start(.work, at: w.t)
+        _ = barPixels(v); w.run(for: 2); _ = barPixels(v)
+        let x0 = v.mascot.displayX
+        act(v)
+        var worst = 99.0, stepping = 99.0                                 // stepping: the first 0.2 s, while it moves over
+        for i in 0..<45 { w.run(for: 1.0 / 30); _ = barPixels(v); if i < 6 { stepping = min(stepping, leftmost(v)) } else { worst = min(worst, leftmost(v)) } }
+        for _ in 0..<12 { w.run(for: 0.5); _ = barPixels(v) }            // over, and back to the left end
+        check("\(name) at the bar's left end: inside the bar once the mug has stepped right (0.2 s), then it goes back",
+              worst >= 0 && stepping >= -3.5 && v.mascot.displayX == x0,
+              String(format: "(leftmost pixel %.2f pt, %.2f pt while stepping; the mug at %.0f -> %.0f)", worst, stepping, x0, v.mascot.displayX))
+    }
 }
 // i. her headphones never touch the outfit she picked
 do {

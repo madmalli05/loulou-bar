@@ -302,7 +302,7 @@ final class PomodoroView: NSButton {
         let room = line.said && running ? max(size.width, (e.label as NSString).size(withAttributes: attrs).width) : size.width
         let edge = r.minX + r.width * CGFloat(p)
         let limit = running ? r.maxX - 12 - room - 18 : r.maxX
-        let target = running ? min(max(edge - 3, r.minX + 12), limit) : r.minX + 16
+        let target = running ? min(max(edge - 3, r.minX + 12 + mascot.leftReach), limit) : r.minX + 16
         mascot.follow(target)
         let feet = CGPoint(x: mascot.displayX, y: r.maxY - 0.5)
         mascot.anchor = feet
