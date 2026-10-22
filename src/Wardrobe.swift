@@ -37,6 +37,10 @@ enum MugOutfit: String, CaseIterable {
 
     /// A hat over the cup: no steam can come out.
     var coversCup: Bool { self == .scrubCap || self == .surgeon || self == .gradCap }
+
+    /// What is still worn under her own black headphones: they take the place of the pink pair, and of the grad
+    /// cap (a mortarboard under a headband does not read); everything else stays on underneath.
+    func under(headphones: Bool) -> MugOutfit { headphones && (self == .headphones || self == .gradCap) ? .none : self }
 }
 
 /// What the mug is wearing, everywhere it appears.
@@ -70,17 +74,34 @@ extension MascotArt {
         if o == .stethoscope { drawStethoscopeBehind() }
     }
 
-    /// After the face.
-    static func drawOutfit(_ o: MugOutfit) {
+    /// After the face. A hat can pop off (`hatOff` 0 on its head ... 1 gone) or lift in a gust (`hatTilt`, radians).
+    static func drawOutfit(_ o: MugOutfit, hatOff: CGFloat = 0, hatTilt: CGFloat = 0) {
         switch o {
         case .none:        return
         case .glasses:     drawGlasses()
         case .headphones:  drawHeadphones()
-        case .scrubCap:    drawScrubCap(fun: true)
-        case .surgeon:     drawScrubCap(fun: false); drawMask()
+        case .scrubCap:    hat(hatOff, hatTilt) { drawScrubCap(fun: true) }
+        case .surgeon:     hat(hatOff, hatTilt) { drawScrubCap(fun: false) }; drawMask()
         case .stethoscope: drawStethoscope()
-        case .gradCap:     drawGradCap()
+        case .gradCap:     hat(hatOff, hatTilt) { drawGradCap() }
         }
+    }
+
+    /// A hat on its head is drawn exactly as always (no layer, no transform). Popping off, it rises and fades;
+    /// in a gust it lifts on the right, hinged at the left end of its brim.
+    private static func hat(_ off: CGFloat, _ tilt: CGFloat, _ draw: () -> Void) {
+        guard off > 0 || tilt != 0 else { draw(); return }
+        guard off < 1, let g = NSGraphicsContext.current?.cgContext else { return }
+        let hinge = CGPoint(x: -8.5, y: -11.3)
+        g.saveGState()
+        g.translateBy(x: hinge.x, y: hinge.y - 6 * off)
+        g.rotate(by: -tilt)
+        g.translateBy(x: -hinge.x, y: -hinge.y)
+        g.setAlpha(1 - off)
+        g.beginTransparencyLayer(auxiliaryInfo: nil)
+        draw()
+        g.endTransparencyLayer()
+        g.restoreGState()
     }
 
     /// Where the nap's Z starts: out of the way of the mortarboard.
@@ -89,8 +110,8 @@ extension MascotArt {
     }
 
     /// A shape that sits outside the cup: a soft light rim lifts it off the purple and the black, like the mug's own.
-    private static func lifted(_ p: NSBezierPath, edge: NSColor, fill: () -> Void) {
-        NSColor.white.withAlphaComponent(0.22).setStroke()
+    private static func lifted(_ p: NSBezierPath, edge: NSColor, rim: CGFloat = 0.22, fill: () -> Void) {
+        NSColor.white.withAlphaComponent(rim).setStroke()
         p.lineWidth = 1.8; p.lineJoinStyle = .round; p.stroke()
         NSGraphicsContext.saveGraphicsState()
         p.addClip()
@@ -159,6 +180,39 @@ extension MascotArt {
                 // the cushion against the cup
                 edge.withAlphaComponent(0.55).setFill()
                 NSRect(x: sx < 0 ? -7.95 : 7.3, y: -10.9, width: 0.65, height: 5.8).fill()
+            }
+        }
+    }
+
+    // MARK: Her own headphones (they go on by themselves when her Bluetooth pair connects)
+
+    /// Black over-ears like her Sony pair, worn over whatever she has on; over a scrub cap the band goes over the
+    /// cap. Black on the bar's black needs a brighter rim than the pink pair to read at all.
+    static func drawBlackHeadphones(overCap: Bool) {
+        let shell = NSColor(srgbRed: 0.15, green: 0.15, blue: 0.17, alpha: 1)
+        let sheen = NSColor(srgbRed: 0.50, green: 0.50, blue: 0.56, alpha: 1)
+        let edge  = NSColor(srgbRed: 0.02, green: 0.02, blue: 0.03, alpha: 1)
+
+        let band = NSBezierPath()
+        band.move(to: NSPoint(x: -8.6, y: -9.8))
+        if overCap {
+            band.curve(to: NSPoint(x: 8.6, y: -9.8), controlPoint1: NSPoint(x: -10.4, y: -20.8), controlPoint2: NSPoint(x: 10.4, y: -20.8))
+        } else {
+            band.curve(to: NSPoint(x: 8.6, y: -9.8), controlPoint1: NSPoint(x: -9.3, y: -19.2), controlPoint2: NSPoint(x: 9.3, y: -19.2))
+        }
+        stroke(band, NSColor.white.withAlphaComponent(0.42), 3.6)
+        stroke(band, edge, 2.4)
+        stroke(band, shell, 1.5)
+        stroke(band, sheen.withAlphaComponent(0.8), 0.45)
+
+        for sx in [-1.0, 1.0] as [CGFloat] {
+            let cup = NSBezierPath(roundedRect: NSRect(x: sx < 0 ? -10.7 : 7.3, y: -11.2, width: 3.4, height: 6.3),
+                                   xRadius: 1.6, yRadius: 1.6)
+            lifted(cup, edge: edge, rim: 0.42) {
+                gradient(sheen, shell, from: -11.2, to: -7.6)
+                // the cushion against the cup
+                NSColor.black.withAlphaComponent(0.6).setFill()
+                NSRect(x: sx < 0 ? -8.0 : 7.3, y: -11.2, width: 0.7, height: 6.3).fill()
             }
         }
     }
