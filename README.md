@@ -309,6 +309,20 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     tabbouleh...). Shuffled deck in UserDefaults `mugFortuneDeck`: no repeats until all are read, across relaunches.
     Later taps in the same break change the outfit. Every fortune is measured to fit beside the mug (288 pt).
     Log: 'fortune: tap at x=... -> reading #n' (the number, not the text).
+  - THE DISCO EASTER EGG (v1.34, `--disco` until approved): five quick taps on the doctor pill (TapCombo: 5 within
+    2 s; taps 2-4 do nothing while the bar is up, so nothing flickers) take over the WHOLE Touch Bar: the bar is
+    presented with placement 1, so the Control Strip steps aside for the 13 s show (src/Disco.swift): a disco (mirror
+    ball, lasers from both corners, LED equalisers at both ends, the mug in shades and the doctor, now on the main bar
+    with a party hat, DoctorArt.drawDancer), then the beat changes to a DABKE in warm wedding lights (the doctor leads
+    twirling a handkerchief, the mug and five wardrobe mugs come in from the left holding hands: step, step, kick,
+    STOMP with a floor flash and dust), then fireworks all along the bar. Ahmad's message, in his Lebanese Arabizi:
+    "Aywaaa la2ayte l kabse l serriye 🔒" (the disco, then again over the fireworks). Haptics on the downbeats and
+    stomps. Then her mode's bar comes back with the Control Strip (placement 0), unless the system's X put it away.
+    WIDTH: it starts at 572 pt (known to fit) or the width that fitted last time (UserDefaults discoWidth), then
+    fitDisco widens it to the bar's measured width; if it stops drawing after that (an item too wide is silently left
+    out), it goes straight back and logs it. Log: 'disco: five taps', 'disco: on the bar at N pt; the bar is W pt
+    wide', 'disco: widened to N pt' / 'too wide', 'disco: done, N frames drawn at W pt', 'disco: over, back to <mode>'.
+    `--disco-now` starts the show 15 s after launch (log-only check).
   - Going back: every build is archived on her Mac. `bash ~/Documents/loulou/rollback.sh 1.10`
     reinstalls v1.10 (exercised for real on 2026-10-21); with no argument it lists versions.
   - To test the pomodoro quickly without touching the login agent: unload it,

@@ -27,6 +27,7 @@ let kECGItem   = NSTouchBarItem.Identifier("ca.loulou.touchbar.ecg")
 let kSoonItem  = NSTouchBarItem.Identifier("ca.loulou.touchbar.soon")
 let kCloseItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.close")
 let kTransitionItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.transition")
+let kDiscoItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.disco")
 
 let kPlacement: Int64 = {
     let a = CommandLine.arguments
@@ -140,6 +141,15 @@ let kFakeHeadphones = CommandLine.arguments.contains("--fake-headphones")
 /// switches it on for a single run. The deck (UserDefaults mugFortuneDeck) carries on where it left off.
 let kFortune = CommandLine.arguments.contains("--fortune") || UserDefaults.standard.bool(forKey: "featureFortune")
 
+/// --disco: the easter egg. Five quick taps on the doctor pill take over the WHOLE Touch Bar (placement 1: the Control
+/// Strip steps aside) for a 13 s show: a disco (the mug in shades and the doctor, lasers, equalisers, a mirror ball),
+/// then a dabke (the doctor leads the mug and her wardrobe, holding hands: step, step, kick, STOMP), then fireworks,
+/// with Ahmad's message ("Aywaaa la2ayte l kabse l serriye 🔒"). Then her bar comes back as it was. Taps 2-4 of the
+/// five do nothing while the bar is up (no flicker). Off by default until Ahmad has tried it on the real bar.
+let kDisco = CommandLine.arguments.contains("--disco")
+/// --disco-now: also start the show 15 s after launch (a log-only check on her bar, with nobody tapping).
+let kDiscoNow = CommandLine.arguments.contains("--disco-now")
+
 /// --fake-note "text": as if the gist had just said this (testing).
 let kFakeNote: String? = {
     let a = CommandLine.arguments
@@ -251,6 +261,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     private let audio = AudioWatch()
     private var headphonesOn = false
     private var fakeHeadphonesTimer: Timer?
+    /// The easter egg (--disco): five quick taps on the pill.
+    private var tapCombo = TapCombo(count: 5, window: 2.0)
+    private var discoView: DiscoView?
+    private var showingDisco = false
+    private var discoWidth: NSLayoutConstraint?
     /// When she last switched modes: a second switch within a second goes straight there (she is flicking through).
     private var lastModeSwitch = Date.distantPast
     private var doctorLowBattery = false
@@ -354,6 +369,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             }
         }
         if kTransition { ModeTransitionView.duration *= kTransitionSlow }
+        if kDisco && kDiscoNow {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in self?.startDisco() }
+        }
         if kTransition && kTransitionDemo {
             DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in self?.transitionDemo() }
         }
@@ -459,6 +477,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     /// Also: no longer resets to STUDY -- it reopens on whatever mode she
     /// was last in.
     @objc private func trayTapped() {
+        if kDisco {
+            // the show has the whole bar, so the pill is hidden while it plays; a tap here means the system put it away
+            if showingDisco { Log.write("disco: ended by a tap"); discoView?.stop(); showingDisco = false }
+            else if tapCombo.register(at: CACurrentMediaTime()) { startDisco(); return }
+            else if tapCombo.streak > 1, fullBar?.isVisible == true { touch(); return }   // taps 2-4: the bar is already up
+        }
         // the doctor is holding up Ahmad's envelope: a tap opens it (the greeting, with his note)
         if kNotes, kGreetSeconds > 0, !showingGreeting, doctorPill?.director.situation.noteWaiting == true {
             Log.write("note: opened from the doctor's envelope")
@@ -595,6 +619,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         let style = takeGreetingStyle()
         Log.write(style == .defib ? "greeting (defibrillator)" : "greeting")
         doctorPill?.director.trigger(.wave)                         // she waves hello while the greeting plays
+        if showingDisco { discoView?.stop(); showingDisco = false } // a wake mid-show: the greeting wins
         lastGreetAt = Date()
         greetMessages = []
         greetHasNote = false
@@ -647,7 +672,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     /// Ahmad's note on its own: one quick heartbeat sweep and the line (a long one slides), then her bar back as it
     /// was -- or opened, when she tapped the doctor's envelope to get here. Never over a Mug Run or a dark screen.
     private func showNote(thenOpen: Bool) {
-        guard kNotes, let note = notes.pending, !showingGreeting, gameView?.engine.phase != .running,
+        guard kNotes, let note = notes.pending, !showingGreeting, !showingDisco, gameView?.engine.phase != .running,
               CGDisplayIsAsleep(CGMainDisplayID()) == 0 else { return }
         Log.write("note: shown on its own")
         let reopen = thenOpen || (isPresented && fullBar?.isVisible == true && !showingIdle)
@@ -694,13 +719,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         if isPresented, let old = fullBar { TouchBarBridge.minimizeFullBar(old) }
         let bar = NSTouchBar()
         bar.delegate = self
-        bar.defaultItemIdentifiers = showingGreeting
-            ? [.flexibleSpace, kECGItem, .flexibleSpace]
+        bar.defaultItemIdentifiers = showingDisco ? [kDiscoItem]
+            : showingGreeting ? [.flexibleSpace, kECGItem, .flexibleSpace]
             : (showingIdle ? [.flexibleSpace, kHelixItem, .flexibleSpace] : items(for: mode))
         fullBar = bar
         idleHeldBackLogged = false
-        isPresented = TouchBarBridge.presentFullBar(bar, from: kTrayItem, placement: kPlacement)
-        Log.write("bar opened (\(showingGreeting ? "greeting" : (showingIdle ? "idle: helix" : "\(mode)")))")
+        isPresented = TouchBarBridge.presentFullBar(bar, from: kTrayItem, placement: showingDisco ? 1 : kPlacement)
+        Log.write("bar opened (\(showingDisco ? "disco, the whole bar" : (showingGreeting ? "greeting" : (showingIdle ? "idle: helix" : "\(mode)"))))")
         if kTransition, !showingGreeting, !showingIdle {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.measureRoom() }
         }
@@ -716,7 +741,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     /// costs nothing.
     private func syncMascot() {
         // a mode's bar is what she is looking at (not while the transition covers it: the completion resumes it)
-        let live = isPresented && !showingGreeting && !showingIdle && !(kTransition && transitionView.isPlaying)
+        let live = isPresented && !showingGreeting && !showingIdle && !showingDisco && !(kTransition && transitionView.isPlaying)
         pomoView?.mascot.paused = !(live && mode == .study)
         // the battery monitor sweeps only while the globe bar is what she is looking at
         powerView?.paused = !(live && mode == .life)
@@ -724,6 +749,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         gameView?.paused = !(live && mode == .game)
         // the helix turns only while the idle screen is up
         helixView?.paused = !(isPresented && showingIdle)
+    }
+
+    // MARK: - The easter egg (--disco)
+
+    private func startDisco() {
+        Log.write("disco: five taps")
+        greetTimer?.invalidate()
+        if showingGreeting { ecgView?.stop(); showingGreeting = false }
+        showingIdle = false
+        showingDisco = true
+        openBar()                                          // the whole bar: placement 1
+    }
+
+    /// The show is over: her mode's bar comes back with the Control Strip -- unless the system's X already put the
+    /// bar away (never pop a bar back up that she closed).
+    private func endDisco() {
+        guard showingDisco else { return }
+        showingDisco = false
+        touch()
+        Log.write("disco: done, \(discoView?.framesDrawn ?? 0) frames drawn at \(Int(discoView?.bounds.width ?? 0)) pt")
+        guard fullBar?.isVisible == true else { Log.write("disco: over, bar already put away"); isPresented = false; syncMascot(); return }
+        Log.write("disco: over, back to \(mode)")
+        openBar()
+    }
+
+    /// The show starts at a width known to fit (572 pt, the greeting's, or what fitted last time) and is then widened to
+    /// the whole bar. An item too wide for the bar is silently left out (v1.28's transition drew 0 frames), so if it
+    /// stops drawing after the change it goes straight back to the width that worked, and says so in the log.
+    private func fitDisco(_ d: DiscoView) {
+        guard showingDisco, discoView === d, let c = discoWidth, let win = d.window else {
+            Log.write("disco: not on the bar yet (\(d.framesDrawn) frames)"); return
+        }
+        let room = (win.contentView?.bounds.width ?? win.frame.width).rounded(.down)
+        let want = max(c.constant, room - 16)
+        Log.write("disco: on the bar at \(Int(c.constant)) pt (\(d.framesDrawn) frames); the bar is \(Int(room)) pt wide")
+        guard want > c.constant + 4 else { return }
+        let before = d.framesDrawn, was = c.constant
+        c.constant = want
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+            guard let self, self.showingDisco, self.discoView === d else { return }
+            if d.framesDrawn - before < 4 {
+                c.constant = was
+                Log.write("disco: \(Int(want)) pt is too wide (\(d.framesDrawn - before) frames), back to \(Int(was))")
+            } else {
+                UserDefaults.standard.set(Double(want), forKey: "discoWidth")
+                Log.write("disco: widened to \(Int(want)) pt (\(d.framesDrawn - before) frames since)")
+            }
+        }
     }
 
     // MARK: - Her headphones (--headphones)
@@ -810,6 +883,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
 
     @objc private func closeBar() {
         guard let bar = fullBar else { return }
+        if showingDisco { discoView?.stop(); showingDisco = false }
         if kTransition { transitionView.cancel() }
         TouchBarBridge.minimizeFullBar(bar)   // minimize, never dismiss — dismiss kills the pill
         isPresented = false
@@ -966,6 +1040,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             seg.segmentStyle = .separated
             for i in 0..<seg.segmentCount { seg.setWidth(38, forSegment: i) }
             item.view = seg
+
+        case kDiscoItem:
+            discoView?.stop()                              // a view from an earlier bar must not keep beating
+            discoView?.onBeat = nil
+            let d = DiscoView()                            // it takes its own taps (confetti): no target/action here
+            d.translatesAutoresizingMaskIntoConstraints = false
+            let saved = UserDefaults.standard.double(forKey: "discoWidth")
+            let wc = d.widthAnchor.constraint(equalToConstant: saved > 0 ? CGFloat(saved) : DiscoView.preferredWidth)
+            wc.isActive = true
+            discoWidth = wc
+            d.heightAnchor.constraint(equalToConstant: 30).isActive = true
+            d.onBeat = { i in                              // a firm tap on the downbeats and the dabke's stomps, light ones between
+                let stomp = i >= DiscoScene.dabkeBeat && i < DiscoScene.finaleBeat && (i - DiscoScene.dabkeBeat) % 4 == 3
+                NSHapticFeedbackManager.defaultPerformer.perform(i % 4 == 0 || stomp ? .generic : .alignment, performanceTime: .now)
+            }
+            discoView = d
+            item.view = d
+            DispatchQueue.main.async { d.play { [weak self] in self?.endDisco() } }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.fitDisco(d) }
 
         case kTransitionItem:
             transitionView.removeFromSuperview()           // it may still sit in a bar that openBar replaced
@@ -1160,7 +1253,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
 
     /// The bar has been open and untouched for a while, with nothing running: let it settle into the helix.
     private func checkIdle() {
-        guard kIdleHelix, isPresented, !showingGreeting, !showingIdle else { return }
+        guard kIdleHelix, isPresented, !showingGreeting, !showingIdle, !showingDisco else { return }
         guard !pomo.isRunning, gameView?.engine.phase != .running else { touch(); return }
         guard Date().timeIntervalSince(lastInteraction) >= kIdleSeconds else { return }
         // isPresented goes stale when the SYSTEM closes the bar (its close box, another app...). The helix must

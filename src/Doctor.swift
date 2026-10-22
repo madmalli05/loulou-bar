@@ -1276,3 +1276,62 @@ enum DoctorArt {
         }
     }
 }
+
+// MARK: - On the disco's dance floor
+
+extension DoctorArt {
+
+    enum Dance { case disco, dabkeLead, cheer }
+
+    /// The doctor out of her room, as big as in the pill, dancing on the disco's floor (the easter egg takes the whole
+    /// bar, so the Control Strip and her pill are hidden while it plays: she comes to the party instead). A party hat
+    /// on. `beat` / `phase` come from the disco's clock. Returns where her trailing hand is: in the dabke line the
+    /// next dancer holds it.
+    @discardableResult
+    static func drawDancer(_ dance: Dance, x: CGFloat, feet: CGFloat, t: Double, beat: Int, phase: CGFloat) -> CGPoint {
+        let s = CGFloat(sin(2 * .pi * t)), u = phase
+        var p: Figure
+        switch dance {
+        case .disco:
+            // the pill's disco moves: arms swap on every beat, she turns round every bar
+            let up = beat % 2 == 0
+            p = Figure(x: x + 0.8 * s, feet: feet, facing: (beat / 4) % 2 == 0 ? 1 : -1, bob: 0.6 * abs(s), stride: 0.6 * s,
+                       armA: up ? 22 : 148, armB: up ? 148 : 22, mood: .happy, blink: 0, look: 0, lean: up ? 5 : -5, hairSwing: s)
+        case .dabkeLead:
+            // leading the line to the right: the back hand holds the next dancer, the other twirls the handkerchief;
+            // step, step, kick (leaning back), STOMP
+            let step = beat % 4
+            let hop = step == 3 ? 0 : CGFloat(sin(.pi * Double(min(u / 0.8, 1)))) * (step == 2 ? 1.6 : 0.9)
+            p = Figure(x: x, feet: feet, facing: 1, bob: hop, stride: step == 2 ? -0.9 : CGFloat(sin(.pi * Double(u))) * 0.7,
+                       armA: 38, armB: 150 + 10 * CGFloat(sin(2 * .pi * t * 2)), mood: .happy, blink: 0, look: 0.6,
+                       lean: step == 2 ? -6 : 2, hairSwing: CGFloat(sin(2 * .pi * t * 2 - 1)))
+            if step == 3 && u < 0.25 { p.bob = -0.6 * (1 - u / 0.25) }          // the stomp: down hard
+        case .cheer:
+            // the finale: both arms up, a jump on every beat
+            p = Figure(x: x, feet: feet, facing: 1, bob: 1.4 * CGFloat(sin(.pi * Double(u))), armA: 150, armB: 150,
+                       mood: .happy, blink: 0, look: 0, hairSwing: s)
+        }
+        p.wear.partyHat = true
+        drawFigure(p)
+        if dance == .dabkeLead { drawHandkerchief(at: place(p, hand(p, 1)), t: t) }
+        return place(p, hand(p, -1))
+    }
+
+    /// The dabke leader's handkerchief (the mandil), twirled overhead: a white cloth with a red edge, rippling.
+    private static func drawHandkerchief(at h: CGPoint, t: Double) {
+        let a = 2 * Double.pi * t * 2.2                      // the twirl
+        let tip = CGPoint(x: h.x + 3.8 * CGFloat(cos(a)), y: h.y - 3.2 + 1.6 * CGFloat(sin(a)))
+        let flap = CGFloat(sin(2 * .pi * t * 5)) * 0.9
+        let cloth = NSBezierPath()
+        cloth.move(to: NSPoint(x: h.x, y: h.y - 0.6))
+        cloth.curve(to: NSPoint(x: tip.x, y: tip.y), controlPoint1: NSPoint(x: h.x + 1.2, y: h.y - 2.8 + flap),
+                    controlPoint2: NSPoint(x: tip.x - 1.4, y: tip.y + 1.2 - flap))
+        cloth.line(to: NSPoint(x: tip.x + 0.8, y: tip.y + 2.4))
+        cloth.curve(to: NSPoint(x: h.x + 0.8, y: h.y + 0.6), controlPoint1: NSPoint(x: tip.x - 0.4, y: tip.y + 3.4 - flap),
+                    controlPoint2: NSPoint(x: h.x + 2.2, y: h.y + 0.2 + flap))
+        cloth.close()
+        NSColor.white.withAlphaComponent(0.96).setFill(); cloth.fill()
+        NSColor(srgbRed: 0.85, green: 0.12, blue: 0.20, alpha: 0.95).setStroke()
+        cloth.lineWidth = 0.6; cloth.stroke()
+    }
+}

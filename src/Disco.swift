@@ -41,13 +41,32 @@ struct TapCombo {
 
 final class DiscoScene {
 
-    static let length: Double = 8
+    // Three acts on the WHOLE bar (Ahmad: "take over the whole bar, disco and more"): the disco (the mug in shades and
+    // the doctor, lasers, equalisers), then the beat changes and a DABKE line comes in (the doctor leads it with her
+    // handkerchief, the mug and her wardrobe hold hands behind her: step, step, kick, STOMP), then fireworks.
+    static let length: Double = 13
     static let firstBeat: Double = 0.5        // the ball has dropped in by then
     static let beatLength: Double = 0.5       // 120 bpm
-    static let beats = 14                     // the last lands at 7.0 s, then the bar fades
-    static let reveal: Double = 4             // halfway: Ahmad's note
+    static let beats = 24                     // the last lands at 12.0 s, then the bar fades
+    static let dabkeBeat = 12                 // 6.5 s: the dabke
+    static let finaleBeat = 20                // 10.5 s: the fireworks
+    static let reveal: Double = 2.5           // Ahmad's note, through the disco...
+    static let revealOut: Double = 6.2
+    static let encore: Double = 10.6          // ...and once more over the fireworks
 
-    var message = "✨ You found the secret, Loulou! – Ahmad 💜"
+    enum Act { case intro, disco, dabke, finale }
+
+    var act: Act {
+        let b = beat.index
+        if b < 0 { return .intro }
+        return b < Self.dabkeBeat ? .disco : (b < Self.finaleBeat ? .dabke : .finale)
+    }
+
+    /// When the n-th beat lands.
+    static func time(ofBeat n: Int) -> Double { firstBeat + Double(n) * beatLength }
+
+    /// Ahmad's own words, in Lebanese Arabizi: "Good job, you found the secret button!"
+    var message = "Aywaaa la2ayte l kabse l serriye 🔒"
     var width: CGFloat = DiscoView.preferredWidth
     var random: () -> CGFloat = { .random(in: 0...1) }
     /// Every beat, numbered from 0 (for haptics).
@@ -77,7 +96,7 @@ final class DiscoScene {
             let c = DiscoArt.ballCentre(width: width)
             confetti += MascotArt.burst(at: CGPoint(x: c.x, y: c.y + DiscoArt.ballRadius), rand: random)
         }
-        if crossed(Self.reveal) {
+        if crossed(Self.reveal) || crossed(Self.encore) {
             let card = DiscoArt.card(message, width: width).rect
             for f in [0.3, 0.7] as [CGFloat] {
                 confetti += MascotArt.burst(at: CGPoint(x: card.minX + card.width * f, y: card.minY), rand: random)
@@ -148,10 +167,22 @@ enum DiscoArt {
         return 1 + u * u * (2.7 * u + 1.7)
     }
 
+    /// The dabke's warm wedding lights: gold, red, orange, cream, rose.
+    static let warm: [NSColor] = [
+        NSColor(srgbRed: 1.00, green: 0.80, blue: 0.28, alpha: 1),
+        NSColor(srgbRed: 0.95, green: 0.24, blue: 0.24, alpha: 1),
+        NSColor(srgbRed: 1.00, green: 0.55, blue: 0.20, alpha: 1),
+        NSColor(srgbRed: 1.00, green: 0.93, blue: 0.75, alpha: 1),
+        NSColor(srgbRed: 1.00, green: 0.45, blue: 0.55, alpha: 1),
+        NSColor(srgbRed: 1.00, green: 0.68, blue: 0.35, alpha: 1),
+    ]
+
     static func draw(_ s: DiscoScene, in b: NSRect) {
         guard let g = NSGraphicsContext.current?.cgContext else { return }
         let w = b.width, t = s.t
         let (beat, phase) = s.beat
+        let act = s.act
+        let palette = act == .dabke ? warm : colors
         g.saveGState()
         g.translateBy(x: b.minX, y: b.minY)
         NSBezierPath(rect: NSRect(x: 0, y: 0, width: w, height: b.height)).addClip()
@@ -168,24 +199,37 @@ enum DiscoArt {
         let rest = ballCentre(width: w)
         let ball = CGPoint(x: rest.x, y: -ballRadius - 1 + (rest.y + ballRadius + 1) * drop)
         let lights = smooth((t - 0.35) / 0.3)
-        if lights > 0 { drawLights(t: t, ball: ball, width: w, alpha: lights) }
-        drawFloor(beat: beat, phase: phase, width: w, height: b.height)
+        if lights > 0 { drawLights(t: t, ball: ball, width: w, alpha: lights, palette: palette) }
+        if act == .disco || act == .finale { drawLasers(t: t, width: w, alpha: lights) }
+        drawFloor(beat: beat, phase: phase, width: w, height: b.height, palette: palette)
+        if beat >= 0 { drawEqualizers(beat: beat, phase: phase, width: w, palette: palette) }
         drawBall(at: ball, t: t, beat: beat)
         if beat >= 0 && beat % 2 == 0 {
             // a glint off the ball on every other beat
             MascotArt.drawSparkles(age: phase * 0.8, feet: CGPoint(x: ball.x, y: ball.y + 12), scale: 0.8)
         }
+        if act == .finale { drawFireworks(t - DiscoScene.time(ofBeat: DiscoScene.finaleBeat), width: w) }
 
-        let (pose, feet, glassesDrop) = dancer(s, width: w)
-        MascotArt.draw(pose, feet: feet, height: mugHeight)
-        drawSunglasses(pose: pose, feet: feet, height: mugHeight, drop: glassesDrop)
+        switch act {
+        case .intro, .disco:
+            // the doctor came to the party (her pill is hidden while the disco has the whole bar), the mug in shades
+            DoctorArt.drawDancer(.disco, x: doctorX(width: w), feet: floorTop + 3.6, t: t, beat: max(beat, 0), phase: phase)
+            let (pose, feet, glassesDrop) = dancer(s, width: w)
+            MascotArt.draw(pose, feet: feet, height: mugHeight)
+            drawSunglasses(pose: pose, feet: feet, height: mugHeight, drop: glassesDrop)
+        case .dabke, .finale:
+            drawDabke(s, width: w)
+        }
 
         // confetti behind the note: it rains for ~2 s and must not hide what it says
         MascotArt.drawConfetti(s.confetti)
-        if t >= DiscoScene.reveal { drawCard(s.message, width: w, age: t - DiscoScene.reveal) }
+        if t >= DiscoScene.reveal && t < DiscoScene.revealOut + 0.3 {
+            drawCard(s.message, width: w, age: t - DiscoScene.reveal, fade: 1 - smooth((t - DiscoScene.revealOut) / 0.3))
+        }
+        if t >= DiscoScene.encore { drawCard(s.message, width: w, age: t - DiscoScene.encore, fade: 1) }
 
         // fade in from the bar's black, and back out to it at the end
-        let shade = max(1 - smooth(t / 0.3), smooth((t - 7.4) / 0.6))
+        let shade = max(1 - smooth(t / 0.3), smooth((t - (DiscoScene.length - 0.6)) / 0.6))
         if shade > 0 {
             NSColor.black.withAlphaComponent(shade).setFill()
             NSRect(x: 0, y: 0, width: w, height: b.height).fill()
@@ -193,10 +237,13 @@ enum DiscoArt {
         g.restoreGState()
     }
 
+    /// Where the doctor dances during the disco (beside the mug), and where she starts leading the dabke from.
+    static func doctorX(width w: CGFloat) -> CGFloat { (w * 0.22).rounded() + 70 }
+
     // MARK: Lights
 
     /// Coloured spots sweeping across the whole bar, each on a faint beam from the ball.
-    private static func drawLights(t: Double, ball: CGPoint, width w: CGFloat, alpha: CGFloat) {
+    private static func drawLights(t: Double, ball: CGPoint, width w: CGFloat, alpha: CGFloat, palette: [NSColor]) {
         guard let g = NSGraphicsContext.current?.cgContext else { return }
         g.saveGState()
         g.setBlendMode(.plusLighter)
@@ -204,7 +251,7 @@ enum DiscoArt {
         for (i, v) in speeds.enumerated() {
             let a = Double(i) * 1.7
             let p = CGPoint(x: w / 2 + (w / 2 - 14) * CGFloat(sin(v * t + a)), y: 15 + 7 * CGFloat(sin(1.6 * t + a * 2)))
-            let c = colors[i % colors.count]
+            let c = palette[i % palette.count]
             // beam: a thin wedge from the ball to the spot
             let dx = p.x - ball.x, dy = p.y - ball.y, len = max(1, hypot(dx, dy))
             let nx = -dy / len * 4.5, ny = dx / len * 4.5
@@ -227,14 +274,14 @@ enum DiscoArt {
     // MARK: Floor
 
     /// Two rows of tiles; on every beat a new set lights up, then dims through the beat.
-    private static func drawFloor(beat: Int, phase: CGFloat, width w: CGFloat, height h: CGFloat) {
+    private static func drawFloor(beat: Int, phase: CGFloat, width w: CGFloat, height h: CGFloat, palette: [NSColor]) {
         let tw: CGFloat = 13
         let rows: [(y: CGFloat, h: CGFloat)] = [(floorTop, 2.7), (floorTop + 3.2, h - floorTop - 3.2)]
         let cols = Int((w / (tw + 1)).rounded(.up))
         let x0 = (w - CGFloat(cols) * (tw + 1)) / 2
         for (r, row) in rows.enumerated() {
             for col in 0..<cols {
-                let c = colors[(col + r * 3 + max(beat, 0)) % colors.count]
+                let c = palette[(col + r * 3 + max(beat, 0)) % palette.count]
                 let lit = beat >= 0 && hash(col, r, beat) < 380
                 let a: CGFloat = lit ? 0.95 - 0.5 * phase : 0.16
                 c.withAlphaComponent(a).setFill()
@@ -307,7 +354,7 @@ enum DiscoArt {
         let air = min(max((u - 0.15) / 0.7, 0), 1)
         let travel = air * air * (3 - 2 * air)
         let x = cx + 34 * (from + (to - from) * travel)
-        let last = beat == DiscoScene.beats - 1           // the last beat: land and hold the pose
+        let last = beat >= DiscoScene.dabkeBeat - 1       // the disco's last beat: land and hold, then join the dabke
         pose.mood = (beat / 2) % 2 == 0 ? .excited : .happy
         pose.look = last ? 0 : (to - from) * 0.8
         if u < 0.15 { pose.squash = 0.35 * (1 - u / 0.15) }
@@ -348,16 +395,212 @@ enum DiscoArt {
         g.restoreGState()
     }
 
+    // MARK: Lasers and equalisers
+
+    /// Three thin beams from each top corner, sweeping down onto the dance floor, with a bright spot where they land.
+    private static func drawLasers(t: Double, width w: CGFloat, alpha: CGFloat) {
+        guard alpha > 0.01, let g = NSGraphicsContext.current?.cgContext else { return }
+        g.saveGState()
+        g.setBlendMode(.plusLighter)
+        for side in 0..<2 {
+            let dir: CGFloat = side == 0 ? 1 : -1
+            let o = CGPoint(x: side == 0 ? 1 : w - 1, y: 1)
+            for i in 0..<3 {
+                let sweep = sin(t * (1.1 + 0.35 * Double(i)) + Double(i) * 1.3 + Double(side) * 2.1)
+                let ang = 0.03 + 0.30 * (0.5 + 0.5 * sweep)                 // radians below the horizontal
+                let hitX = o.x + dir * (floorTop - o.y) / CGFloat(tan(ang))  // where it meets the floor
+                let c = colors[(i * 2 + side) % colors.count]
+                let beam = NSBezierPath()
+                beam.move(to: o); beam.line(to: NSPoint(x: hitX, y: floorTop))
+                beam.lineCapStyle = .round
+                c.withAlphaComponent(0.18 * alpha).setStroke(); beam.lineWidth = 2.2; beam.stroke()
+                c.withAlphaComponent(0.75 * alpha).setStroke(); beam.lineWidth = 0.6; beam.stroke()
+                if hitX > 0 && hitX < w {
+                    c.withAlphaComponent(0.9 * alpha).setFill()
+                    NSBezierPath(ovalIn: NSRect(x: hitX - 2, y: floorTop - 0.8, width: 4, height: 1.6)).fill()
+                }
+            }
+        }
+        g.restoreGState()
+    }
+
+    /// LED equalisers at both ends of the bar: bars jump on every beat and settle through it.
+    private static func drawEqualizers(beat: Int, phase: CGFloat, width w: CGFloat, palette: [NSColor]) {
+        let bars = 5, bw: CGFloat = 3.4, gap: CGFloat = 1.6, seg: CGFloat = 2.3
+        for side in 0..<2 {
+            for i in 0..<bars {
+                let x = side == 0 ? 5 + CGFloat(i) * (bw + gap) : w - 5 - bw - CGFloat(i) * (bw + gap)
+                let jump = CGFloat(hash(i, side, beat) % 100) / 100
+                let level = 0.2 + 0.8 * jump * (1 - 0.55 * phase)
+                let n = max(1, Int((3 + 17 * level) / seg))
+                for k in 0..<n {
+                    let c = k < 4 ? palette[4 % palette.count] : (k < 7 ? palette[2] : palette[0])
+                    c.withAlphaComponent(0.9).setFill()
+                    NSRect(x: x, y: floorTop - 1.4 - CGFloat(k + 1) * seg + 0.6, width: bw, height: seg - 0.6).fill()
+                }
+            }
+        }
+    }
+
+    // MARK: The dabke
+
+    /// The beat changes and the line comes in: the doctor leads it to the right twirling her handkerchief, the mug in
+    /// shades holds her hand and her wardrobe holds on behind (scrub cap, glasses, surgeon, stethoscope, grad cap),
+    /// all on step, step, kick, STOMP. In the finale they let go and cheer.
+    private static func drawDabke(_ s: DiscoScene, width w: CGFloat) {
+        let (beat, u) = s.beat
+        let ground = floorTop + 3.6
+        let t0 = DiscoScene.time(ofBeat: DiscoScene.dabkeBeat), t1 = DiscoScene.time(ofBeat: DiscoScene.finaleBeat)
+        let startHead = doctorX(width: w)
+        let endHead = max(startHead, min(w * 0.62, card(s.message, width: w).rect.minX - 26))
+        let head = startHead + (endHead - startHead) * smooth((s.t - t0) / (t1 - t0))
+        let finale = beat >= DiscoScene.finaleBeat
+        let step = finale ? -1 : (beat - DiscoScene.dabkeBeat) % 4       // 0 step, 1 step, 2 kick, 3 STOMP
+
+        // who stands where, front to back (the mug in shades walks over from where the disco left it)
+        let cx = (w * 0.22).rounded()
+        var line: [(x: CGFloat, h: CGFloat, outfit: MugOutfit, shades: Bool)] = []
+        let mugSlot = head - 25
+        line.append((cx - 34 + (mugSlot - (cx - 34)) * smooth((s.t - t0) / 0.6), mugHeight, .none, true))
+        let wardrobe: [MugOutfit] = [.scrubCap, .glasses, .surgeon, .stethoscope, .gradCap]
+        // they come in from the left edge together, already holding hands, and catch up with the mug
+        let spacing: CGFloat = 22
+        let firstSlot = mugSlot - 27
+        let backSlot = firstSlot - spacing * CGFloat(wardrobe.count - 1)
+        let behind = (backSlot + 30) * (1 - smooth((s.t - t0) / 1.1))      // still offscreen-left by this much
+        for (i, o) in wardrobe.enumerated() {
+            line.append((firstSlot - spacing * CGFloat(i) - behind, 12, o, false))
+        }
+
+        func pose(_ i: Int, outfit: MugOutfit) -> MascotPose {
+            var p = MascotPose()
+            p.outfit = outfit
+            let v = max(0, min(1, u - CGFloat(i) * 0.04))                // a ripple down the line
+            if finale {
+                p.mood = .excited
+                p.lift = 2.2 * sin(.pi * v)
+                p.wave = CGPoint(x: 1, y: sin(v * 2 * .pi))
+                return p
+            }
+            p.mood = step == 3 ? .excited : .happy
+            switch step {
+            case 3:  if v < 0.25 { p.squash = 0.55 * (1 - v / 0.25) }   // STOMP
+            case 2:  p.lift = 3.0 * sin(.pi * v); p.squash = -0.2 * sin(.pi * v)
+            default: p.lift = 1.4 * sin(.pi * v)
+            }
+            return p
+        }
+
+        // the doctor leads; the line holds hands behind her (drawn before the bodies, so the cups hold them)
+        let lead = DoctorArt.drawDancer(finale ? .cheer : .dabkeLead, x: head, feet: ground, t: s.t,
+                                        beat: max(beat - DiscoScene.dabkeBeat, 0), phase: u)
+        let poses = line.enumerated().map { pose($0.offset, outfit: $0.element.outfit) }
+        if !finale {
+            // hands are held only between neighbours that have reached each other: an arm never stretches across the bar
+            var front = lead
+            for (i, m) in line.enumerated() {
+                let k = m.h / 17
+                let handle = CGPoint(x: m.x + 7.0 * k, y: ground - poses[i].lift - 0.5 * m.h)
+                let back = CGPoint(x: m.x - 9.5 * k, y: ground - poses[i].lift - 0.5 * m.h)
+                if abs(front.x - handle.x) < 16 { holdHands(front, handle, width: k) }
+                front = back
+            }
+        }
+        // a stomp: the floor flashes under the line and dust puffs at every foot
+        if step == 3 && u < 0.45 {
+            let a = 1 - u / 0.45
+            let left = (line.last?.x ?? head) - 10, right = head + 8
+            NSColor.white.withAlphaComponent(0.35 * a).setFill()
+            NSRect(x: left, y: floorTop, width: right - left, height: 2.6).fill()
+            for f in line.map({ $0.x }) + [head] {
+                let r = 1 + 3 * u / 0.45
+                NSColor(white: 0.85, alpha: 0.5 * a).setFill()
+                NSBezierPath(ovalIn: NSRect(x: f - 6 - r, y: ground - r * 0.6, width: 2 * r, height: r * 1.2)).fill()
+                NSBezierPath(ovalIn: NSRect(x: f + 6 - r, y: ground - r * 0.6, width: 2 * r, height: r * 1.2)).fill()
+            }
+        }
+        for (i, m) in line.enumerated().reversed() {
+            let feet = CGPoint(x: m.x, y: ground)
+            MascotArt.draw(poses[i], feet: feet, height: m.h)
+            if m.shades { drawSunglasses(pose: poses[i], feet: feet, height: m.h, drop: 0) }
+        }
+    }
+
+    /// Two dancers' hands joined: a short arm from each, meeting in the middle.
+    private static func holdHands(_ a: CGPoint, _ b: CGPoint, width k: CGFloat) {
+        let mid = CGPoint(x: (a.x + b.x) / 2, y: max(a.y, b.y) + 1.2)
+        let arm = NSBezierPath()
+        arm.move(to: a)
+        arm.curve(to: b, controlPoint1: NSPoint(x: a.x - 2, y: mid.y), controlPoint2: NSPoint(x: b.x + 2, y: mid.y))
+        arm.lineCapStyle = .round
+        MascotArt.mugEdge.setStroke(); arm.lineWidth = 3.0 * k + 0.4; arm.stroke()
+        NSColor(srgbRed: 0.96, green: 0.88, blue: 0.76, alpha: 1).setStroke(); arm.lineWidth = 1.8 * k + 0.2; arm.stroke()
+    }
+
+    // MARK: Fireworks
+
+    /// The finale: rockets climb from the floor all along the bar and burst, the sparks spreading wide (the bar is
+    /// wide, not tall) and falling. `t`: seconds since the finale began.
+    private static func drawFireworks(_ t: Double, width w: CGFloat) {
+        guard t >= 0, let g = NSGraphicsContext.current?.cgContext else { return }
+        g.saveGState()
+        g.setBlendMode(.plusLighter)
+        let rockets: [(at: Double, x: CGFloat)] = [(0.0, 0.12), (0.25, 0.88), (0.5, 0.36), (0.75, 0.66), (1.0, 0.5),
+                                                   (1.25, 0.22), (1.5, 0.80), (1.7, 0.06), (1.85, 0.94)]
+        let climb = 0.42, life = 1.5
+        for (i, r) in rockets.enumerated() {
+            let age = t - r.at
+            guard age > 0 else { continue }
+            let x = r.x * w, top = 5.5 + CGFloat(i % 3) * 2.2
+            let c = colors[i % colors.count]
+            if age < climb {
+                let k = CGFloat(age / climb), y = floorTop - (floorTop - top) * (1 - (1 - k) * (1 - k))
+                let trail = NSBezierPath()
+                trail.move(to: NSPoint(x: x, y: y + 6)); trail.line(to: NSPoint(x: x, y: y))
+                c.withAlphaComponent(0.5).setStroke(); trail.lineWidth = 1; trail.stroke()
+                NSColor.white.setFill(); NSBezierPath(ovalIn: NSRect(x: x - 0.9, y: y - 0.9, width: 1.8, height: 1.8)).fill()
+                continue
+            }
+            let a = age - climb
+            guard a < life else { continue }
+            let fade = CGFloat(1 - a / life)
+            if a < 0.16 {                                                   // the bang
+                let flash = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                       colors: [NSColor.white.withAlphaComponent(0.9 * (1 - a / 0.16)).cgColor,
+                                                c.withAlphaComponent(0).cgColor] as CFArray, locations: [0, 1])!
+                g.drawRadialGradient(flash, startCenter: CGPoint(x: x, y: top), startRadius: 0,
+                                     endCenter: CGPoint(x: x, y: top), endRadius: 9, options: [])
+            }
+            for j in 0..<24 {
+                let ang = Double(j) / 24 * 2 * .pi + Double(i) * 0.7
+                let v = 30 + 14 * CGFloat(hash(i, j, 7) % 100) / 100
+                let px = x + CGFloat(cos(ang)) * v * CGFloat(a)
+                let py = top + CGFloat(sin(ang)) * v * 0.45 * CGFloat(a) + 16 * CGFloat(a * a)
+                let tail = 0.12
+                let qx = x + CGFloat(cos(ang)) * v * CGFloat(max(0, a - tail))
+                let qy = top + CGFloat(sin(ang)) * v * 0.45 * CGFloat(max(0, a - tail)) + 16 * CGFloat(pow(max(0, a - tail), 2))
+                let streak = NSBezierPath()
+                streak.move(to: NSPoint(x: qx, y: qy)); streak.line(to: NSPoint(x: px, y: py))
+                streak.lineCapStyle = .round
+                c.withAlphaComponent(0.85 * fade).setStroke(); streak.lineWidth = 1.3; streak.stroke()
+                c.blended(withFraction: 0.5, of: .white)!.withAlphaComponent(fade).setFill()
+                NSBezierPath(ovalIn: NSRect(x: px - 1.1, y: py - 1.1, width: 2.2, height: 2.2)).fill()
+            }
+        }
+        g.restoreGState()
+    }
+
     // MARK: The note
 
-    private static func drawCard(_ text: String, width w: CGFloat, age: Double) {
+    private static func drawCard(_ text: String, width w: CGFloat, age: Double, fade: CGFloat) {
+        guard fade > 0.01 else { return }
         guard let g = NSGraphicsContext.current?.cgContext else { return }
         let (r, font) = card(text, width: w)
         let pop = CGFloat(min(age / 0.35, 1))
         let k = 0.6 + 0.4 * backOut(pop)
         g.saveGState()
         g.translateBy(x: r.midX, y: r.midY); g.scaleBy(x: k, y: k); g.translateBy(x: -r.midX, y: -r.midY)
-        g.setAlpha(min(1, pop * 1.5))
+        g.setAlpha(min(1, pop * 1.5) * fade)
         let box = NSBezierPath(roundedRect: r, xRadius: r.height / 2, yRadius: r.height / 2)
         NSColor.black.withAlphaComponent(0.72).setFill(); box.fill()
         colors[3].withAlphaComponent(0.9).setStroke(); box.lineWidth = 1; box.stroke()
@@ -370,7 +613,7 @@ enum DiscoArt {
         (text as NSString).draw(in: NSRect(x: r.minX + 6, y: r.midY - lineH / 2, width: r.width - 12, height: lineH), withAttributes: attrs)
         g.restoreGState()
         // sparkles keep popping at its corners
-        for (i, x) in [r.minX + 4, r.maxX - 4].enumerated() {
+        for (i, x) in [r.minX + 4, r.maxX - 4].enumerated() where fade > 0.5 {
             let a = (age + Double(i) * 0.45).truncatingRemainder(dividingBy: 0.9)
             MascotArt.drawSparkles(age: CGFloat(a), feet: CGPoint(x: x, y: r.maxY + 2), scale: 0.6)
         }
@@ -422,6 +665,7 @@ final class DiscoView: NSButton {
     func play(completion: (() -> Void)? = nil) {
         timer?.invalidate()
         scene.restart()
+        framesDrawn = 0
         startedAt = now()
         self.completion = completion
         // .common modes: a default-mode timer freezes while a touch is being tracked
@@ -474,6 +718,11 @@ final class DiscoView: NSButton {
             cg.scaleBy(x: 1, y: -1)
             NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: true)
         }
+        if isPlaying { framesDrawn += 1 }
         DiscoArt.draw(scene, in: bounds)
     }
+
+    /// Frames really drawn since play(): the only way to know on the real bar that it was shown (an item too wide for
+    /// the bar is silently left out and draws nothing).
+    private(set) var framesDrawn = 0
 }

@@ -109,37 +109,39 @@ do {
     let r = Rig(); r.play()
     var confettiAt: [Double: Int] = [:]
     var maxPieces = 0
-    while r.clock - 100 < 9 {
+    let reveal = DiscoScene.reveal, encore = DiscoScene.encore, end = DiscoScene.length
+    while r.clock - 100 < end + 1 {
         r.clock += 1.0 / 30; r.view.tick()
         let t = r.view.scene.t
-        for m in [0.45, 0.55, 3.95, 4.05, 6.5, 7.99] where abs(t - m) < 1.0 / 60 { confettiAt[m] = r.view.scene.confetti.count }
+        for m in [0.45, 0.55, reveal - 0.05, reveal + 0.05, encore + 0.05, end - 0.01] where abs(t - m) < 1.0 / 60 { confettiAt[m] = r.view.scene.confetti.count }
         maxPieces = max(maxPieces, r.view.scene.confetti.count)
     }
     let idx = r.beats.map { $0.0 }
-    check("14 beats, each once, in order", idx == Array(0..<14), "\(idx.count) beats")
+    check("\(DiscoScene.beats) beats, each once, in order", idx == Array(0..<DiscoScene.beats), "\(idx.count) beats")
     let late = r.beats.map { b in b.1 - (DiscoScene.firstBeat + Double(b.0) * DiscoScene.beatLength) }.max() ?? 99
     check("each beat fires within one frame of its time", late >= 0 && late < 1.0 / 30 + 1e-9, String(format: "(worst %.1f ms late)", late * 1000))
     check("confetti from the ball on the first beat", (confettiAt[0.45] ?? -1) == 0 && (confettiAt[0.55] ?? 0) > 20,
           "(\(confettiAt[0.45] ?? -1) before, \(confettiAt[0.55] ?? -1) after)")
-    check("confetti over the note when it appears", (confettiAt[4.05] ?? 0) >= 50, "(\(confettiAt[4.05] ?? -1) pieces at 4.05 s)")
-    check("all confetti gone before the end", (confettiAt[7.99] ?? 1) == 0)
+    check("confetti over the note when it appears", (confettiAt[reveal + 0.05] ?? 0) >= 50, "(\(confettiAt[reveal + 0.05] ?? -1) pieces)")
+    check("...and again when it comes back over the fireworks", (confettiAt[encore + 0.05] ?? 0) >= 50, "(\(confettiAt[encore + 0.05] ?? -1) pieces)")
+    check("all confetti gone before the end", (confettiAt[end - 0.01] ?? 1) == 0)
     check("the clock stopped by itself, and called back once", !r.view.isPlaying && r.completions == 1,
           "(playing \(r.view.isPlaying), \(r.completions) callback(s))")
 
     // late, uneven frames (a busy Mac): still every beat exactly once, and still one callback
     let j = Rig(); j.play()
-    j.run(until: 9, fps: 30, jitter: { n in n % 7 == 3 ? 0.21 : (n % 5 == 0 ? 0.04 : 0) })
-    check("with late, uneven frames: still 14 beats once each, one callback", j.beats.map { $0.0 } == Array(0..<14) && j.completions == 1)
+    j.run(until: DiscoScene.length + 1, fps: 30, jitter: { n in n % 7 == 3 ? 0.21 : (n % 5 == 0 ? 0.04 : 0) })
+    check("with late, uneven frames: still every beat once, one callback", j.beats.map { $0.0 } == Array(0..<DiscoScene.beats) && j.completions == 1)
 
     // ticks after the end change nothing; stop() cancels the callback
     j.clock += 5; j.view.tick()
-    check("a stray tick after the end does nothing", j.completions == 1 && j.beats.count == 14)
-    let s = Rig(); s.play(); s.run(until: 3); s.view.stop(); s.run(until: 10)
+    check("a stray tick after the end does nothing", j.completions == 1 && j.beats.count == DiscoScene.beats)
+    let s = Rig(); s.play(); s.run(until: 3); s.view.stop(); s.run(until: DiscoScene.length + 2)
     check("stop() halfway: no more beats, no callback", s.completions == 0 && s.beats.count == 6 && !s.view.isPlaying,
           "(\(s.beats.count) beats, \(s.completions) callbacks)")
     // replay from the start works (the scene restarts)
-    j.play(); j.run(until: 9)
-    check("it can play again from the start", j.completions == 2 && j.beats.count == 28)
+    j.play(); j.run(until: DiscoScene.length + 1)
+    check("it can play again from the start", j.completions == 2 && j.beats.count == 2 * DiscoScene.beats)
 
     let frames = Int((DiscoScene.length * 30).rounded())
     print(String(format: "  frames while it plays: ~%d (30 fps for %.0f s), then none", frames, DiscoScene.length))
@@ -177,9 +179,19 @@ do {
     let (mr, _) = DiscoArt.card(DiscoScene().message, width: W)
     let s = DiscoScene()
     var mugRight: CGFloat = 0
-    for k in 0..<240 { s.advance(to: Double(k) / 30); mugRight = max(mugRight, DiscoArt.dancer(s, width: W).feet.x + 14) }
+    for k in 0..<Int(DiscoScene.time(ofBeat: DiscoScene.dabkeBeat) * 30) { s.advance(to: Double(k) / 30); mugRight = max(mugRight, DiscoArt.dancer(s, width: W).feet.x + 14) }
     check("the dancing mug never reaches the ball or the note", mugRight < DiscoArt.ballCentre(width: W).x - DiscoArt.ballRadius && mugRight < mr.minX,
           String(format: "(mug's right edge at most %.0f pt)", mugRight))
+}
+
+// ============================================================ 3b. the dabke line stays clear of the note
+do {
+    for w in [W, 1000] as [CGFloat] {
+        let card = DiscoArt.card(DiscoScene().message, width: w).rect
+        let head = max(DiscoArt.doctorX(width: w), min(w * 0.62, card.minX - 26))
+        check("at \(Int(w)) pt: the dabke ends with the doctor clear of the note", head + 12 < card.minX,
+              String(format: "(her raised arm by x %.0f, the note from x %.0f)", head + 12, card.minX))
+    }
 }
 
 // ============================================================ 4. the dancer: never above the bar's top edge
@@ -188,7 +200,7 @@ do {
     let s = DiscoScene()
     var top = CGFloat.infinity, when = 0.0
     let sc: CGFloat = 2, pad: CGFloat = 20
-    for k in 0..<240 {
+    for k in 0..<Int(DiscoScene.time(ofBeat: DiscoScene.dabkeBeat) * 30) {
         s.advance(to: Double(k) / 30)
         let (pose, feet, drop) = DiscoArt.dancer(s, width: W)
         guard drop == 0 else { continue }                       // the shades dropping on start above the bar, on purpose
@@ -213,6 +225,33 @@ do {
           String(format: "(highest pixel %.1f pt from the top, at %.2f s)", top, when))
 }
 
+// ============================================================ 4b. the doctor (party hat, arms up) under the top edge too
+do {
+    var top = CGFloat.infinity, worst = ""
+    let sc: CGFloat = 2, pad: CGFloat = 20
+    for (dance, name) in [(DoctorArt.Dance.disco, "disco"), (.dabkeLead, "dabke"), (.cheer, "cheer")] {
+        for k in 0..<48 {
+            let t = Double(k) / 24, beat = k / 12, phase = CGFloat(k % 12) / 12
+            let (rep, g) = newSheet(Int(60 * sc), Int((H + pad) * sc))
+            NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = g
+            drawTopDown(g, origin: .zero, scale: sc, height: H + pad) {
+                DoctorArt.drawDancer(dance, x: 30, feet: DiscoArt.floorTop + 3.6 + pad, t: t, beat: beat, phase: phase)
+            }
+            NSGraphicsContext.restoreGraphicsState()
+            let data = rep.bitmapData!
+            rowLoop: for y in 0..<rep.pixelsHigh {
+                for x in 0..<rep.pixelsWide where data[y * rep.bytesPerRow + x * 4 + 3] > 40 {
+                    let pt = CGFloat(y) / sc - pad
+                    if pt < top { top = pt; worst = name }
+                    break rowLoop
+                }
+            }
+        }
+    }
+    check("the doctor (hat, raised arms, handkerchief) stays under the bar's top edge", top >= 0,
+          String(format: "(highest pixel %.1f pt from the top, %@)", top, worst))
+}
+
 // ============================================================ 5. both hosts, and a frame's cost
 print("\nhosts and cost:")
 func viewPixels(_ v: DiscoView, flipped: Bool, scale: CGFloat = 2) -> NSBitmapImageRep {
@@ -227,7 +266,7 @@ func viewPixels(_ v: DiscoView, flipped: Bool, scale: CGFloat = 2) -> NSBitmapIm
 }
 do {
     var worst = 0.0, flippedApart = 999.0
-    for t in [0.3, 1.1, 2.6, 4.2, 5.5, 7.1] {
+    for t in [0.3, 1.1, 2.6, 4.2, 5.5, 7.1, 8.4, 9.9, 11.2, 12.1] {
         let r = Rig(seed: 3); r.play(); r.run(until: t)
         let a = viewPixels(r.view, flipped: false), b = viewPixels(r.view, flipped: true)
         worst = max(worst, meanDiff(a, b))
