@@ -16,6 +16,13 @@ import Cocoa
 // greeting with it. Both fire an onPulse callback as the head crosses each
 // beat, which the app turns into trackpad haptics.
 //
+// After either greeting the app can queue MESSAGES (a note from Ahmad, the next
+// class, a birthday): short lines that take the greeting's place one after
+// another, a little heartbeat of the two hearts at each change, the mug nodding
+// along. A line too wide for its space slides along once, marquee style.
+// HEADS-UP is a third, short style on its own: one quick sweep and one line
+// (a class about to start).
+//
 // Monitor-glow look: the trace is drawn twice (wide faint pass + crisp pass),
 // the segment just behind the head runs hot, and the head dot rides the
 // actual trace -- up and down every spike -- rather than sliding along the
@@ -26,7 +33,7 @@ import Cocoa
 
 final class ECGGreetingView: NSButton {
 
-    enum Style { case welcome, defib }
+    enum Style { case welcome, defib, headsUp }
     /// What the write head just crossed: the first and second spike of a beat, or the shock.
     enum Pulse { case lub, dub, shock }
 
@@ -48,12 +55,77 @@ final class ECGGreetingView: NSButton {
     /// Everything time-based in a style is stretched by this.
     private var scale: Double { Self.timeScale * (style == .defib ? Self.defibPace : 1) }
 
-    /// Full sweep, left edge to right edge.
+    /// Full sweep, left edge to right edge. The heads-up is one quick sweep: it is a nudge, not a greeting.
     static func duration(_ style: Style) -> CFTimeInterval {
-        (style == .welcome ? 7.0 : 9.0 * defibPace) * timeScale
+        switch style {
+        case .welcome: return 7.0 * timeScale
+        case .defib:   return 9.0 * defibPace * timeScale
+        case .headsUp: return 1.6 * timeScale
+        }
+    }
+
+    /// How long the bar should stay up for this greeting: the sweep, time to read, and every message.
+    /// With no messages it is duration + tail, exactly what the greeting always had.
+    static func holdTime(_ style: Style, text: String = "", messages: [String] = []) -> CFTimeInterval {
+        let slots = messageSlots(style, text: text, messages: messages)
+        return slots.last.map { $0.start + $0.length } ?? readEnd(style, text: text)
+    }
+
+    // MARK: - Messages: timing
+
+    /// Lines are drawn like the greeting itself.
+    private static let lineFont = NSFont.systemFont(ofSize: 16, weight: .semibold)
+    /// Marquee speed. Slow enough to read while it moves.
+    private static let scrollSpeed: CGFloat = 30
+    private static let fade: CFTimeInterval = 0.3
+    /// The heads-up stays 5 s in all (a longer line that has to slide gets the time it needs).
+    private static let headsUpRead: CFTimeInterval = 3.4
+
+    /// One message's turn: when it fades in, how long it has, and when it slides (if it is too wide).
+    struct Slot { let start: CFTimeInterval; let length: CFTimeInterval; let scrollFrom: CFTimeInterval; let scrollTo: CFTimeInterval }
+
+    /// Where the trace sits in a strip of the preferred width. Timings are worked out from this (main needs
+    /// them before the view exists); the drawing uses the real bounds.
+    private static let nominalTrace = NSRect(x: 0, y: 2, width: 520, height: 26)
+
+    /// When the greeting (or the heads-up line) has been read, and the first message may start.
+    private static func readEnd(_ style: Style, text: String) -> CFTimeInterval {
+        guard style == .headsUp else { return duration(style) + tail }
+        let over = overflow(text, style, nominalTrace)
+        return duration(style) + max(headsUpRead, 0.8 + Double(over / scrollSpeed) + 1.6)
+    }
+
+    static func messageSlots(_ style: Style, text: String, messages: [String]) -> [Slot] {
+        var t = readEnd(style, text: text)
+        return messages.map { m in
+            let over = overflow(m, style, nominalTrace)
+            // a line that fits: ~3 s, a little more if it is long. One that slides: fade in, a second to start
+            // reading, the slide, a moment at the end, fade out.
+            let length = over > 0 ? max(3.0, fade + 1.0 + Double(over / scrollSpeed) + 1.2 + fade)
+                                  : max(3.0, 0.8 + Double(m.count) / 15)
+            // a line that fits has no slide; if the real strip turns out narrower, it still slides over most of its turn
+            let slot = Slot(start: t, length: length, scrollFrom: t + fade + 1.0, scrollTo: t + length - (over > 0 ? 1.5 : fade))
+            t += length
+            return slot
+        }
+    }
+
+    /// How much wider than its lane a line is (0 when it fits).
+    private static func overflow(_ s: String, _ style: Style, _ r: NSRect) -> CGFloat {
+        max(0, (s as NSString).size(withAttributes: [.font: lineFont]).width - lane(style, r).inner.width)
+    }
+
+    /// The stretch between the two hearts where a line lives: `inner` is where it rests, `outer` (10 pt more on
+    /// each side) is where a sliding line fades out and is cut.
+    private static func lane(_ style: Style, _ r: NSRect) -> (inner: NSRect, outer: NSRect) {
+        let (first, last) = peakSpan(style, r)
+        let inner = NSRect(x: first + 26, y: r.minY, width: (last - 26) - (first + 26), height: r.height)
+        return (inner, inner.insetBy(dx: -10, dy: 0))
     }
 
     var text: String = ""
+    /// Lines shown one after another once the greeting has been read. Set before play().
+    var messages: [String] = []
     var onPulse: ((Pulse) -> Void)?
     private(set) var style: Style = .welcome
     /// Seconds since play(). The picture is a pure function of this, which is how the preview renders any moment.
@@ -65,11 +137,23 @@ final class ECGGreetingView: NSButton {
     private var loggedClear = false
     private var loggedFlash = false
     private var loggedMug = false
+    private var loggedMessages = false
+    private var slots: [Slot] = []
+    /// The messages as they were at play(): the slots are worked out from these, so a later change can't put them out of step.
+    private var lines: [String] = []
+    /// When everything is over: the sweep, the reading time and the messages.
+    private var total: CFTimeInterval = 0
 
-    private var beatCount: Int { style == .welcome ? 7 : 5 }
+    private var beatCount: Int {
+        switch style {
+        case .welcome: return 7
+        case .defib:   return 5
+        case .headsUp: return 2           // just the two hearts, so the line in between stays clear
+        }
+    }
     private let heartSize: CGFloat = 24
     /// Distance from each edge to the R peak of the first / last beat.
-    private let edgeInset: CGFloat = 34
+    private static let edgeInset: CGFloat = 34
     /// Where the second spike of a beat sits after the first, in points at full width.
     private static let dubDx: CGFloat = 15.5
     /// The shock lands 30% of the way along: the sweep is constant speed, so that is also 30% of the time.
@@ -90,16 +174,21 @@ final class ECGGreetingView: NSButton {
     func play(_ style: Style = .welcome) {
         timer?.invalidate()
         prepare(style)
+        if !messages.isEmpty { Log.write(String(format: "greeting: %d message(s), %.1f s in all", messages.count, total)) }
         startedAt = CACurrentMediaTime()
-        let dur = Self.duration(style) + Self.tail
-        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] t in
+        let dur = total
+        let t = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] t in
             guard let self else { t.invalidate(); return }
             let before = self.elapsed
             self.elapsed = min(CACurrentMediaTime() - self.startedAt, dur)   // linear on purpose
             for (when, pulse) in self.schedule where when > before && when <= self.elapsed { self.onPulse?(pulse) }
-            self.needsDisplay = true
-            if self.elapsed >= dur { t.invalidate(); self.timer = nil }
+            if self.changes(at: before) || self.changes(at: self.elapsed) { self.needsDisplay = true }
+            if self.elapsed >= dur { t.invalidate(); self.timer = nil; return }
+            // nothing moves for a while: sleep until it does instead of ticking 60 times a second for nothing
+            if let wake = self.stillUntil(self.elapsed) { t.fireDate = Date(timeIntervalSinceNow: wake - self.elapsed) }
         }
+        RunLoop.main.add(t, forMode: .common)   // a default-mode timer would freeze while a touch is tracked
+        timer = t
     }
 
     /// Choose the style and work out when each pulse happens, without starting the clock.
@@ -108,15 +197,45 @@ final class ECGGreetingView: NSButton {
         elapsed = 0
         loggedClear = false
         loggedFlash = false
-        let r = bounds.width > 10 ? traceRect(bounds) : NSRect(x: 0, y: 2, width: 520, height: 26)
+        let r = bounds.width > 10 ? traceRect(bounds) : Self.nominalTrace
         loggedMug = false
+        loggedMessages = false
         schedule = buildSchedule(in: r)
+        lines = messages
+        slots = Self.messageSlots(style, text: text, messages: lines)
+        total = Self.holdTime(style, text: text, messages: lines)
     }
 
     /// Jump to a moment (for the preview). No timer, no pulses.
     func seek(_ t: CFTimeInterval) {
-        elapsed = min(max(t, 0), Self.duration(style) + Self.tail)
+        elapsed = min(max(t, 0), total)
         needsDisplay = true
+    }
+
+    /// Whether the picture can differ from the last frame. (Internal: the preview counts redraws with it.)
+    func changes(at t: CFTimeInterval) -> Bool { stillUntil(t) == nil }
+
+    /// If the picture is still at t: when it next moves (the end, if it never does again); nil while it moves.
+    /// Still means a line that just sits (and the heads-up once the mug has landed): the timer sleeps through it.
+    func stillUntil(_ t: CFTimeInterval) -> CFTimeInterval? {
+        if style == .headsUp {
+            guard t >= mugStart + 0.6 else { return nil }                                  // sweep, mug hop
+            let from = Self.duration(style) + 0.8
+            let to = from + Double(Self.overflow(text, style, traceRect(bounds)) / Self.scrollSpeed)
+            if to > from && t < from { return from }
+            if to > from && t <= to + 1.0 / 30 { return nil }                              // a long line sliding
+            return total
+        }
+        guard let i = slots.lastIndex(where: { $0.start <= t }) else { return nil }
+        let s = slots[i]
+        let last = i == slots.count - 1
+        if t < s.start + 0.8 { return nil }                                                // fade in, heartbeat, nod
+        if !last && t > s.start + s.length - Self.fade { return nil }                      // fade out
+        if Self.overflow(lines[i], style, traceRect(bounds)) > 0 {
+            if t < s.scrollFrom { return s.scrollFrom }
+            if t <= s.scrollTo + 1.0 / 30 { return nil }                                   // sliding
+        }
+        return last ? total : s.start + s.length - Self.fade
     }
 
     /// The ECG itself: the whole view minus the mug's room on the right.
@@ -166,10 +285,14 @@ final class ECGGreetingView: NSButton {
         ( 36,  0.00)
     ]
 
-    /// Beats sit evenly between the first and last R peak. In the defib style the first beat comes after the shock.
+    /// The first and last R peak. In the defib style the first beat comes after the shock.
+    private static func peakSpan(_ style: Style, _ r: NSRect) -> (CGFloat, CGFloat) {
+        (style == .defib ? r.minX + r.width * 0.40 : r.minX + edgeInset, r.maxX - edgeInset)
+    }
+
+    /// Beats sit evenly between the first and last R peak.
     private func rPeaks(in r: NSRect) -> [CGFloat] {
-        let first = style == .welcome ? r.minX + edgeInset : r.minX + r.width * 0.40
-        let last  = r.maxX - edgeInset
+        let (first, last) = Self.peakSpan(style, r)
         let step  = (last - first) / CGFloat(beatCount - 1)
         return (0..<beatCount).map { first + CGFloat($0) * step }
     }
@@ -278,7 +401,7 @@ final class ECGGreetingView: NSButton {
     /// Hearts appear as the sweep reaches them and BEAT as the R spike passes
     /// through: scale 0.55 -> 1.18 (peaking just as the spike crosses the
     /// centre) -> settles at 1.0.
-    private func drawHeart(at c: NSPoint, sweepX: CGFloat, squeeze k: CGFloat) {
+    private func drawHeart(at c: NSPoint, sweepX: CGFloat, squeeze k: CGFloat, blip: CGFloat = 0) {
         let start = c.x - heartSize * 0.6
         let t = max(0, min(1, (sweepX - start) / (heartSize * 1.2)))
         guard t > 0 else { return }
@@ -288,6 +411,7 @@ final class ECGGreetingView: NSButton {
         // ... and the "dub": a second, smaller beat as the second spike passes
         let d = (sweepX - (c.x + Self.dubDx * k)) / 4.5
         scale += 0.14 * CGFloat(exp(-Double(d * d)))
+        scale += blip
         let alpha = min(1, t * 2.5)
         let hp = heartPath(center: c, size: heartSize * scale)
         Palette.pulse.withAlphaComponent(0.22 * alpha).setFill()
@@ -313,7 +437,22 @@ final class ECGGreetingView: NSButton {
         NSGraphicsContext.restoreGraphicsState()
     }
 
+    /// Everything below is written top-down. The real bar's host is top-down already; any other host is flipped
+    /// into that space first, so the picture can never come out upside down.
     override func draw(_ dirty: NSRect) {
+        guard let host = NSGraphicsContext.current else { return }
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        if !host.isFlipped {
+            let cg = host.cgContext
+            cg.translateBy(x: 0, y: bounds.minY + bounds.maxY)
+            cg.scaleBy(x: 1, y: -1)
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: true)
+        }
+        drawStrip()
+    }
+
+    private func drawStrip() {
         let r = traceRect(bounds)
         let sweepX = r.minX + r.width * progress
         let pts = wavePoints(in: r)
@@ -324,8 +463,9 @@ final class ECGGreetingView: NSButton {
         // 1. hearts behind the trace, so the line visibly runs through them
         if let first = peaks.first, let last = peaks.last {
             let k = squeeze(in: r)
-            drawHeart(at: NSPoint(x: first, y: r.midY), sweepX: sweepX, squeeze: k)
-            drawHeart(at: NSPoint(x: last,  y: r.midY), sweepX: sweepX, squeeze: k)
+            let b = messageBlip()
+            drawHeart(at: NSPoint(x: first, y: r.midY), sweepX: sweepX, squeeze: k, blip: b)
+            drawHeart(at: NSPoint(x: last,  y: r.midY), sweepX: sweepX, squeeze: k, blip: b)
         }
 
         // 2. settled trace -- everything already swept, at monitor-glow strength
@@ -358,6 +498,7 @@ final class ECGGreetingView: NSButton {
         // 6. greeting, lit as the sweep passes, with a dark halo so the
         //    trace running behind it never costs legibility
         drawGreeting(in: r, sweepX: sweepX, peaks: peaks)
+        drawMessage(in: r)
 
         // 7. the mug, once the sweep is done
         drawMug(in: r)
@@ -376,7 +517,7 @@ final class ECGGreetingView: NSButton {
         let t = elapsed - mugStart
         guard t >= 0 else { return nil }
         var p = MascotPose()
-        p.mood = .happy
+        p.mood = style == .headsUp ? .surprised : .happy      // the heads-up: oh! class soon
         p.outfit = Wardrobe.current
         // the same crouch, spring and landing as the pomodoro hop (0.57 s)
         if t < 0.57 {
@@ -386,9 +527,14 @@ final class ECGGreetingView: NSButton {
         }
         // then a wave: the arm comes up, swings about three times, and goes down again
         let w0 = 0.55, w1 = 1.85
-        if t >= w0 && t < w1 {
+        if t >= w0 && t < w1 && style != .headsUp {
             let raise = CGFloat(min(1, (t - w0) / 0.2, (w1 - t) / 0.25))
             p.wave = CGPoint(x: raise, y: CGFloat(sin((t - w0) * 2 * Double.pi * 2.3)))
+        }
+        // a nod as each message comes up: a quick dip and back
+        if let s = slots.last(where: { $0.start <= elapsed }) {
+            let u = (elapsed - s.start - 0.05) / 0.45
+            if u > 0 && u < 1 { p.squash = 0.5 * CGFloat(sin(Double.pi * u)) }
         }
         return (p, CGFloat(min(1, t / 0.12)))
     }
@@ -449,6 +595,15 @@ final class ECGGreetingView: NSButton {
 
     private func drawGreeting(in r: NSRect, sweepX: CGFloat, peaks: [CGFloat]) {
         guard !text.isEmpty else { return }
+        if style == .headsUp {
+            // lit by the sweep like the greeting; a line too wide slides once the sweep is done
+            let t0 = Self.duration(style) + 0.8
+            let slide = CGFloat((elapsed - t0) * Double(Self.scrollSpeed))
+            drawLine(text, in: r, slide: slide) { x in max(0, min(1, (sweepX - x + 30) / 30)) }
+            return
+        }
+        // the greeting makes way for the first message
+        let out: CGFloat = slots.first.map { CGFloat(max(0, min(1, ($0.start - elapsed) / Self.fade))) } ?? 1
         let font = NSFont.systemFont(ofSize: 16, weight: .semibold)
         let totalW = (text as NSString).size(withAttributes: [.font: font]).width
         // welcome: dead centre. defib: centred in the clear stretch between the two hearts
@@ -461,8 +616,11 @@ final class ECGGreetingView: NSButton {
         for ch in text {
             let s = String(ch) as NSString
             let w = s.size(withAttributes: [.font: font]).width
-            let a = max(0, min(1, (sweepX - x + 30) / 30)) * timeGate
+            let a = max(0, min(1, (sweepX - x + 30) / 30)) * timeGate * out
             if a > 0.01 {
+                // a colour emoji ignores the text colour's alpha (☀️ even in its halo pass), so it fades with the context's
+                let fadeEmoji = out < 1 && Self.isColourEmoji(ch)
+                if fadeEmoji { NSGraphicsContext.current?.cgContext.saveGState(); NSGraphicsContext.current?.cgContext.setAlpha(out) }
                 let isEmoji = ch.unicodeScalars.contains { $0.properties.isEmojiPresentation }
                 if !isEmoji {
                     s.draw(at: NSPoint(x: x, y: y), withAttributes: [
@@ -475,8 +633,72 @@ final class ECGGreetingView: NSButton {
                     .font: font,
                     .foregroundColor: Palette.text.withAlphaComponent(a)
                 ])
+                if fadeEmoji { NSGraphicsContext.current?.cgContext.restoreGState() }
             }
             x += w
         }
+    }
+
+    // MARK: - Messages
+
+    /// Drawn in colour whatever the text colour says: emoji proper, and symbols asked to be emoji (U+FE0F, as in ☀️).
+    private static func isColourEmoji(_ ch: Character) -> Bool {
+        ch.unicodeScalars.contains { $0.properties.isEmojiPresentation || $0.value == 0xFE0F }
+    }
+
+    /// The message whose turn it is, faded in (and out, unless it is the last one), sliding if it is too wide.
+    private func drawMessage(in r: NSRect) {
+        guard let i = slots.lastIndex(where: { $0.start <= elapsed }) else { return }
+        let s = slots[i]
+        if !loggedMessages { loggedMessages = true; Log.write("greeting: messages start") }
+        let t = elapsed - s.start
+        var a = CGFloat(min(1, t / Self.fade))
+        if i < slots.count - 1 { a *= CGFloat(max(0, min(1, (s.length - t) / Self.fade))) }
+        guard a > 0.01 else { return }
+        let u = s.scrollTo > s.scrollFrom ? (elapsed - s.scrollFrom) / (s.scrollTo - s.scrollFrom) : 1
+        let over = Self.overflow(lines[i], style, r)
+        drawLine(lines[i], in: r, slide: over * CGFloat(max(0, min(1, u)))) { _ in a }
+    }
+
+    /// The hearts' lub-dub as a message comes up.
+    private func messageBlip() -> CGFloat {
+        guard let s = slots.last(where: { $0.start <= elapsed }) else { return 0 }
+        let t = elapsed - s.start
+        func bump(_ at: Double) -> CGFloat { CGFloat(exp(-pow((t - at) / 0.06, 2))) }
+        return 0.16 * bump(0.08) + 0.10 * bump(0.25)
+    }
+
+    /// One line in the lane between the hearts: centred if it fits, otherwise starting at the left and slid
+    /// `slide` points along (never past its end), fading out over the last 10 pt at either side.
+    /// `alpha` gives each character's brightness from its x, the halo is skipped behind emoji, as in the greeting.
+    private func drawLine(_ line: String, in r: NSRect, slide: CGFloat, alpha: (CGFloat) -> CGFloat) {
+        let font = Self.lineFont
+        let (inner, outer) = Self.lane(style, r)
+        let w = (line as NSString).size(withAttributes: [.font: font]).width
+        let over = max(0, w - inner.width)
+        var x = over > 0 ? inner.minX - min(max(slide, 0), over) : inner.midX - w / 2
+        let y = r.midY + font.capHeight / 2 - font.ascender
+        NSGraphicsContext.saveGraphicsState()
+        NSBezierPath(rect: NSRect(x: outer.minX, y: bounds.minY, width: outer.width, height: bounds.height)).addClip()
+        for ch in line {
+            let s = String(ch) as NSString
+            let cw = s.size(withAttributes: [.font: font]).width
+            let c = x + cw / 2
+            let edge = max(0, min(1, (c - outer.minX) / 10, (outer.maxX - c) / 10))
+            let a = alpha(x) * edge
+            if a > 0.01, let g = NSGraphicsContext.current?.cgContext {
+                if Self.isColourEmoji(ch) {
+                    g.saveGState(); g.setAlpha(a)          // a colour emoji ignores the text colour's alpha
+                    s.draw(at: NSPoint(x: x, y: y), withAttributes: [.font: font])
+                    g.restoreGState()
+                } else {
+                    s.draw(at: NSPoint(x: x, y: y), withAttributes: [
+                        .font: font, .strokeColor: NSColor.black.withAlphaComponent(0.9 * a), .strokeWidth: 16])
+                    s.draw(at: NSPoint(x: x, y: y), withAttributes: [.font: font, .foregroundColor: Palette.text.withAlphaComponent(a)])
+                }
+            }
+            x += cw
+        }
+        NSGraphicsContext.restoreGraphicsState()
     }
 }
