@@ -28,8 +28,8 @@ extension GameKind {
     /// A full-bar game whose view is in this build.
     var isBuilt: Bool {
         switch self {
-        case .germs, .heartbeat, .labSort: return true
-        case .mugRun, .memory: return false
+        case .germs, .heartbeat, .labSort, .memory: return true
+        case .mugRun: return false
         }
     }
 
@@ -39,7 +39,8 @@ extension GameKind {
         case .germs: return GermSmashView()
         case .heartbeat: return HeartbeatView()
         case .labSort: return LabSortView()
-        case .mugRun, .memory: return nil
+        case .memory: return MemoryView()
+        case .mugRun: return nil
         }
     }
 }
@@ -47,3 +48,4 @@ extension GameKind {
 extension GermSmashView: BarGame {}
 extension HeartbeatView: BarGame {}
 extension LabSortView: BarGame {}
+extension MemoryView: BarGame {}
