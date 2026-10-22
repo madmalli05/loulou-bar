@@ -298,6 +298,14 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     the graduation cap or the pink pair while they are on; her saved outfit is never changed. The doctor wears them
     in every scene, and so do the greeting's mug and the Mug Run mug (Wardrobe.headphones). Log: 'audio: output
     <name> (<kind>) -> headphones on', 'headphones: on/off'. `--fake-headphones` toggles them every 20 s.
+  - COFFEE-CUP FORTUNE (v1.32, `--fortune` until approved): a Lebanese fenjen reading. When a focus session ends
+    the bar says "☕ Tap the mug for your fortune" for 4 s; her FIRST tap on the mug in that break turns it over onto
+    a saucer ("☕ Reading your cup…", hats pop off), it comes back up with sparkles and the label reads one of 86
+    fortunes for 6 s (src/Fortune.swift: 42 first, then 44 more at Ahmad's request, 'keep it Lebanese': the white
+    cup, the L in the grounds, Fairuz, the moteur, the Corniche, Raouche, Baalbek, Sannine, Jbeil, Faraya, Teta's
+    tabbouleh...). Shuffled deck in UserDefaults `mugFortuneDeck`: no repeats until all are read, across relaunches.
+    Later taps in the same break change the outfit. Every fortune is measured to fit beside the mug (288 pt).
+    Log: 'fortune: tap at x=... -> reading #n' (the number, not the text).
   - Going back: every build is archived on her Mac. `bash ~/Documents/loulou/rollback.sh 1.10`
     reinstalls v1.10 (exercised for real on 2026-10-21); with no argument it lists versions.
   - To test the pomodoro quickly without touching the login agent: unload it,

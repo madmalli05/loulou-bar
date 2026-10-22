@@ -130,6 +130,12 @@ let kHeadphones = !CommandLine.arguments.contains("--no-headphones")
 /// without pairing any; real changes are ignored while it runs).
 let kFakeHeadphones = CommandLine.arguments.contains("--fake-headphones")
 
+/// --fortune: the Lebanese coffee-cup reading. When a focus session ends the bar says "☕ Tap the mug for your
+/// fortune"; her first tap on the mug in that break turns it over onto a saucer ("Reading your cup…"), it comes back
+/// up and the bar reads one of 86 fortunes for 6 s (no repeats until she has seen them all); later taps in the same
+/// break change the outfit as usual. Off by default until Ahmad has tried it on the real bar.
+let kFortune = CommandLine.arguments.contains("--fortune")
+
 /// --fake-note "text": as if the gist had just said this (testing).
 let kFakeNote: String? = {
     let a = CommandLine.arguments
@@ -907,6 +913,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             let tap = v.tapOnMug()
             let at = tap.x.map { String(Int($0)) } ?? "?"
             if tap.hit {
+                if kFortune, v.fortuneDue {                // the first tap on the mug in a break reads her fortune
+                    let n = v.readFortune()
+                    Log.write("fortune: tap at x=\(at) on the mug (\(tap.how)) -> reading #\(n)")
+                    return
+                }
                 let o = Wardrobe.current.next
                 Wardrobe.wear(o)
                 v.mascot.dressUp(o)
@@ -967,6 +978,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             v.mascot.wear(Wardrobe.current)
             if kKeys { v.mascot.capsLock = capsOn && focusing }
             v.mascot.headphonesConnected = headphonesOn    // before the first draw: already on, no hop
+            v.fortunesEnabled = kFortune && kWardrobe      // a tap on the mug, like the wardrobe
             pomoView = v
             item.view = v
 

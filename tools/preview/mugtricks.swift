@@ -445,7 +445,7 @@ do {
     }
     check("\"👀 Focus!\" is narrower than the countdown, so the mug never dashes for it",
           width("👀 Focus!") <= width("Focus 24:59"), String(format: "(%.0f vs %.0f pt)", width("👀 Focus!"), width("Focus 24:59")))
-    check("there are about 40 fortunes and no two alike", Fortunes.all.count >= 40 && Set(Fortunes.all).count == Fortunes.all.count,
+    check("there are at least 40 fortunes and no two alike", Fortunes.all.count >= 40 && Set(Fortunes.all).count == Fortunes.all.count,
           "(\(Fortunes.all.count))")
 }
 // e. the deck: no repeats until all are read, kept across launches, no repeat across the change of round either
