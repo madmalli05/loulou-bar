@@ -22,6 +22,16 @@ protocol BarGame: AnyObject {
 typealias BarGameView = NSView & BarGame
 
 extension GameKind {
+    /// The games this build can play (the menu shows only these).
+    static var playable: [GameKind] { allCases.filter { $0 == .mugRun || $0.isBuilt } }
+
+    /// A full-bar game whose view is in this build.
+    var isBuilt: Bool {
+        switch self {
+        case .mugRun, .germs, .heartbeat, .labSort, .memory: return false
+        }
+    }
+
     /// A fresh view for a full-bar game (nil for Mug Run, which plays in the 🎮 bar itself).
     func makeView() -> BarGameView? {
         switch self {

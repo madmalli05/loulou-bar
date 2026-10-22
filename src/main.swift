@@ -167,6 +167,10 @@ let kFakeSound = CommandLine.arguments.contains("--fake-sound")
 /// new ones -- Germ Smash, Heartbeat, Lab Sort and Memory -- take over the WHOLE bar like the disco (placement 1), each
 /// with a ‹ on its left end that brings her back to the menu. Off by default until Ahmad has tried it on the real bar.
 let kGames = CommandLine.arguments.contains("--games")
+/// --games-demo: 15 s after launch, open the 🎮 bar and open every game by itself for a few seconds, then back to the
+/// menu (a log-only check on her bar: each game drawn at the bar's width, and its way back). It leaves the tiles' NEW
+/// badges and the last-played rim alone.
+let kGamesDemo = kGames && CommandLine.arguments.contains("--games-demo")
 
 /// --fake-note "text": as if the gist had just said this (testing).
 let kFakeNote: String? = {
@@ -402,6 +406,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         }
         if kTransition && kTransitionDemo {
             DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in self?.transitionDemo() }
+        }
+        if kGamesDemo {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in self?.gamesDemo() }
         }
         if kKeys {
             keys.onKey = { [weak self] e in self?.keyPressed(e) }
@@ -836,11 +843,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     // MARK: - The games (--games)
 
     /// She picked a game on the menu: Mug Run plays right there, the others take over the whole bar.
-    private func startGame(_ k: GameKind) {
+    private func startGame(_ k: GameKind, demo: Bool = false) {
         touch()
         guard isPresented, mode == .game, !showingGreeting, !showingIdle, !showingDisco, fullGame == nil else { return }
-        k.markOpened()
-        GameKind.last = k
+        if !demo {                                     // the self-test leaves her NEW badges and last game alone
+            k.markOpened()
+            GameKind.last = k
+        }
         NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
         if !k.fullBar {
             Log.write("games: mug run, in the game bar")
@@ -853,6 +862,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         fullGame = k
         fullGameSince = Date()
         openBar()
+    }
+
+    /// --games-demo: the 🎮 bar, then every game in turn for a few seconds and back to the menu, then the bar closes.
+    private func gamesDemo(step: Int = 0) {
+        let tour = GameKind.playable
+        if step == 0 {
+            Log.write("games demo: start")
+            mode = .game
+            playingMugRun = false
+            openBar()
+        }
+        guard step < tour.count else {
+            Log.write("games demo: done")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.closeBar() }
+            return
+        }
+        let k = tour[step]
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            guard let self, self.isPresented, self.mode == .game, !self.showingGreeting, !self.showingIdle,
+                  self.fullGame == nil else { Log.write("games demo: stopped"); return }
+            self.startGame(k, demo: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+                guard let self else { return }
+                if k.fullBar {
+                    guard self.fullGame == k else { Log.write("games demo: stopped"); return }
+                    self.leaveFullGame(reopen: true, why: "the demo")
+                } else {
+                    guard self.playingMugRun else { Log.write("games demo: stopped"); return }
+                    self.backToGameMenu()
+                }
+                self.gamesDemo(step: step + 1)
+            }
+        }
     }
 
     /// The ‹ beside Mug Run: back to the menu.

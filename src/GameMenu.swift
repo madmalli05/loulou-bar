@@ -101,7 +101,7 @@ struct GameMenuState: Equatable {
     var flash: CGFloat = 0
 
     static func current() -> GameMenuState {
-        GameMenuState(tiles: GameKind.allCases.map { Tile(kind: $0, progress: $0.progress, isNew: !$0.opened) },
+        GameMenuState(tiles: GameKind.playable.map { Tile(kind: $0, progress: $0.progress, isNew: !$0.opened) },
                       last: GameKind.last, pressed: nil)
     }
 }
