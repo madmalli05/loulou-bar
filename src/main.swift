@@ -112,6 +112,9 @@ let kTransitionStyle: ModeTransitionArt.Style = {
     if let i = a.firstIndex(of: "--transition-style"), i + 1 < a.count, let s = ModeTransitionArt.Style(rawValue: a[i + 1]) { return s }
     return .neuron
 }()
+/// --transition-demo: 15 s after launch, opens the bar and switches modes by itself every 2.5 s, then closes it,
+/// so the transition can be checked from the log with nobody at the bar.
+let kTransitionDemo = CommandLine.arguments.contains("--transition-demo")
 let kTransitionSlow: Double = {
     let a = CommandLine.arguments
     if let i = a.firstIndex(of: "--transition-slow"), i + 1 < a.count, let v = Double(a[i + 1]), v >= 1, v <= 8 { return v }
@@ -213,10 +216,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         let v = ModeTransitionView()
         v.style = kTransitionStyle
         v.translatesAutoresizingMaskIntoConstraints = false
-        v.widthAnchor.constraint(equalToConstant: ModeTransitionView.preferredWidth).isActive = true
+        transitionWidth = v.widthAnchor.constraint(equalToConstant: transitionRoom)
+        transitionWidth?.isActive = true
         v.heightAnchor.constraint(equalToConstant: 30).isActive = true
         return v
     }()
+    /// The transition's width. v1.28 asked for 560 pt and the Touch Bar silently left it out (0 frames drawn): an
+    /// item that does not fit beside the mode slide and the close box is not shown at all. It starts at the quiz's
+    /// 374 pt (which fits) and is then set to the room measured on her bar (measureRoom).
+    private var transitionWidth: NSLayoutConstraint?
+    private var transitionRoom: CGFloat = 374
+    /// The close box (to measure the room to its left).
+    private weak var closeButton: NSButton?
     /// When she last switched modes: a second switch within a second goes straight there (she is flicking through).
     private var lastModeSwitch = Date.distantPast
     private var doctorLowBattery = false
@@ -309,6 +320,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             notes.onNew = { [weak self] _ in self?.noteArrived() }
         }
         if kTransition { ModeTransitionView.duration *= kTransitionSlow }
+        if kTransition && kTransitionDemo {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in self?.transitionDemo() }
+        }
         if kKeys {
             keys.onKey = { [weak self] e in self?.keyPressed(e) }
             keys.onRhythm = { [weak self] r in self?.typingRhythm(r) }
@@ -652,6 +666,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         idleHeldBackLogged = false
         isPresented = TouchBarBridge.presentFullBar(bar, from: kTrayItem, placement: kPlacement)
         Log.write("bar opened (\(showingGreeting ? "greeting" : (showingIdle ? "idle: helix" : "\(mode)")))")
+        if kTransition, !showingGreeting, !showingIdle {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.measureRoom() }
+        }
         syncMascot()
         // NOTE: do NOT hide the tray item here. It is the anchor passed to
         // presentSystemModalTouchBar -- hiding it tears down the whole
@@ -793,6 +810,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         refresh()
     }
 
+    /// How much room the bar really leaves between the mode slide and the close box: the transition is sized to it
+    /// (an item too wide for the bar is silently left out).
+    private func measureRoom() {
+        guard kTransition, isPresented, !showingGreeting, !showingIdle, let close = closeButton,
+              let strip = modeScrubber?.scrubber ?? fullBar?.item(forIdentifier: kModeItem)?.view,
+              let w1 = strip.window, let w2 = close.window, w1 === w2 else { return }
+        let room = close.convert(close.bounds, to: nil).minX - strip.convert(strip.bounds, to: nil).maxX
+        // less the small fixed space after the slide and the gaps between items
+        let width = max(200, min(ModeTransitionView.preferredWidth, room - 28))
+        transitionRoom = width                             // the view may not exist yet: it is made at the first switch
+        if let c = transitionWidth, abs(c.constant - width) > 1 { c.constant = width }
+        Log.write("bar room: \(Int(room)) pt between the mode slide and the close box; transition \(Int(width)) pt")
+    }
+
+    /// --transition-demo: open the bar and switch modes by itself, so the log shows whether the transition is seen.
+    private func transitionDemo(step: Int = 0) {
+        let tour: [Mode] = [.horizon, .clinical, .labs, .life, .study, .quiz, .study]
+        if step == 0 { Log.write("transition demo: start"); openBar() }
+        guard step < tour.count else {
+            Log.write("transition demo: done")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.closeBar() }
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+            guard let self, self.isPresented, !self.showingGreeting else { Log.write("transition demo: stopped"); return }
+            self.selectMode(tour[step])
+            self.transitionDemo(step: step + 1)
+        }
+    }
+
     /// Tap cycles which deadline is labelled.
     @objc private func horizonTapped() {
         touch()
@@ -870,6 +917,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         case kTransitionItem:
             transitionView.removeFromSuperview()           // it may still sit in a bar that openBar replaced
             item.view = transitionView                     // constraints are set once, in the lazy initialiser
+            Log.write("transition: item made, \(Int(transitionWidth?.constant ?? 0)) pt")
 
         case kPomoBar:
             let v = PomodoroView()
@@ -1026,6 +1074,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             b.bezelColor = Palette.accent
             b.font = .systemFont(ofSize: 15, weight: .bold)
             item.view = b
+            closeButton = b
 
         default: return nil
         }

@@ -348,6 +348,13 @@ final class ModeTransitionView: NSButton {
 
     deinit { timer?.invalidate() }
 
+    /// Whether the bar really put it on screen, and when (v1.28's first try drew 0 frames: it was never shown).
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        let at = startedAt.map { String(format: ", %.0f ms into playing", (clock() - $0) * 1000) } ?? ""
+        Log.write("transition: view \(window == nil ? "off" : "on") the bar\(at)")
+    }
+
     /// Play once, then call back (that is where the new mode's items go in). Replaces a transition still playing,
     /// whose completion is dropped: the newer call is the one that decides what comes next. The completion arrives
     /// on time whether or not the view ever reached the screen, so the bar cannot get stuck on a blank strip.
