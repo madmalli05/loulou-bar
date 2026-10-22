@@ -28,14 +28,18 @@ extension GameKind {
     /// A full-bar game whose view is in this build.
     var isBuilt: Bool {
         switch self {
-        case .mugRun, .germs, .heartbeat, .labSort, .memory: return false
+        case .labSort: return true
+        case .mugRun, .germs, .heartbeat, .memory: return false
         }
     }
 
     /// A fresh view for a full-bar game (nil for Mug Run, which plays in the 🎮 bar itself).
     func makeView() -> BarGameView? {
         switch self {
-        case .mugRun, .germs, .heartbeat, .labSort, .memory: return nil
+        case .labSort: return LabSortView()
+        case .mugRun, .germs, .heartbeat, .memory: return nil
         }
     }
 }
+
+extension LabSortView: BarGame {}
