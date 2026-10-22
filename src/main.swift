@@ -158,8 +158,8 @@ let kDiscoNow = CommandLine.arguments.contains("--disco-now")
 /// --bop: while sound plays (music, a video, a voice note), the doctor bops along with little music notes: standing,
 /// nodding over her book, swaying with her coffee; never while treating a patient, and music late at night keeps her
 /// up. From the same CoreAudio watcher as the headphones (no permission): on after 1.5 s of sound, off 3 s after it
-/// stops. Off by default until Ahmad has tried it on the real bar.
-let kBop = CommandLine.arguments.contains("--bop")
+/// stops. Default since v1.37 (Ahmad tried it on the real bar); `--no-bop` turns it off, `--bop` is ignored.
+let kBop = !CommandLine.arguments.contains("--no-bop")
 /// --fake-sound: pretend sound is playing from launch (testing without playing anything).
 let kFakeSound = CommandLine.arguments.contains("--fake-sound")
 
