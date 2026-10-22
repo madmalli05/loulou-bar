@@ -13,8 +13,18 @@ import Cocoa
 //   battery, healthy ....... sinus rhythm, a little faster as it drains
 //   battery, 15-34% ........ tachycardia, amber
 //   battery, under 15% ..... fast, wide, ST elevation, red
-//   battery, 5% or less .... fibrillation, red
+//   battery, 5% or less .... CODE BLUE: the fibrillation dies away into a flat line
+//                            (asystole), the tile pulses red, "CODE BLUE" flashes
+//                            gently, the runtime stays readable
+//   mains back in code blue  one-shot defibrillation: "Clear!", a white flash and a big
+//                            spike, then sinus rhythm with "ROSC" and a tick for ~3 s
 //   mains lost ............. the trace goes flat and the tile flashes OFF GRID
+//
+// TYPING HEARTBEAT: keystroke(kind) lays a small blip over the trace at the write
+// head, shaped by the KIND of key only (letter, space, enter, backspace, digit), so
+// her typing reads as a rhythm without being readable; "64 wpm" replaces the
+// runtime while she types and goes 3 s after she stops. Code blue, OFF GRID and the
+// revive keep their own picture (no blips, the runtime stays).
 //
 // Same footprint as the text readout it replaces (see preferredWidth): the globe
 // bar has overflowed before, so this is not allowed to be wider.
@@ -33,11 +43,36 @@ final class PowerMonitorView: NSButton {
     static let preferredWidth: CGFloat = 132
 
     var power = PowerState(percent: 100, onAC: true, charging: false, minutesRemaining: nil) {
-        didSet { needsDisplay = true }
+        didSet {
+            // mains came back during code blue: shock her back, but only if she saw the code blue
+            // (a flip while the bar was closed just shows the charging monitor, like OFF GRID)
+            if Self.isCodeBlue(oldValue) && !Self.isCodeBlue(power) {
+                codeBlueSince = nil
+                if power.onAC && codeBlueSeen { reviveStart = time; log("code blue: mains back, revive: Clear!") }
+                else { log("code blue: over at \(power.percent)%\(power.onAC ? ", mains back off screen: no revive" : "")") }
+            }
+            // a loose plug: unplugged again mid-revive, so the battery's own picture (OFF GRID, code blue) takes over
+            if reviveStart != nil && !power.onAC { reviveStart = nil; log("code blue: mains lost again, revive stopped") }
+            needsDisplay = true
+        }
     }
 
-    /// Run only while the bar is on screen.
-    var paused = true { didSet { updateTimer() } }
+    /// Run only while the bar is on screen. Pausing also forgets what only made sense on screen.
+    var paused = true {
+        didSet {
+            if paused {
+                if reviveStart != nil { log("code blue: bar closed, revive stopped") }
+                codeBlueSeen = false; reviveStart = nil; endTyping()
+            }
+            updateTimer()
+        }
+    }
+
+    /// Transitions only (the real bar cannot be screenshotted: the log is how we see it). The preview captures it.
+    var log: (String) -> Void = { Log.write($0) }
+
+    /// What kind of key she pressed: never which key.
+    enum Keystroke { case letter, space, enter, backspace, digit }
 
     /// The monitor's own clock, in seconds of running time. Advanced by step(dt).
     private(set) var time: Double = 0
@@ -56,6 +91,24 @@ final class PowerMonitorView: NSButton {
     private var colAccum = 0.0
     private var beatClock = 0.0
     private var fibIndex = 0
+    /// Added to the next columns as they are written: the shock spike, typing blips.
+    private var overlay: [Float] = []
+
+    // MARK: Code blue
+    static let fibFade: Double = 3.0             // seconds for the fibrillation to die away to a flat line
+    static let clearLength: Double = 2.0         // "Clear!" charging, before the shock
+    static let roscLength: Double = 3.2          // "ROSC" after the shock
+    private var codeBlueSince: Double?
+    private var codeBlueSeen = false
+    private var reviveStart: Double?
+
+    // MARK: Typing
+    static let typingHold: Double = 3.0          // the wpm readout stays this long after the last key
+    private var pendingKeys: [Keystroke] = []
+    private var keyTimes: [Double] = []
+    private var burstKeys = 0
+    private var shownWPM = 0
+    private var wpmAt = -1.0
 
     override var isFlipped: Bool { true }
     override var allowsVibrancy: Bool { true }
@@ -76,22 +129,56 @@ final class PowerMonitorView: NSButton {
         timer?.invalidate(); timer = nil
         guard !paused else { return }
         lastTick = CACurrentMediaTime()
-        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+        let t = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
             guard let self else { return }
             let now = CACurrentMediaTime()
             self.step(min(now - self.lastTick, 0.25))        // a long stall must not fast-forward the sweep
             self.lastTick = now
         }
+        RunLoop.main.add(t, forMode: .common)               // keeps sweeping while a touch is being tracked
+        timer = t
     }
 
     /// Mains just dropped: flash OFF GRID for a few seconds, with the trace gone flat.
-    func offGrid() { alarmUntil = time + Self.alarmLength }
+    func offGrid() { alarmUntil = time + Self.alarmLength; overlay.removeAll() }
     static let alarmLength: Double = 4.5
     private var alarming: Bool { time < alarmUntil }
 
+    private static func isCodeBlue(_ p: PowerState) -> Bool { !p.onAC && p.percent <= 5 }
+    private var reviving: Double? { reviveStart.map { time - $0 } }
+
+    /// A key went down. Nothing is drawn here: blips are laid onto the trace at the next frame, and while
+    /// the bar is not on screen typing costs nothing at all.
+    func keystroke(_ k: Keystroke) {
+        guard !paused else { return }
+        if keyTimes.last.map({ time - $0 >= Self.typingHold }) ?? true { burstKeys = 0; wpmAt = -1 }
+        if pendingKeys.count < 4 { pendingKeys.append(k) }   // key repeat must not pile up behind the head
+        keyTimes.append(time)
+        burstKeys += 1
+    }
+
+    private var typing: Bool { keyTimes.last.map { time - $0 < Self.typingHold } ?? false }
+    /// The rate the readout shows, or nil when she is not typing (or has pressed only a key or two).
+    var typingWPM: Int? { typing && shownWPM > 0 ? shownWPM : nil }
+
+    private func endTyping() {
+        if burstKeys > 0 { log("typing: \(burstKeys) keys, \(shownWPM) wpm") }
+        pendingKeys.removeAll(); keyTimes.removeAll(); burstKeys = 0; shownWPM = 0
+    }
+
     /// Advance the monitor by `dt` seconds (pure: no clock, no drawing beyond needsDisplay).
     func step(_ dt: Double) {
+        let before = reviving
         time += dt
+        if Self.isCodeBlue(power) {
+            if codeBlueSince == nil { codeBlueSince = time; log("code blue: \(power.percent)%, unplugged") }
+            codeBlueSeen = true
+        }
+        if let rt = reviving, let b = before {
+            if b < Self.clearLength && rt >= Self.clearLength { shock() }
+            if rt >= Self.clearLength + Self.roscLength { reviveStart = nil; log("code blue: ROSC over, charging") }
+        }
+        stepTyping()
         let r = rhythm()
         let colDt = 1.0 / Double(speed * 2)
         colAccum += dt
@@ -104,11 +191,15 @@ final class PowerMonitorView: NSButton {
 
     // MARK: - Rhythm
 
-    private enum Kind { case sinus, paced, tachy, dying }
+    private enum Kind { case sinus, paced, tachy, arrest }
     private struct Rhythm { var bpm: Double; var kind: Kind; var color: NSColor }
 
     private func rhythm() -> Rhythm {
         let p = power.percent
+        if let rt = reviving {             // flat until the shock, then her own sinus rhythm
+            return rt < Self.clearLength ? Rhythm(bpm: 0, kind: .arrest, color: Palette.bad)
+                                         : Rhythm(bpm: 62, kind: .sinus, color: Palette.good)
+        }
         if power.onAC {
             return power.charging ? Rhythm(bpm: 74, kind: .paced, color: Palette.good)
                                   : Rhythm(bpm: 62, kind: .sinus, color: Palette.good)
@@ -117,7 +208,48 @@ final class PowerMonitorView: NSButton {
         case 35...:  return Rhythm(bpm: 62 + Double(100 - p) * 0.5, kind: .sinus, color: Palette.good)
         case 15..<35: return Rhythm(bpm: 94 + Double(35 - p) * 1.3, kind: .sinus, color: Palette.warn)
         case 6..<15: return Rhythm(bpm: 120 + Double(15 - p) * 2.5, kind: .tachy, color: Palette.bad)
-        default:     return Rhythm(bpm: 150, kind: .dying, color: Palette.bad)
+        default:     return Rhythm(bpm: 0, kind: .arrest, color: Palette.bad)       // code blue
+        }
+    }
+
+    /// The defibrillator fires: one huge up-and-down artefact, then the first beat comes about half a second later.
+    private func shock() {
+        overlay = [0.35, 1.05, 1.6, 0.7, -0.6, -1.5, -0.9, -0.35, 0.12, 0.05]
+        beatClock = -0.25
+        log("code blue: shock")
+    }
+
+    /// Typing blips, by kind of key, as column heights (half a point each). Small next to a heartbeat (R is 1.0),
+    /// except enter, which is a big beat.
+    private static func blip(_ k: Keystroke) -> [Float] {
+        switch k {
+        case .letter:    return [-0.08, 0.42, -0.16, 0]                           // a small QRS
+        case .space:     return [0.08, 0.18, 0.26, 0.28, 0.22, 0.12, 0]            // a small P wave
+        case .enter:     return [-0.14, 0.45, 0.92, 0.40, -0.38, -0.12, 0]         // a big beat
+        case .backspace: return [0.08, -0.42, 0.16, 0]                            // the QRS upside down
+        case .digit:     return [0.85, 0]                                         // a narrow spike, taller than a letter
+        }
+    }
+
+    /// Lay this frame's keys onto the trace (one after another, never stacked) and keep the wpm current.
+    private func stepTyping() {
+        if !pendingKeys.isEmpty {
+            // no blips over OFF GRID, code blue or the defibrillator: a flat line has to stay flat
+            if !alarming && reviving == nil && !Self.isCodeBlue(power) {
+                for k in pendingKeys where overlay.count < 24 { overlay += Self.blip(k) }
+            }
+            pendingKeys.removeAll()
+        }
+        guard !keyTimes.isEmpty else { return }
+        if !typing { endTyping(); return }
+        keyTimes.removeAll { time - $0 > 10 }
+        if time - wpmAt >= 0.5 {                            // a number that changes every frame cannot be read
+            // from the spacing of her last 10 s of keys, so it is right from the first word instead of creeping up;
+            // a stray key (space to pause a video) is not typing and shows no rate
+            if keyTimes.count >= 5, let first = keyTimes.first, let last = keyTimes.last, last > first {
+                shownWPM = min(199, Int((Double(keyTimes.count - 1) / (last - first) * 12).rounded()))   // 5 keys a word
+            } else { shownWPM = 0 }
+            wpmAt = time
         }
     }
 
@@ -147,11 +279,15 @@ final class PowerMonitorView: NSButton {
         var spike = false
         if !alarming {
             switch r.kind {
-            case .dying:
-                fibIndex += 1
-                let i = Double(fibIndex)
-                // coarse, irregular waves (ventricular fibrillation), not noise: ~3.5pt wavelength, wandering height
-                v = Float(0.80 * sin(i * 0.80) * (0.55 + 0.45 * sin(i * 0.071)) + 0.22 * sin(i * 2.1 + 1))
+            case .arrest:
+                // the fibrillation it had dies away into a flat line (asystole)
+                let fade = codeBlueSince.map { max(0, 1 - (time - $0) / Self.fibFade) } ?? 0
+                if fade > 0 {
+                    fibIndex += 1
+                    let i = Double(fibIndex)
+                    // coarse, irregular waves (ventricular fibrillation), not noise: ~3.5pt wavelength, wandering height
+                    v = Float(fade) * Float(0.80 * sin(i * 0.80) * (0.55 + 0.45 * sin(i * 0.071)) + 0.22 * sin(i * 2.1 + 1))
+                }
             case .sinus, .paced, .tachy:
                 let period = 60 / r.bpm
                 let sc = min(1, period / 0.62)            // squeeze the beat when the rate is high
@@ -164,6 +300,7 @@ final class PowerMonitorView: NSButton {
                 }
             }
         }
+        if !overlay.isEmpty { v += overlay.removeFirst() }
         buf[head] = v
         spikes[head] = spike
         head = (head + 1) % cols
@@ -190,15 +327,20 @@ final class PowerMonitorView: NSButton {
         let flashOn = alarming && Int((alarmUntil - time) * 5) % 2 == 0           // flashes 2.5 times a second
         let tile = bounds.insetBy(dx: 0.5, dy: 1.5)
         let tilePath = NSBezierPath(roundedRect: tile, xRadius: 7, yRadius: 7)
+        // code blue breathes slowly (0.8 Hz: an alarm she notices, not a strobe)
+        let codeBlue = !alarming && reviving == nil && Self.isCodeBlue(power)
+        let breath = CGFloat(0.5 - 0.5 * cos(2 * Double.pi * time * 0.8))
 
         // the tile
         if flashOn {
             Palette.bad.withAlphaComponent(0.95).setFill()
+        } else if codeBlue {
+            Palette.bad.withAlphaComponent(0.10 + 0.24 * breath).setFill()
         } else {
             NSColor.white.withAlphaComponent(0.07).setFill()
         }
         tilePath.fill()
-        (alarming ? Palette.bad : r.color).withAlphaComponent(alarming ? 0.9 : 0.42).setStroke()
+        (alarming ? Palette.bad : r.color).withAlphaComponent(alarming ? 0.9 : codeBlue ? 0.5 + 0.5 * breath : 0.42).setStroke()
         tilePath.lineWidth = 1
         tilePath.stroke()
 
@@ -216,6 +358,21 @@ final class PowerMonitorView: NSButton {
 
         drawTrace(color: r.color, hidden: false)
 
+        if let rt = reviving {
+            if rt < Self.clearLength { drawClear(rt); return }
+            drawROSC(rt - Self.clearLength)
+            drawFlash(rt - Self.clearLength)
+            return
+        }
+        if codeBlue {
+            let font = NSFont.systemFont(ofSize: 9, weight: .heavy)
+            let t = "CODE BLUE" as NSString
+            let w = t.size(withAttributes: [.font: font]).width
+            let p = NSPoint(x: traceX0 + traceW / 2 - w / 2, y: bounds.midY + font.capHeight / 2 - font.ascender)
+            t.draw(at: p, withAttributes: [.font: font, .strokeColor: NSColor.black.withAlphaComponent(0.85), .strokeWidth: 14])
+            t.draw(at: p, withAttributes: [.font: font, .foregroundColor: NSColor.white.withAlphaComponent(0.45 + 0.55 * breath)])
+        }
+
         // the numbers
         let numColor: NSColor = power.onAC ? Palette.good : (power.percent < 15 ? Palette.bad : (power.percent < 35 ? Palette.warn : Palette.text))
         let x0 = traceX0 + traceW + 7
@@ -226,6 +383,7 @@ final class PowerMonitorView: NSButton {
         ("%" as NSString).draw(at: NSPoint(x: x0 + pw + 0.5, y: 5.0),
                                withAttributes: [.font: NSFont.systemFont(ofSize: 9, weight: .semibold),
                                                 .foregroundColor: numColor.withAlphaComponent(0.8)])
+        if typingWPM != nil && !codeBlue { drawWPM(x0); return }       // in code blue the runtime matters more
         let small = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
         let line2: String
         if power.onAC { line2 = power.charging ? "charging" : "on mains" }
@@ -235,6 +393,75 @@ final class PowerMonitorView: NSButton {
     }
 
     private var traceX0: CGFloat { 6 }
+
+    /// "⌨ 64 wpm" in place of the runtime: a little keyboard (outline, two rows of keys, a space bar) and the rate.
+    private func drawWPM(_ x0: CGFloat) {
+        let kb = NSRect(x: x0 + 0.5, y: 18.5, width: 11, height: 7.5)
+        let outline = NSBezierPath(roundedRect: kb, xRadius: 1.6, yRadius: 1.6)
+        outline.lineWidth = 1
+        Palette.text.withAlphaComponent(0.85).setStroke()
+        outline.stroke()
+        Palette.text.setFill()
+        for row in 0..<2 {
+            for col in 0..<4 {
+                NSRect(x: kb.minX + 1.7 + CGFloat(col) * 2.1, y: kb.minY + 1.5 + CGFloat(row) * 1.8, width: 1.2, height: 1.1).fill()
+            }
+        }
+        NSRect(x: kb.minX + 3, y: kb.maxY - 2.2, width: 5, height: 1.0).fill()
+        let font = NSFont.systemFont(ofSize: 10, weight: .semibold)
+        ("\(shownWPM) wpm" as NSString).draw(at: NSPoint(x: kb.maxX + 3, y: 16.3),
+                                             withAttributes: [.font: font, .foregroundColor: Palette.text])
+    }
+
+    /// "⚡ Clear!" across the tile while the paddles charge: the greeting defibrillator's look (white to amber,
+    /// pulsing faster as the charge builds, a black halo so the trace never costs legibility).
+    private func drawClear(_ rt: Double) {
+        let charge = CGFloat(rt / Self.clearLength)
+        let fade = CGFloat(min(1, rt / 0.25))
+        let beat = 1 + 0.07 * CGFloat(sin(rt * (6 + 14 * Double(charge))))
+        let amber = NSColor(srgbRed: 1.0, green: 0.78, blue: 0.20, alpha: 1)
+        let color = NSColor.white.blended(withFraction: charge, of: amber) ?? .white
+        let font = NSFont.systemFont(ofSize: 15, weight: .heavy)
+        let boltFont = NSFont.systemFont(ofSize: 13)
+        let word = "Clear!" as NSString, bolt = "⚡" as NSString
+        let ww = word.size(withAttributes: [.font: font]).width
+        let bw = bolt.size(withAttributes: [.font: boltFont]).width
+        let mid = NSPoint(x: bounds.midX, y: bounds.midY)
+        guard let g = NSGraphicsContext.current?.cgContext else { return }
+        g.saveGState()
+        g.translateBy(x: mid.x, y: mid.y); g.scaleBy(x: beat, y: beat); g.translateBy(x: -mid.x, y: -mid.y)
+        let x = mid.x - (bw + 5 + ww) / 2
+        bolt.draw(at: NSPoint(x: x, y: mid.y + boltFont.capHeight / 2 - boltFont.ascender),
+                  withAttributes: [.font: boltFont, .foregroundColor: NSColor.white.withAlphaComponent(fade)])
+        let y = mid.y + font.capHeight / 2 - font.ascender
+        word.draw(at: NSPoint(x: x + bw + 5, y: y), withAttributes: [
+            .font: font, .strokeColor: NSColor.black.withAlphaComponent(0.9 * fade), .strokeWidth: 16])
+        word.draw(at: NSPoint(x: x + bw + 5, y: y), withAttributes: [.font: font, .foregroundColor: color.withAlphaComponent(fade)])
+        g.restoreGState()
+    }
+
+    /// Return of spontaneous circulation: a green tick and "ROSC" where the numbers go.
+    private func drawROSC(_ ts: Double) {
+        let a = CGFloat(min(1, max(0, (ts - 0.25) / 0.3), max(0, (Self.roscLength - ts) / 0.4)))
+        guard a > 0 else { return }
+        let x0 = traceX0 + traceW + 7
+        let tick = NSBezierPath()
+        tick.move(to: NSPoint(x: x0 + 1, y: 15.5)); tick.line(to: NSPoint(x: x0 + 5, y: 19.5)); tick.line(to: NSPoint(x: x0 + 12, y: 10.5))
+        tick.lineWidth = 2.6; tick.lineCapStyle = .round; tick.lineJoinStyle = .round
+        Palette.good.withAlphaComponent(a).setStroke()
+        tick.stroke()
+        let font = NSFont.systemFont(ofSize: 14, weight: .heavy)
+        ("ROSC" as NSString).draw(at: NSPoint(x: x0 + 16, y: bounds.midY + font.capHeight / 2 - font.ascender),
+                                  withAttributes: [.font: font, .foregroundColor: Palette.good.withAlphaComponent(a)])
+    }
+
+    /// The white flash that snaps on at the shock and drains away (the greeting defibrillator's curve).
+    private func drawFlash(_ ts: Double) {
+        guard ts < 0.6 else { return }
+        let a: CGFloat = ts < 0.05 ? CGFloat(ts / 0.05) : CGFloat(pow(1 - (ts - 0.05) / 0.55, 1.8))
+        NSColor.white.withAlphaComponent(a).setFill()
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 1.5), xRadius: 7, yRadius: 7).fill()
+    }
 
     /// The sweeping trace: oldest data first, ending at the write head, with the erased gap ahead of it.
     private func drawTrace(color: NSColor, hidden: Bool) {
