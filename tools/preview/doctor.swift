@@ -671,7 +671,7 @@ func film(_ name: String, seconds: Double, fps: Double = 15, mag: Int = 3, _ set
 _ = film("-hairfix.gif", seconds: 6) { s in s.at(1) { s.sit { $0.cameraOn = true } } }
 _ = film("-codeblue.gif", seconds: 13) { s in s.sit { $0.codeBlue = true }; s.at(6.5) { s.sit { $0.codeBlue = false } } }
 _ = film("-typing.gif", seconds: 15) { s in
-    s.sit { $0.typing = true; $0.headphones = true }
+    s.sit { $0.typing = true }                          // typing alone: the headphones are their own feature (#4)
     for i in 0..<100 { s.at(1.0 + Double(i) * 0.13) { s.d.keyPulse() } }
     s.at(5) { s.d.trigger(.facepalm) }
     s.at(8.5) { s.d.trigger(.sent) }

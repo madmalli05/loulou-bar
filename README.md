@@ -264,6 +264,19 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     endGreeting() only closes a bar that is still visible (after the system's X it just clears the flags).
     The log says 'note: new (N chars, hash)', 'note: shown n of 3', 'note: shown on its own', never the text. Do
     not test with --fake-note on her Mac: a simulated note is stored like a real one and would greet her later.
+  - KEYBOARD INTERACTION (v1.26, `--keys` until approved): KeyWatch (src/KeyWatch.swift) is a listen-only
+    CGEventTap on the main run loop; Input Monitoring is asked once (IOHIDRequestAccess), then rechecked every 60 s
+    so it starts without a relaunch (macOS may still want one: 'keys: event tap refused' once in the log). Password
+    fields switch on secure input and the tap gets nothing. Only kinds of keys and the typing rhythm are used:
+    nothing typed is kept or logged. main.swift: keyPressed() sends text keys to the doctor (keyPulse; she sits at
+    her desk typing while a key came in the last 4 s), to the battery monitor (a blip per key, shaped by kind:
+    letter QRS, space P wave, enter big beat, backspace upside down, digit spike; '⌨ N wpm' replaces the runtime
+    while she types) and, during a focus session, to the mug (steam puffs; fire while a >=60 wpm streak lasts;
+    wink on cmd-C; a mini-mug pops out on cmd-V; shouting eyes while caps lock is on, applied only when it changes).
+    typingRhythm(): a backspace burst (4 in 1.5 s) -> the doctor facepalms and the mug winces; a long message sent
+    (Enter after 40+ keys) -> her thumbs-up and a paper plane; cmd-S -> a green 'saved' tick. Log: 'keys: watching',
+    'keys: on fire at N wpm', 'keys: backspace burst', 'keys: long message sent', 'keys: caps lock on/off'.
+    `--fake-typing N` types at N wpm for 30 s, 10 s after launch, through the real path.
   - Going back: every build is archived on her Mac. `bash ~/Documents/loulou/rollback.sh 1.10`
     reinstalls v1.10 (exercised for real on 2026-10-21); with no argument it lists versions.
   - To test the pomodoro quickly without touching the login agent: unload it,

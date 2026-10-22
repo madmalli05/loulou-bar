@@ -81,10 +81,23 @@ let kWardrobe = !CommandLine.arguments.contains("--no-wardrobe")
 
 /// --notes: Ahmad's notes. He edits a secret gist; the app fetches it (launch, wake, unlock, every minute) and the
 /// next greetings show it as a line after "Good morning" ("💌  Ahmad: ..."), for 3 greetings or 48 hours. The doctor
-/// carries an envelope until a greeting has shown it, and tapping her then opens it. Off by default until Ahmad has
-/// tried it on the real bar. Default since v1.25 (Ahmad: "works perfectly"); `--no-notes` turns it off, `--notes`
-/// from the test phase is accepted and ignored.
+/// carries an envelope until a greeting has shown it, and tapping her then opens it. Default since v1.25 (Ahmad:
+/// "works perfectly"); `--no-notes` turns it off, `--notes` from the test phase is accepted and ignored.
 let kNotes = !CommandLine.arguments.contains("--no-notes")
+/// --keys: the bar reacts to her typing (Input Monitoring, asked once; kinds of keys only, never what she types).
+/// The doctor types at her desk while she types, facepalms at a burst of deletes, gives a thumbs-up when a long
+/// message goes and a green "saved" tick on cmd-S; the battery monitor's line blips with every key and shows her
+/// wpm; during a focus session the mug puffs steam with her keys, catches fire on a fast streak, winces at deletes,
+/// winks at cmd-C, pops a copy of itself at cmd-V and shouts while caps lock is on.
+/// Off by default until Ahmad has tried it on the real bar.
+let kKeys = CommandLine.arguments.contains("--keys")
+/// --fake-typing N: 10 s after launch, types at N wpm for 30 s through the real path (testing without a keyboard).
+let kFakeTyping: Double? = {
+    let a = CommandLine.arguments
+    if let i = a.firstIndex(of: "--fake-typing"), i + 1 < a.count, let v = Double(a[i + 1]), v > 0 { return v }
+    return nil
+}()
+
 /// --fake-note "text": as if the gist had just said this (testing).
 let kFakeNote: String? = {
     let a = CommandLine.arguments
@@ -165,6 +178,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     private var noteAfterGreeting = false
     /// When the greeting or heads-up on screen ends, her mode's bar opens (she reached for it) instead of closing.
     private var reopenAfterGreeting = false
+    /// Her typing (--keys): kinds and rhythm only, never what she types. A stored property: the tap holds it unretained.
+    private let keys = KeyWatch()
+    /// The last key that typed something: the doctor sits down to type while it is recent.
+    private var lastKeyAt = Date.distantPast
+    /// Caps lock as last reported (macOS can repeat it when caps lock switches the input source).
+    private var capsOn = false
+    /// A fast typing streak is on (the mug's fire is kept alight by her keys until it cools).
+    private var keysOnFire = false
     private var doctorLowBattery = false
     private var doctorTicks = 0
     private var trayWidth: NSLayoutConstraint!
@@ -254,6 +275,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             }
             notes.onNew = { [weak self] _ in self?.noteArrived() }
         }
+        if kKeys {
+            keys.onKey = { [weak self] e in self?.keyPressed(e) }
+            keys.onRhythm = { [weak self] r in self?.typingRhythm(r) }
+            keys.start()                                   // asks for Input Monitoring once, then waits for it
+            if let w = kFakeTyping {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in self?.keys.simulateTyping(wpm: w, seconds: 30) }
+            }
+        }
         greet()
 
         tick = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
@@ -320,6 +349,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         s.lowBattery = doctorLowBattery
         s.day = DayPart.at(hour: kFakeHour ?? Calendar.current.component(.hour, from: Date()))
         s.noteWaiting = kNotes && notes.pending != nil && notes.shownCount == 0   // an envelope until a greeting shows it
+        s.typing = kKeys && Date().timeIntervalSince(lastKeyAt) < 4              // she is typing: the doctor types too
         if s != pill.director.situation { pill.director.situation = s }
     }
 
@@ -608,6 +638,67 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         helixView?.paused = !(isPresented && showingIdle)
     }
 
+    // MARK: - Her typing (--keys)
+
+    private var focusing: Bool { pomo.isRunning && pomo.phase == .work }
+
+    /// Every key (on the main run loop). Nothing about which key is kept or logged.
+    private func keyPressed(_ e: KeyEvent) {
+        if case .capsLock(let on) = e.kind {
+            guard on != capsOn else { return }                 // react to changes only
+            capsOn = on
+            pomoView?.mascot.capsLock = on && focusing
+            Log.write("keys: caps lock \(on ? "on" : "off")")
+            return
+        }
+        let typed = e.printable || e.kind == .backspace || e.kind == .enter
+        if typed {
+            lastKeyAt = Date()
+            doctorPill?.director.keyPulse()                    // coalesced inside; nothing while she is paused
+        }
+        // the monitor's line: text keys only (arrows and shortcuts are not typing); free when its bar is not up
+        let blip: PowerMonitorView.Keystroke?
+        switch e.kind {
+        case .letter, .other: blip = e.printable ? .letter : nil
+        case .digit:          blip = e.printable ? .digit : nil
+        case .space:          blip = e.printable ? .space : nil
+        case .enter:          blip = .enter
+        case .backspace:      blip = .backspace
+        default:              blip = nil
+        }
+        if let b = blip { powerView?.keystroke(b) }
+        // the mug: during a focus session (its calls do nothing unless the pomodoro bar is on screen)
+        if focusing {
+            if typed { pomoView?.mascot.keystroke() }
+            if typed && keysOnFire { pomoView?.mascot.onFire() }   // her keys keep the flame alight
+            if e.kind == .copy { pomoView?.mascot.wink() }
+            if e.kind == .paste { pomoView?.mascot.pasteClone() }
+        }
+        if e.kind == .save { doctorPill?.director.trigger(.saved) }
+    }
+
+    /// The moments in her typing (one log line each, never the keys).
+    private func typingRhythm(_ r: RhythmEvent) {
+        switch r {
+        case .onFire:
+            keysOnFire = true
+            if focusing { pomoView?.mascot.onFire() }
+            Log.write("keys: on fire at \(Int(keys.wpm)) wpm")
+        case .cooled:
+            keysOnFire = false
+            Log.write("keys: cooled")
+        case .backspaceBurst:
+            doctorPill?.director.trigger(.facepalm)
+            if focusing { pomoView?.mascot.wince() }
+            Log.write("keys: backspace burst")
+        case .longMessageSent:
+            doctorPill?.director.trigger(.sent)
+            Log.write("keys: long message sent")
+        case .typingStarted, .typingStopped, .pause:
+            break
+        }
+    }
+
     /// A tap on the greeting ends it now: the hold timer, the view's clock and the flag, so nothing closes the bar
     /// twice (with messages the greeting can be up for ~20 s, long enough for a stale timer to matter).
     @objc private func greetingTapped() {
@@ -727,6 +818,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             v.target = self
             v.action = #selector(pomoTapped)
             v.mascot.wear(Wardrobe.current)
+            if kKeys { v.mascot.capsLock = capsOn && focusing }
             pomoView = v
             item.view = v
 
@@ -941,6 +1033,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     }
 
     private func refresh() {
+        if kKeys { pomoView?.mascot.capsLock = capsOn && focusing }   // a state: shouting only while it lasts (no-op unless it changes)
         let power = PowerMonitor.read()
         let fresh = Date().timeIntervalSince(lastRefresh) < 5
         lastRefresh = Date()
