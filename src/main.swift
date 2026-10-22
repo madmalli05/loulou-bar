@@ -123,8 +123,9 @@ let kTransitionSlow: Double = {
 
 /// --headphones: when her Bluetooth headphones are the sound output (her black Sony WH-CH720N, or any; a speaker does
 /// not count), the mug and the doctor put on black headphones, and take them off when they disconnect. Read from
-/// CoreAudio: no permission. Her chosen outfit is never changed. Off by default until Ahmad has tried it.
-let kHeadphones = CommandLine.arguments.contains("--headphones")
+/// CoreAudio: no permission. Her chosen outfit is never changed. Default since v1.31 (Ahmad tried it with his
+/// AirPods: "amazing results"); `--no-headphones` turns it off, `--headphones` is ignored.
+let kHeadphones = !CommandLine.arguments.contains("--no-headphones")
 /// --fake-headphones: pretend they connect 20 s after launch and then disconnect and reconnect every 20 s (testing
 /// without pairing any; real changes are ignored while it runs).
 let kFakeHeadphones = CommandLine.arguments.contains("--fake-headphones")

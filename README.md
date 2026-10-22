@@ -291,7 +291,7 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     v1.28 asked for 560 pt and drew 0 FRAMES on the real bar: the Touch Bar silently leaves out an item that does not
     fit. Her bar has 430 pt between the mode slide and the close box; the app measures that room when a mode bar
     opens (log 'bar room: N pt') and sizes the transition to it (402 pt there).
-  - HEADPHONES (v1.30, `--headphones` until approved): AudioWatch (src/AudioWatch.swift) follows the default sound
+  - HEADPHONES (default since v1.31; `--no-headphones` turns it off; proven with AirPods Pro on her Mac): AudioWatch (src/AudioWatch.swift) follows the default sound
     output with CoreAudio property listeners (no permission, no polling): Bluetooth or wired headphones = on (a
     Bluetooth speaker / soundbar / HomePod / TV does not count). Then the pomodoro mug hops into BLACK over-ears
     (like her Sony WH-CH720N) with sparkles, layered over glasses / scrub caps / surgeon / stethoscope and replacing
