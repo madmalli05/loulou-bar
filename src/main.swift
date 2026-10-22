@@ -28,6 +28,9 @@ let kSoonItem  = NSTouchBarItem.Identifier("ca.loulou.touchbar.soon")
 let kCloseItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.close")
 let kTransitionItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.transition")
 let kDiscoItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.disco")
+let kGameMenuItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.gamemenu")
+let kGameBackItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.gameback")
+let kFullGameItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.fullgame")
 
 let kPlacement: Int64 = {
     let a = CommandLine.arguments
@@ -160,6 +163,11 @@ let kBop = CommandLine.arguments.contains("--bop")
 /// --fake-sound: pretend sound is playing from launch (testing without playing anything).
 let kFakeSound = CommandLine.arguments.contains("--fake-sound")
 
+/// --games: the 🎮 mode opens on a menu of games (GameMenu.swift). Mug Run plays right there, as it always has; the four
+/// new ones -- Germ Smash, Heartbeat, Lab Sort and Memory -- take over the WHOLE bar like the disco (placement 1), each
+/// with a ‹ on its left end that brings her back to the menu. Off by default until Ahmad has tried it on the real bar.
+let kGames = CommandLine.arguments.contains("--games")
+
 /// --fake-note "text": as if the gist had just said this (testing).
 let kFakeNote: String? = {
     let a = CommandLine.arguments
@@ -278,6 +286,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     private var discoWidth: NSLayoutConstraint?
     /// When she last switched modes: a second switch within a second goes straight there (she is flicking through).
     private var lastModeSwitch = Date.distantPast
+    /// The game menu (--games). Mug Run picked from it plays in the 🎮 bar itself until the ‹, a mode switch or ✕.
+    private var gameMenu: GameMenuView?
+    private var playingMugRun = false
+    /// The game that has the whole bar (--games), its view, its width and when it came up.
+    private var fullGame: GameKind?
+    private var fullGameView: BarGameView?
+    private var fullGameWidth: NSLayoutConstraint?
+    private var fullGameSince = Date.distantPast
     private var doctorLowBattery = false
     private var doctorTicks = 0
     private var trayWidth: NSLayoutConstraint!
@@ -492,6 +508,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     @objc private func trayTapped() {
         // the show has the whole bar, so the pill is hidden while it plays; a tap here means the system put it away
         if showingDisco { Log.write("disco: ended by a tap"); discoView?.stop(); showingDisco = false }
+        // a game has the whole bar too, so a tap on the pill means the system put the game away: back to the menu
+        if fullGame != nil { leaveFullGame(reopen: false, why: "the system put it away") }
         // the doctor is holding up Ahmad's envelope: a tap opens it (the greeting, with his note)
         if kNotes, kGreetSeconds > 0, !showingGreeting, doctorPill?.director.situation.noteWaiting == true {
             Log.write("note: opened from the doctor's envelope")
@@ -629,6 +647,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         Log.write(style == .defib ? "greeting (defibrillator)" : "greeting")
         doctorPill?.director.trigger(.wave)                         // she waves hello while the greeting plays
         if showingDisco { discoView?.stop(); showingDisco = false } // a wake mid-show: the greeting wins
+        if fullGame != nil { leaveFullGame(reopen: false, why: "a greeting") }   // and mid-game
         lastGreetAt = Date()
         greetMessages = []
         greetHasNote = false
@@ -681,7 +700,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     /// Ahmad's note on its own: one quick heartbeat sweep and the line (a long one slides), then her bar back as it
     /// was -- or opened, when she tapped the doctor's envelope to get here. Never over a Mug Run or a dark screen.
     private func showNote(thenOpen: Bool) {
-        guard kNotes, let note = notes.pending, !showingGreeting, !showingDisco, gameView?.engine.phase != .running,
+        guard kNotes, let note = notes.pending, !showingGreeting, !showingDisco, fullGame == nil, gameView?.engine.phase != .running,
               CGDisplayIsAsleep(CGMainDisplayID()) == 0 else { return }
         Log.write("note: shown on its own")
         let reopen = thenOpen || (isPresented && fullBar?.isVisible == true && !showingIdle)
@@ -714,7 +733,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             return [kModeItem, .fixedSpaceSmall, kGreetItem, .fixedSpaceSmall,
                     kPowerItem, .fixedSpaceSmall, kSkyItem, .flexibleSpace, kCloseItem]
         case .game:
-            return [kModeItem, .fixedSpaceSmall, kGameItem, .flexibleSpace, kCloseItem]
+            guard kGames else { return [kModeItem, .fixedSpaceSmall, kGameItem, .flexibleSpace, kCloseItem] }
+            return playingMugRun ? [kModeItem, .fixedSpaceSmall, kGameBackItem, kGameItem, .flexibleSpace, kCloseItem]
+                                 : [kModeItem, .fixedSpaceSmall, kGameMenuItem, .flexibleSpace, kCloseItem]
         case .quiz:
             return [kModeItem, .fixedSpaceSmall, kQuizItem, .flexibleSpace, kCloseItem]
         }
@@ -728,14 +749,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         if isPresented, let old = fullBar { TouchBarBridge.minimizeFullBar(old) }
         let bar = NSTouchBar()
         bar.delegate = self
+        let game = showingDisco || showingGreeting || showingIdle ? nil : fullGame   // a full-bar game, if that is what opens
         bar.defaultItemIdentifiers = showingDisco ? [kDiscoItem]
             : showingGreeting ? [.flexibleSpace, kECGItem, .flexibleSpace]
-            : (showingIdle ? [.flexibleSpace, kHelixItem, .flexibleSpace] : items(for: mode))
+            : showingIdle ? [.flexibleSpace, kHelixItem, .flexibleSpace]
+            : game != nil ? [kFullGameItem]
+            : items(for: mode)
         fullBar = bar
         idleHeldBackLogged = false
-        isPresented = TouchBarBridge.presentFullBar(bar, from: kTrayItem, placement: showingDisco ? 1 : kPlacement)
-        Log.write("bar opened (\(showingDisco ? "disco, the whole bar" : (showingGreeting ? "greeting" : (showingIdle ? "idle: helix" : "\(mode)"))))")
-        if kTransition, !showingGreeting, !showingIdle {
+        isPresented = TouchBarBridge.presentFullBar(bar, from: kTrayItem, placement: showingDisco || game != nil ? 1 : kPlacement)
+        Log.write("bar opened (\(showingDisco ? "disco, the whole bar" : (showingGreeting ? "greeting" : (showingIdle ? "idle: helix" : (game.map { "game: \($0.key), the whole bar" } ?? "\(mode)")))))")
+        if kTransition, !showingGreeting, !showingIdle, game == nil {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.measureRoom() }
         }
         syncMascot()
@@ -750,12 +774,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     /// costs nothing.
     private func syncMascot() {
         // a mode's bar is what she is looking at (not while the transition covers it: the completion resumes it)
-        let live = isPresented && !showingGreeting && !showingIdle && !showingDisco && !(kTransition && transitionView.isPlaying)
+        let live = isPresented && !showingGreeting && !showingIdle && !showingDisco && fullGame == nil && !(kTransition && transitionView.isPlaying)
         pomoView?.mascot.paused = !(live && mode == .study)
         // the battery monitor sweeps only while the globe bar is what she is looking at
         powerView?.paused = !(live && mode == .life)
         // the game's clock runs only while its bar is what she is looking at (leaving abandons a run)
-        gameView?.paused = !(live && mode == .game)
+        gameView?.paused = !(live && mode == .game && (!kGames || playingMugRun))
+        // a full-bar game ticks only while it has the bar
+        fullGameView?.paused = !(isPresented && fullGame != nil && !showingGreeting && !showingIdle && !showingDisco)
         // the helix turns only while the idle screen is up
         helixView?.paused = !(isPresented && showingIdle)
     }
@@ -803,6 +829,95 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             } else {
                 UserDefaults.standard.set(Double(want), forKey: "discoWidth")
                 Log.write("disco: widened to \(Int(want)) pt (\(d.framesDrawn - before) frames since)")
+            }
+        }
+    }
+
+    // MARK: - The games (--games)
+
+    /// She picked a game on the menu: Mug Run plays right there, the others take over the whole bar.
+    private func startGame(_ k: GameKind) {
+        touch()
+        guard isPresented, mode == .game, !showingGreeting, !showingIdle, !showingDisco, fullGame == nil else { return }
+        k.markOpened()
+        GameKind.last = k
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+        if !k.fullBar {
+            Log.write("games: mug run, in the game bar")
+            playingMugRun = true
+            fullBar?.defaultItemIdentifiers = items(for: .game)
+            syncMascot()
+            return
+        }
+        Log.write("games: \(k.key), the whole bar")
+        fullGame = k
+        fullGameSince = Date()
+        openBar()
+    }
+
+    /// The ‹ beside Mug Run: back to the menu.
+    private func backToGameMenu() {
+        touch()
+        guard kGames, mode == .game, playingMugRun else { return }
+        playingMugRun = false
+        Log.write("games: back to the menu from mug run")
+        fullBar?.defaultItemIdentifiers = items(for: .game)
+        syncMascot()
+    }
+
+    /// A full-bar game is over: its ‹ (back to the menu), or something else took the bar (the system's X, a greeting).
+    private func leaveFullGame(reopen: Bool, why: String) {
+        guard let k = fullGame else { return }
+        fullGame = nil
+        fullGameView?.paused = true
+        let v = fullGameView
+        Log.write("games: left \(k.key) (\(why); \(v?.framesDrawn ?? 0) frames at \(Int(v?.bounds.width ?? 0)) pt)")
+        touch()
+        gameMenu?.reload()                                 // the tile shows her new best
+        if reopen { openBar() } else { syncMascot() }       // the menu, with the mode slide and the Control Strip
+    }
+
+    /// The system's X (where esc lives) closes a full-bar game behind our back: a game must not tick on, unseen.
+    private func checkFullGame() {
+        guard let k = fullGame, Date().timeIntervalSince(fullGameSince) > 3, fullBar?.isVisible != true else { return }
+        Log.write("games: \(k.key) is not on screen any more")
+        leaveFullGame(reopen: false, why: "the bar was put away")
+        isPresented = false
+        syncMascot()
+    }
+
+    /// A full-bar game starts at the width the disco proved on her bar (or 572 pt, which fits any bar), then is fitted
+    /// to the bar the same way. A game sitting on its title screen draws nothing new by itself, so each step asks for
+    /// a frame and checks one was drawn: an item too wide for the bar is silently left out and draws nothing.
+    private func fitFullGame(_ v: BarGameView, _ k: GameKind, retry: Bool = true) {
+        guard fullGame == k, fullGameView === v, let c = fullGameWidth else { return }
+        guard v.framesDrawn > 0, let win = v.window else {
+            if retry, c.constant > DiscoView.preferredWidth {
+                Log.write("games: \(k.key) not drawn at \(Int(c.constant)) pt, trying \(Int(DiscoView.preferredWidth))")
+                c.constant = DiscoView.preferredWidth
+                v.needsDisplay = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.fitFullGame(v, k, retry: false) }
+            } else {
+                Log.write("games: \(k.key) is not on the bar (\(v.framesDrawn) frames at \(Int(c.constant)) pt)")
+            }
+            return
+        }
+        let room = (win.contentView?.bounds.width ?? win.frame.width).rounded(.down)
+        let want = max(c.constant, room - 16)
+        Log.write("games: \(k.key) on the bar at \(Int(c.constant)) pt (\(v.framesDrawn) frames); the bar is \(Int(room)) pt wide")
+        guard want > c.constant + 4 else { return }
+        let before = v.framesDrawn, was = c.constant
+        c.constant = want
+        v.needsDisplay = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+            guard let self, self.fullGame == k, self.fullGameView === v else { return }
+            if v.framesDrawn == before {
+                c.constant = was
+                v.needsDisplay = true
+                Log.write("games: \(Int(want)) pt is too wide (no frame drawn), back to \(Int(was))")
+            } else {
+                UserDefaults.standard.set(Double(want), forKey: "discoWidth")
+                Log.write("games: widened to \(Int(want)) pt")
             }
         }
     }
@@ -893,6 +1008,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         guard let bar = fullBar else { return }
         if showingDisco { discoView?.stop(); showingDisco = false }
         if kTransition { transitionView.cancel() }
+        playingMugRun = false
         TouchBarBridge.minimizeFullBar(bar)   // minimize, never dismiss — dismiss kills the pill
         isPresented = false
         showingIdle = false
@@ -912,6 +1028,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     /// Go to a mode (from the segmented control or the sliding strip).
     private func selectMode(_ m: Mode) {
         touch()
+        playingMugRun = false                          // the 🎮 bar opens on its menu again
         let from = mode
         mode = m
         greetTimer?.invalidate()
@@ -1082,6 +1199,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             item.view = d
             DispatchQueue.main.async { d.play { [weak self] in self?.endDisco() } }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.fitDisco(d) }
+
+        case kGameMenuItem:
+            let v = GameMenuView()
+            v.translatesAutoresizingMaskIntoConstraints = false
+            // as wide as the room measured beside the mode slide (402 pt on her bar), never more than the tiles want
+            let w = min(max(transitionRoom, GameMenuView.preferredWidth), 410)
+            v.widthAnchor.constraint(equalToConstant: w).isActive = true
+            v.heightAnchor.constraint(equalToConstant: 30).isActive = true
+            v.onTouch = { [weak self] in self?.touch() }
+            v.onPick = { [weak self] k in self?.startGame(k) }
+            gameMenu = v
+            item.view = v
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                Log.write("game menu is \(Int(v.frame.width)) pt wide (asked for \(Int(w)))\(v.window == nil ? ", NOT on the bar" : "")")
+            }
+
+        case kGameBackItem:
+            let b = GameBackButton()
+            b.translatesAutoresizingMaskIntoConstraints = false
+            b.widthAnchor.constraint(equalToConstant: GameBackButton.preferredWidth).isActive = true
+            b.heightAnchor.constraint(equalToConstant: 30).isActive = true
+            b.onBack = { [weak self] in self?.backToGameMenu() }
+            item.view = b
+
+        case kFullGameItem:
+            fullGameView?.paused = true                    // a view from an earlier bar must not keep ticking
+            guard let k = fullGame, let v = k.makeView() else { Log.write("games: no view for \(fullGame?.key ?? "?")"); return nil }
+            v.translatesAutoresizingMaskIntoConstraints = false
+            let saved = UserDefaults.standard.double(forKey: "discoWidth")
+            let wc = v.widthAnchor.constraint(equalToConstant: saved > 0 ? CGFloat(saved) : DiscoView.preferredWidth)
+            wc.isActive = true
+            fullGameWidth = wc
+            v.heightAnchor.constraint(equalToConstant: 30).isActive = true
+            v.onTouch = { [weak self] in self?.touch() }
+            // after the tap has finished: the bar that holds this view is replaced
+            v.onExit = { DispatchQueue.main.async { [weak self] in self?.leaveFullGame(reopen: true, why: "its back button") } }
+            v.onHaptic = { firm in NSHapticFeedbackManager.defaultPerformer.perform(firm ? .generic : .alignment, performanceTime: .now) }
+            fullGameView = v
+            item.view = v
+            syncMascot()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.fitFullGame(v, k) }
 
         case kTransitionItem:
             transitionView.removeFromSuperview()           // it may still sit in a bar that openBar replaced
@@ -1277,7 +1435,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     /// The bar has been open and untouched for a while, with nothing running: let it settle into the helix.
     private func checkIdle() {
         guard kIdleHelix, isPresented, !showingGreeting, !showingIdle, !showingDisco else { return }
-        guard !pomo.isRunning, gameView?.engine.phase != .running else { touch(); return }
+        guard !pomo.isRunning, gameView?.engine.phase != .running, fullGame == nil else { touch(); return }
         guard Date().timeIntervalSince(lastInteraction) >= kIdleSeconds else { return }
         // isPresented goes stale when the SYSTEM closes the bar (its close box, another app...). The helix must
         // never pop a bar back up that she has put away, so it also needs the bar to really be on screen.
@@ -1301,6 +1459,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
 
     private func onTick() {
         checkIdle()
+        if kGames { checkFullGame() }
         pomo.update()
         updateDoctor()
         if doctorPill == nil { trayButton.title = pillGlyph() }      // the doctor draws herself
