@@ -291,6 +291,13 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     v1.28 asked for 560 pt and drew 0 FRAMES on the real bar: the Touch Bar silently leaves out an item that does not
     fit. Her bar has 430 pt between the mode slide and the close box; the app measures that room when a mode bar
     opens (log 'bar room: N pt') and sizes the transition to it (402 pt there).
+  - HEADPHONES (v1.30, `--headphones` until approved): AudioWatch (src/AudioWatch.swift) follows the default sound
+    output with CoreAudio property listeners (no permission, no polling): Bluetooth or wired headphones = on (a
+    Bluetooth speaker / soundbar / HomePod / TV does not count). Then the pomodoro mug hops into BLACK over-ears
+    (like her Sony WH-CH720N) with sparkles, layered over glasses / scrub caps / surgeon / stethoscope and replacing
+    the graduation cap or the pink pair while they are on; her saved outfit is never changed. The doctor wears them
+    in every scene, and so do the greeting's mug and the Mug Run mug (Wardrobe.headphones). Log: 'audio: output
+    <name> (<kind>) -> headphones on', 'headphones: on/off'. `--fake-headphones` toggles them every 20 s.
   - Going back: every build is archived on her Mac. `bash ~/Documents/loulou/rollback.sh 1.10`
     reinstalls v1.10 (exercised for real on 2026-10-21); with no argument it lists versions.
   - To test the pomodoro quickly without touching the login agent: unload it,

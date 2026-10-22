@@ -388,6 +388,7 @@ enum MugRunArt {
         let G = MugRunEngine.ground, mx = MugRunEngine.mugX
         var pose = MascotPose()
         pose.outfit = Wardrobe.current
+        pose.headphones = Wardrobe.headphones
         var angle: CGFloat = 0, drop: CGFloat = 0
 
         switch e.phase {

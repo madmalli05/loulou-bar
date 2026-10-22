@@ -523,6 +523,7 @@ final class ECGGreetingView: NSButton {
         var p = MascotPose()
         p.mood = style == .headsUp ? .surprised : .happy      // the heads-up: oh! class soon
         p.outfit = Wardrobe.current
+        p.headphones = Wardrobe.headphones
         // the same crouch, spring and landing as the pomodoro hop (0.57 s)
         if t < 0.57 {
             if t < 0.10 { let k = CGFloat(t / 0.10); p.squash = 0.55 * k * k }

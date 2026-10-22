@@ -54,6 +54,9 @@ enum Wardrobe {
     /// The greeting and Mug Run read this; the pomodoro mug changes into it at the top of its hop.
     static var current: MugOutfit = .none
 
+    /// Her own Bluetooth headphones are on: every mug (the greeting's, Mug Run's) wears black ones too. Set by main.
+    static var headphones = false
+
     static func load() {
         current = enabled ? (MugOutfit(rawValue: UserDefaults.standard.string(forKey: key) ?? "") ?? .none) : .none
     }

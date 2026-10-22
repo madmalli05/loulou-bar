@@ -121,6 +121,14 @@ let kTransitionSlow: Double = {
     return 1
 }()
 
+/// --headphones: when her Bluetooth headphones are the sound output (her black Sony WH-CH720N, or any; a speaker does
+/// not count), the mug and the doctor put on black headphones, and take them off when they disconnect. Read from
+/// CoreAudio: no permission. Her chosen outfit is never changed. Off by default until Ahmad has tried it.
+let kHeadphones = CommandLine.arguments.contains("--headphones")
+/// --fake-headphones: pretend they connect 20 s after launch and then disconnect and reconnect every 20 s (testing
+/// without pairing any; real changes are ignored while it runs).
+let kFakeHeadphones = CommandLine.arguments.contains("--fake-headphones")
+
 /// --fake-note "text": as if the gist had just said this (testing).
 let kFakeNote: String? = {
     let a = CommandLine.arguments
@@ -228,6 +236,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     private var transitionRoom: CGFloat = 374
     /// The close box (to measure the room to its left).
     private weak var closeButton: NSButton?
+    /// Her sound output (--headphones): Bluetooth headphones on or off.
+    private let audio = AudioWatch()
+    private var headphonesOn = false
+    private var fakeHeadphonesTimer: Timer?
     /// When she last switched modes: a second switch within a second goes straight there (she is flicking through).
     private var lastModeSwitch = Date.distantPast
     private var doctorLowBattery = false
@@ -319,6 +331,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             }
             notes.onNew = { [weak self] _ in self?.noteArrived() }
         }
+        if kHeadphones {
+            audio.onHeadphones = { [weak self] on, _ in self?.headphonesChanged(on) }
+            audio.start()                                  // event-driven CoreAudio listeners: nothing runs while nothing changes
+            if kFakeHeadphones {
+                var on = false
+                let t = Timer(timeInterval: 20, repeats: true) { [weak self] _ in on.toggle(); self?.audio.simulateHeadphones(on) }
+                RunLoop.main.add(t, forMode: .common)
+                fakeHeadphonesTimer = t
+            }
+        }
         if kTransition { ModeTransitionView.duration *= kTransitionSlow }
         if kTransition && kTransitionDemo {
             DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in self?.transitionDemo() }
@@ -398,6 +420,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         s.day = DayPart.at(hour: kFakeHour ?? Calendar.current.component(.hour, from: Date()))
         s.noteWaiting = kNotes && notes.pending != nil && notes.shownCount == 0   // an envelope until a greeting shows it
         s.typing = kKeys && Date().timeIntervalSince(lastKeyAt) < 4              // she is typing: the doctor types too
+        s.headphones = kHeadphones && headphonesOn                                // black over-ears, like hers
         if s != pill.director.situation { pill.director.situation = s }
     }
 
@@ -691,6 +714,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         helixView?.paused = !(isPresented && showingIdle)
     }
 
+    // MARK: - Her headphones (--headphones)
+
+    /// Her headphones connected or disconnected: the mug hops into (or out of) black ones if its bar is up, every
+    /// other mug and the doctor simply wear them from now on. Her saved outfit is not touched.
+    private func headphonesChanged(_ on: Bool) {
+        guard on != headphonesOn else { return }
+        headphonesOn = on
+        Wardrobe.headphones = on
+        pomoView?.mascot.headphonesConnected = on
+        updateDoctor()
+        Log.write("headphones: \(on ? "on" : "off")")
+    }
+
     // MARK: - Her typing (--keys)
 
     private var focusing: Bool { pomo.isRunning && pomo.phase == .work }
@@ -929,6 +965,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             v.action = #selector(pomoTapped)
             v.mascot.wear(Wardrobe.current)
             if kKeys { v.mascot.capsLock = capsOn && focusing }
+            v.mascot.headphonesConnected = headphonesOn    // before the first draw: already on, no hop
             pomoView = v
             item.view = v
 
