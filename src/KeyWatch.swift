@@ -104,7 +104,8 @@ enum RhythmEvent: Equatable {
 struct TypingRhythm {
     static let typingWindow: TimeInterval = 1.5
     static let wpmWindow: TimeInterval = 10
-    static let fireWPM = 60.0, fireAfter: TimeInterval = 20, coolAfter: TimeInterval = 3, coolWPM = 40.0
+    // Ahmad, after trying it: easier to catch fire (was 60 wpm for 20 s). Cools below 25 so it does not flicker at the edge.
+    static let fireWPM = 37.0, fireAfter: TimeInterval = 12, coolAfter: TimeInterval = 3, coolWPM = 25.0
     static let burstCount = 4, burstWindow: TimeInterval = 1.5
     static let longMessage = 40
     static let pauseAfter: TimeInterval = 5

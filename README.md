@@ -271,7 +271,7 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     nothing typed is kept or logged. main.swift: keyPressed() sends text keys to the doctor (keyPulse; she sits at
     her desk typing while a key came in the last 4 s), to the battery monitor (a blip per key, shaped by kind:
     letter QRS, space P wave, enter big beat, backspace upside down, digit spike; '⌨ N wpm' replaces the runtime
-    while she types) and, during a focus session, to the mug (steam puffs; fire while a >=60 wpm streak lasts;
+    while she types) and, during a focus session, to the mug (steam puffs; fire while a >=37 wpm streak of 12 s lasts;
     wink on cmd-C; a mini-mug pops out on cmd-V; shouting eyes while caps lock is on, applied only when it changes).
     typingRhythm(): a backspace burst (4 in 1.5 s) -> the doctor facepalms and the mug winces; a long message sent
     (Enter after 40+ keys) -> her thumbs-up and a paper plane; cmd-S -> a green 'saved' tick. Log: 'keys: watching',

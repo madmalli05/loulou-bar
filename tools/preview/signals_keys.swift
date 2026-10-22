@@ -138,13 +138,13 @@ for wpm in [30.0, 45, 60, 70, 90, 120] {
 
 do {
     var s = Sim()
-    s.type(wpm: 70, seconds: 40)
+    s.type(wpm: 45, seconds: 40)
     let fire = s.times(.onFire)
-    check("on fire after 20 s at 70 wpm", fire.count == 1 && fire[0] >= 20 && fire[0] <= 23,
+    check("on fire after 12 s at 45 wpm", fire.count == 1 && fire[0] >= 12 && fire[0] <= 15,
           fire.first.map { String(format: "(at %.1f s)", $0) } ?? "(never)")
     let stopAt = s.t
     s.wait(1)
-    s.type(wpm: 70, seconds: 5)                   // a 1 s hesitation does not cool her down
+    s.type(wpm: 45, seconds: 5)                   // a 1 s hesitation does not cool her down
     check("a 1 s hesitation keeps the fire", s.times(.cooled).isEmpty && s.r.onFire)
     let last = s.t
     s.wait(600)
@@ -158,22 +158,22 @@ do {
 }
 do {
     var s = Sim()
-    s.type(wpm: 70, seconds: 25)
+    s.type(wpm: 45, seconds: 18)
     let slow = s.t
-    s.type(wpm: 30, seconds: 20, jitter: 0.1)
+    s.type(wpm: 18, seconds: 20, jitter: 0.1)
     let cooled = s.times(.cooled)
-    check("slowing to 30 wpm without a pause cools her too", s.times(.onFire).count == 1 && cooled.count == 1 && s.r.typing,
+    check("slowing to 18 wpm without a pause cools her too", s.times(.onFire).count == 1 && cooled.count == 1 && s.r.typing,
           cooled.first.map { String(format: "(%.1f s after slowing down)", $0 - slow) } ?? "(never)")
 }
-for wpm in [40.0, 50] {
+for wpm in [25.0, 30] {
     var s = Sim(); s.rng = SplitMix(s: 99)
     s.type(wpm: wpm, seconds: 120)
     check(String(format: "never on fire at %.0f wpm (2 minutes)", wpm), s.times(.onFire).isEmpty)
 }
 do {
     var s = Sim()
-    s.type(wpm: 75, seconds: 15); s.wait(4); s.type(wpm: 75, seconds: 15)
-    check("on fire needs 20 s without a 3 s break (15 + 15 s with a 4 s gap)", s.times(.onFire).isEmpty)
+    s.type(wpm: 75, seconds: 9); s.wait(4); s.type(wpm: 75, seconds: 9)
+    check("on fire needs 12 s without a 3 s break (9 + 9 s with a 4 s gap)", s.times(.onFire).isEmpty)
     s.wait(6); s.type(wpm: 75, seconds: 3)
     let readings = s.type(wpm: 75, seconds: 0.5)
     check("after a pause the wpm starts fresh (no left-over keys)", readings.allSatisfy { abs($0.1 - 75) / 75 < 0.25 },
@@ -503,7 +503,7 @@ func drawChart() {
         let p = NSBezierPath(); p.move(to: NSPoint(x: left, y: y(w))); p.line(to: NSPoint(x: right, y: y(w))); p.lineWidth = 0.5; p.stroke()
         label("\(Int(w))", 14, y(w) - 8, size: 11, color: NSColor(white: 0.55, alpha: 1))
     }
-    let fireLine = NSBezierPath(); fireLine.move(to: NSPoint(x: left, y: y(60))); fireLine.line(to: NSPoint(x: right, y: y(60)))
+    let fireLine = NSBezierPath(); fireLine.move(to: NSPoint(x: left, y: y(TypingRhythm.fireWPM))); fireLine.line(to: NSPoint(x: right, y: y(TypingRhythm.fireWPM)))
     NSColor.systemOrange.setStroke(); fireLine.setLineDash([4, 3], count: 2, phase: 0); fireLine.stroke()
     for s in stride(from: 0.0, through: tMax, by: 10) { label("\(Int(s)) s", x(s) - 8, bottom + 6, size: 11, color: NSColor(white: 0.55, alpha: 1)) }
     // wpm
@@ -522,7 +522,7 @@ func drawChart() {
         label(n, x(t) + 3, top - 22 - CGFloat(row % 2) * 16 + 16, size: 11, color: c)
         row += 1
     }
-    label("typing rhythm, one simulated session: wpm (white), typing (blue), on fire (orange band), 60 wpm (dashed)", left, 6, size: 12)
+    label("typing rhythm, one simulated session: wpm (white), typing (blue), on fire (orange band), the fire threshold (dashed)", left, 6, size: 12)
 }
 var worst = 0.0
 do {
