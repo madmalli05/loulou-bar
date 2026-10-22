@@ -309,7 +309,7 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     tabbouleh...). Shuffled deck in UserDefaults `mugFortuneDeck`: no repeats until all are read, across relaunches.
     Later taps in the same break change the outfit. Every fortune is measured to fit beside the mug (288 pt).
     Log: 'fortune: tap at x=... -> reading #n' (the number, not the text).
-  - THE DISCO EASTER EGG (v1.34, `--disco` until approved): five quick taps on the MUG, the secret button (the last
+  - THE DISCO EASTER EGG (default since v1.35; `--no-disco` turns it off): five quick taps on the MUG, the secret button (the last
     taps within 2 s; the first four dress it up as usual, the fifth starts the show and gives back the outfit it had)
     take over the WHOLE Touch Bar. NOT the doctor pill: v1.34 counted taps on her, but her first tap opens the bar
     and the next ones never reach her (Ahmad, on the real bar). The bar is

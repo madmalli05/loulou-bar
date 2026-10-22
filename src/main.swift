@@ -147,8 +147,8 @@ let kFortune = CommandLine.arguments.contains("--fortune") || UserDefaults.stand
 /// with Ahmad's message ("Aywaaa la2ayte l kabse l serriye 🔒"). Then her bar comes back as it was. Not the doctor pill:
 /// v1.34 counted five taps on her, but the first tap opens the bar and the next ones never reach her (Ahmad, on the
 /// real bar). The first four taps dress the mug up as usual; the fifth starts the show and gives her back the outfit
-/// she had. Off by default until Ahmad has tried it on the real bar.
-let kDisco = CommandLine.arguments.contains("--disco")
+/// she had. Default since v1.35 (Ahmad: "insanely amazing"); `--no-disco` turns it off, `--disco` is ignored.
+let kDisco = !CommandLine.arguments.contains("--no-disco")
 /// --disco-now: also start the show 15 s after launch (a log-only check on her bar, with nobody tapping).
 let kDiscoNow = CommandLine.arguments.contains("--disco-now")
 
