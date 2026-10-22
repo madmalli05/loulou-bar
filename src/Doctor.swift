@@ -1123,7 +1123,7 @@ enum DoctorArt {
             figure(p)
             // the point, spelled out: a clock pops up over her head, its hand going round
             let head = place(p, CGPoint(x: 0, y: -17.5))
-            clock(at: CGPoint(x: head.x - 6.8 * f.facing, y: head.y - 4.2), r: 2.6 * CGFloat(min(1, t / 0.2)), t: t)
+            clock(at: CGPoint(x: head.x - 7.2 * f.facing, y: head.y - 1.6), r: 2.6 * CGFloat(min(1, t / 0.2)), t: t)
 
         case .popcorn:
             // a video in the browser: sitting up in bed with a bucket of popcorn, a handful now and then
@@ -1158,7 +1158,8 @@ enum DoctorArt {
             satchel(hanging: place(p, hand(p, 1)))
             if t < 0.85 {
                 let head = place(p, CGPoint(x: 0, y: -17.5))
-                shout("!", at: CGPoint(x: head.x + 6.5 * f.facing, y: head.y - 4.0), size: 8, color: NSColor(srgbRed: 1, green: 0.88, blue: 0.3, alpha: 1))
+                // on the room side of her head (she runs the other way), clear of her ponytail, the REC and the window
+                shout("!", at: CGPoint(x: head.x - 8.5 * f.facing, y: head.y - 4.0), size: 8, color: NSColor(srgbRed: 1, green: 0.88, blue: 0.3, alpha: 1))
             }
 
         case .run:
@@ -1266,11 +1267,12 @@ enum DoctorArt {
         }
 
         if f.onAir {
-            // on air: a red dot and REC in the top-left corner while the camera is on
-            NSColor(srgbRed: 1, green: 0.2, blue: 0.2, alpha: 0.35).setFill(); dot(CGPoint(x: 7.6, y: 4.8), 2.4).fill()
-            solid(dot(CGPoint(x: 7.6, y: 4.8), 1.5), NSColor(srgbRed: 1, green: 0.22, blue: 0.24, alpha: 1), line: 0.45)
-            ("REC" as NSString).draw(at: NSPoint(x: 9.9, y: 2.2), withAttributes: [
-                .font: NSFont.systemFont(ofSize: 4.6, weight: .heavy), .foregroundColor: NSColor.white.withAlphaComponent(0.95)])
+            // on air: a red dot and REC tucked into the top-left corner while the camera is on, above head height, so it
+            // stays clear of her when she stands at the desk end of the room (where the hair fix often happens)
+            NSColor(srgbRed: 1, green: 0.2, blue: 0.2, alpha: 0.35).setFill(); dot(CGPoint(x: 5.6, y: 3.4), 2.1).fill()
+            solid(dot(CGPoint(x: 5.6, y: 3.4), 1.3), NSColor(srgbRed: 1, green: 0.22, blue: 0.24, alpha: 1), line: 0.45)
+            ("REC" as NSString).draw(at: NSPoint(x: 7.5, y: 0.8), withAttributes: [
+                .font: NSFont.systemFont(ofSize: 4.2, weight: .heavy), .foregroundColor: NSColor.white.withAlphaComponent(0.95)])
         }
     }
 }

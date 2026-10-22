@@ -210,7 +210,7 @@ final class DoctorDirector {
     @discardableResult
     func trigger(_ e: Event) -> Bool {
         if e == .watchTap {
-            guard situation.focusing else { return false }
+            guard situation.focusing, !situation.codeBlue else { return false }       // one a code blue would swallow must not use up the 2 minutes
             if let last = lastWatchTap, now().timeIntervalSince(last) < 120 { return false }
         }
         guard !pendingEvents.contains(where: { $0.event == e }), current?.event != e else { return false }
@@ -310,7 +310,7 @@ final class DoctorDirector {
             if let w = walk(to: target) { plan.append(w) }
         case .codeBlue: plan = at(34.5, .codeBlue, 30)
         case .revive:   plan = at(34.5, .revive, 4.2)
-        case .hairFix:  plan = at(x, .hairFix, 3.2)
+        case .hairFix:  plan = at(max(x, 24), .hairFix, 3.2)    // out of the corner first (the REC is up there), a short walk from the desk
         case .watchTap: plan = at(x, .watchTap, 3.8)
         case .envelope: plan = at(x, .envelope, 3.4)
         case .disco:    plan = at(c, .disco, 8)

@@ -503,7 +503,8 @@ do {
     check("night with music playing: up, not asleep", !s.doing(296).hasPrefix("sleep") && s.doing(296).hasSuffix("[idle]"), s.doing(296))
     check("music stops: back to bed", s.doing(308) == "sleep [night]", s.doing(308))
     check("typing at night: up at the desk", s.doing(316) == "typing [typing]", s.doing(316))
-    check("the camera comes on: a hair fix (the director sees the edge itself)", s.names(320, 321).first == "hairFix [event]", s.names(320, 321).first ?? "")
+    let fixFirst = s.names(320, 322).first { !$0.hasPrefix("walk") } ?? ""      // after a step out of the corner, if she was in it
+    check("the camera comes on: a hair fix (the director sees the edge itself)", fixFirst == "hairFix [event]", s.names(320, 322).joined(separator: ", "))
     check("the camera staying on: no second hair fix", s.count("hairFix", 321, 345) == 0)
     check("off and on again: another one", s.count("hairFix", 345, 346) == 1)
     check("5 x saved at once: one saved", s.count("saved", 360, 375) == 1, "(\(s.count("saved", 360, 375)))")
@@ -515,6 +516,41 @@ do {
     let bopBad = s.draws.filter { $0.frame.bop && ![.stand, .walk, .study, .wallSit].contains($0.frame.activity) }.count
     let bopOK = s.draws.filter { $0.at >= 290 && $0.at < 300 && $0.frame.bop }.count
     check("music: she bops while standing, walking, studying or over coffee, never asleep or with a patient", bopBad == 0 && bopOK > 0, "(\(bopOK) bopping frames, \(bopBad) wrong)")
+}
+
+// A watch tap a code blue would swallow must not use up her 2 minutes: the next distraction after it still gets one.
+do {
+    let s = Sim(seed: 9)
+    s.sit { $0.focusing = true; $0.codeBlue = true }
+    s.start()
+    var got: [Bool] = []
+    s.at(5) { got.append(s.d.trigger(.watchTap)) }
+    s.at(10) { s.sit { $0.codeBlue = false } }
+    s.at(20) { got.append(s.d.trigger(.watchTap)) }
+    s.run(to: 30)
+    check("focus guardian: held back during a code blue, and that does not use up the 2 minutes", got == [false, true]
+          && s.names(20, 30).contains("watchTap [event]"), "\(got)")
+}
+
+// The REC sits in the top-left corner. The hair fix is the moment it appears, so she must not do it under there,
+// even when the camera catches her by the left wall (coffee, popcorn): she steps out of the corner first.
+do {
+    let s = Sim(seed: 5)
+    s.sit { $0.onBreak = true }
+    s.start()
+    s.at(10) { s.sit { $0.onBreak = false; $0.cameraOn = true; $0.headphones = true } }
+    s.run(to: 16)
+    var room = DoctorFrame(); room.activity = .away; room.t = 5
+    let empty = pillPixels(room)
+    var rec = room; rec.onAir = true
+    func changed(_ a: NSBitmapImageRep, _ b: NSBitmapImageRep) -> [Bool] {
+        (0..<(a.bytesPerRow * a.pixelsHigh / 4)).map { i in (0..<3).contains { abs(Int(a.bitmapData![i * 4 + $0]) - Int(b.bitmapData![i * 4 + $0])) > 24 } }
+    }
+    let badge = changed(pillPixels(rec), empty)                    // the REC's own pixels
+    let fix = s.draws.filter { $0.frame.activity == .hairFix }
+    let under = fix.map { d -> Int in var f = d.frame; f.onAir = false; return zip(changed(pillPixels(f), empty), badge).filter { $0 && $1 }.count }.max() ?? 0
+    check("the hair fix never happens under the REC corner (camera on by the left wall)", !fix.isEmpty && under == 0,
+          "(\(fix.count) frames from x = \(fix.first.map { String(format: "%.1f", $0.frame.x) } ?? "-"), at most \(under) of her pixels under it)")
 }
 
 print("\nwhat she wears follows the situation into every scene:")
