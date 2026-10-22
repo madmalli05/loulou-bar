@@ -141,11 +141,13 @@ let kFakeHeadphones = CommandLine.arguments.contains("--fake-headphones")
 /// switches it on for a single run. The deck (UserDefaults mugFortuneDeck) carries on where it left off.
 let kFortune = CommandLine.arguments.contains("--fortune") || UserDefaults.standard.bool(forKey: "featureFortune")
 
-/// --disco: the easter egg. Five quick taps on the doctor pill take over the WHOLE Touch Bar (placement 1: the Control
+/// --disco: the easter egg. Five quick taps on the MUG (the secret button) take over the WHOLE Touch Bar (placement 1: the Control
 /// Strip steps aside) for a 13 s show: a disco (the mug in shades and the doctor, lasers, equalisers, a mirror ball),
 /// then a dabke (the doctor leads the mug and her wardrobe, holding hands: step, step, kick, STOMP), then fireworks,
-/// with Ahmad's message ("Aywaaa la2ayte l kabse l serriye 🔒"). Then her bar comes back as it was. Taps 2-4 of the
-/// five do nothing while the bar is up (no flicker). Off by default until Ahmad has tried it on the real bar.
+/// with Ahmad's message ("Aywaaa la2ayte l kabse l serriye 🔒"). Then her bar comes back as it was. Not the doctor pill:
+/// v1.34 counted five taps on her, but the first tap opens the bar and the next ones never reach her (Ahmad, on the
+/// real bar). The first four taps dress the mug up as usual; the fifth starts the show and gives her back the outfit
+/// she had. Off by default until Ahmad has tried it on the real bar.
 let kDisco = CommandLine.arguments.contains("--disco")
 /// --disco-now: also start the show 15 s after launch (a log-only check on her bar, with nobody tapping).
 let kDiscoNow = CommandLine.arguments.contains("--disco-now")
@@ -261,8 +263,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     private let audio = AudioWatch()
     private var headphonesOn = false
     private var fakeHeadphonesTimer: Timer?
-    /// The easter egg (--disco): five quick taps on the pill.
-    private var tapCombo = TapCombo(count: 5, window: 2.0)
+    /// The easter egg (--disco): the last taps on the mug (within 2 s), each with what it wore just before.
+    private var mugTaps: [(t: CFTimeInterval, before: MugOutfit)] = []
     private var discoView: DiscoView?
     private var showingDisco = false
     private var discoWidth: NSLayoutConstraint?
@@ -477,12 +479,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     /// Also: no longer resets to STUDY -- it reopens on whatever mode she
     /// was last in.
     @objc private func trayTapped() {
-        if kDisco {
-            // the show has the whole bar, so the pill is hidden while it plays; a tap here means the system put it away
-            if showingDisco { Log.write("disco: ended by a tap"); discoView?.stop(); showingDisco = false }
-            else if tapCombo.register(at: CACurrentMediaTime()) { startDisco(); return }
-            else if tapCombo.streak > 1, fullBar?.isVisible == true { touch(); return }   // taps 2-4: the bar is already up
-        }
+        // the show has the whole bar, so the pill is hidden while it plays; a tap here means the system put it away
+        if showingDisco { Log.write("disco: ended by a tap"); discoView?.stop(); showingDisco = false }
         // the doctor is holding up Ahmad's envelope: a tap opens it (the greeting, with his note)
         if kNotes, kGreetSeconds > 0, !showingGreeting, doctorPill?.director.situation.noteWaiting == true {
             Log.write("note: opened from the doctor's envelope")
@@ -754,7 +752,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     // MARK: - The easter egg (--disco)
 
     private func startDisco() {
-        Log.write("disco: five taps")
         greetTimer?.invalidate()
         if showingGreeting { ecgView?.stop(); showingGreeting = false }
         showingIdle = false
@@ -996,6 +993,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
                     let n = v.readFortune()
                     Log.write("fortune: tap at x=\(at) on the mug (\(tap.how)) -> reading #\(n)")
                     return
+                }
+                if kDisco {
+                    // the secret button: five quick taps on the mug. The first four dress it up as usual, the fifth
+                    // starts the disco and gives her back what it wore before the streak began.
+                    let now = CACurrentMediaTime()
+                    mugTaps.append((now, Wardrobe.current))
+                    mugTaps.removeAll { now - $0.t > 2.0 }
+                    if mugTaps.count >= 5, let first = mugTaps.first {
+                        mugTaps.removeAll()
+                        Wardrobe.wear(first.before)
+                        v.mascot.wear(first.before)
+                        Log.write("disco: five taps on the mug at x=\(at) (\(tap.how))")
+                        startDisco()
+                        return
+                    }
                 }
                 let o = Wardrobe.current.next
                 Wardrobe.wear(o)

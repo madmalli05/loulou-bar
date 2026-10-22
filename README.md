@@ -309,8 +309,10 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     tabbouleh...). Shuffled deck in UserDefaults `mugFortuneDeck`: no repeats until all are read, across relaunches.
     Later taps in the same break change the outfit. Every fortune is measured to fit beside the mug (288 pt).
     Log: 'fortune: tap at x=... -> reading #n' (the number, not the text).
-  - THE DISCO EASTER EGG (v1.34, `--disco` until approved): five quick taps on the doctor pill (TapCombo: 5 within
-    2 s; taps 2-4 do nothing while the bar is up, so nothing flickers) take over the WHOLE Touch Bar: the bar is
+  - THE DISCO EASTER EGG (v1.34, `--disco` until approved): five quick taps on the MUG, the secret button (the last
+    taps within 2 s; the first four dress it up as usual, the fifth starts the show and gives back the outfit it had)
+    take over the WHOLE Touch Bar. NOT the doctor pill: v1.34 counted taps on her, but her first tap opens the bar
+    and the next ones never reach her (Ahmad, on the real bar). The bar is
     presented with placement 1, so the Control Strip steps aside for the 13 s show (src/Disco.swift): a disco (mirror
     ball, lasers from both corners, LED equalisers at both ends, the mug in shades and the doctor, now on the main bar
     with a party hat, DoctorArt.drawDancer), then the beat changes to a DABKE in warm wedding lights (the doctor leads
@@ -321,7 +323,8 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     WIDTH: it starts at 572 pt (known to fit) or the width that fitted last time (UserDefaults discoWidth), then
     fitDisco widens it to the bar's measured width; if it stops drawing after that (an item too wide is silently left
     out), it goes straight back and logs it. Log: 'disco: five taps', 'disco: on the bar at N pt; the bar is W pt
-    wide', 'disco: widened to N pt' / 'too wide', 'disco: done, N frames drawn at W pt', 'disco: over, back to <mode>'.
+    wide', 'disco: widened to N pt' / 'too wide', 'disco: done, N frames drawn at W pt', 'disco: over, back to <mode>';
+    the trigger logs 'disco: five taps on the mug at x=...'.
     `--disco-now` starts the show 15 s after launch (log-only check).
   - Going back: every build is archived on her Mac. `bash ~/Documents/loulou/rollback.sh 1.10`
     reinstalls v1.10 (exercised for real on 2026-10-21); with no argument it lists versions.
