@@ -13,19 +13,19 @@ import Cocoa
 // ===========================================================================
 
 enum GameKind: Int, CaseIterable {
-    case mugRun, germs, heartbeat, labSort, memory
+    // fixed numbers: GameKind.last is saved as one (2 was Heartbeat, removed in v1.38.1)
+    case mugRun = 0, germs = 1, labSort = 3, memory = 4
 
     var name: String {
         switch self {
         case .mugRun:    return "Mug Run"
         case .germs:     return "Germ Smash"
-        case .heartbeat: return "Heartbeat"
         case .labSort:   return "Lab Sort"
         case .memory:    return "Memory"
         }
     }
 
-    /// What its tile says: "Germ Smash" does not fit a tile at a readable size.
+    /// What its tile says when the full name does not fit at a readable size.
     var tileName: String { self == .germs ? "Germs" : name }
 
     /// For the log and the UserDefaults keys.
@@ -33,7 +33,6 @@ enum GameKind: Int, CaseIterable {
         switch self {
         case .mugRun:    return "mugrun"
         case .germs:     return "germs"
-        case .heartbeat: return "heartbeat"
         case .labSort:   return "labsort"
         case .memory:    return "memory"
         }
@@ -44,7 +43,6 @@ enum GameKind: Int, CaseIterable {
         switch self {
         case .mugRun:    return "☕"
         case .germs:     return "🦠"
-        case .heartbeat: return "🫀"
         case .labSort:   return "🧪"
         case .memory:    return "🧠"
         }
@@ -55,7 +53,6 @@ enum GameKind: Int, CaseIterable {
         switch self {
         case .mugRun:    return NSColor(srgbRed: 1.00, green: 0.62, blue: 0.30, alpha: 1)
         case .germs:     return NSColor(srgbRed: 0.42, green: 0.90, blue: 0.38, alpha: 1)
-        case .heartbeat: return Palette.pulse
         case .labSort:   return NSColor(srgbRed: 0.30, green: 0.82, blue: 1.00, alpha: 1)
         case .memory:    return NSColor(srgbRed: 0.78, green: 0.50, blue: 1.00, alpha: 1)
         }
@@ -70,7 +67,6 @@ enum GameKind: Int, CaseIterable {
         switch self {
         case .mugRun:    let b = d.integer(forKey: MugRunView.bestKey); return b > 0 ? "best \(b)" : nil
         case .germs:     let b = d.integer(forKey: "game.germs.best"); return b > 0 ? "best \(b)" : nil
-        case .heartbeat: let b = d.integer(forKey: "game.heartbeat.best"); return b > 0 ? "best \(b)" : nil
         case .labSort:   let l = d.integer(forKey: "game.labsort.level"); return l > 1 ? "level \(l)" : nil
         case .memory:    let b = d.integer(forKey: "game.memory.best"); return b > 0 ? "round \(b)" : nil
         }
@@ -275,6 +271,13 @@ enum GameMenuArt {
         return NSFont.systemFont(ofSize: nameMin, weight: .semibold)
     }
 
+    /// The tile's words: the game's full name when it fits at a comfortable size, else its short name.
+    static func tileLabel(_ k: GameKind, room: CGFloat) -> (String, NSFont) {
+        let f = nameFont(k.name, room: room)
+        if f.pointSize >= 8.5, (k.name as NSString).size(withAttributes: [.font: f]).width <= room { return (k.name, f) }
+        return (k.tileName, nameFont(k.tileName, room: room))
+    }
+
     static func draw(_ s: GameMenuState, in b: NSRect) {
         guard let g = NSGraphicsContext.current?.cgContext else { return }
         g.saveGState()
@@ -331,8 +334,8 @@ enum GameMenuArt {
         // the name, and under it how far she got (or NEW)
         let textX = r.minX + iconBox + 1
         let room = r.maxX - textX - 3
-        let nf = nameFont(t.kind.tileName, room: room)
-        (t.kind.tileName as NSString).draw(at: NSPoint(x: textX, y: r.minY + 2.5),
+        let (label, nf) = tileLabel(t.kind, room: room)
+        (label as NSString).draw(at: NSPoint(x: textX, y: r.minY + 2.5),
                                        withAttributes: [.font: nf, .foregroundColor: Palette.text])
         if t.isNew {
             let bf = NSFont.systemFont(ofSize: 6.5, weight: .heavy)

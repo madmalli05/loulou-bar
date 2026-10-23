@@ -96,9 +96,9 @@ for W in widths {
         let r = GameMenuArt.tileRect(i, width: W, count: n)
         let textX = r.minX + GameMenuArt.iconBox + 1
         let room = r.maxX - textX - 3
-        let f = GameMenuArt.nameFont(k.tileName, room: room)
-        let w = (k.tileName as NSString).size(withAttributes: [.font: f]).width
-        detail += " \(k.tileName)=\(String(format: "%.1f", f.pointSize))pt"
+        let (label, f) = GameMenuArt.tileLabel(k, room: room)
+        let w = (label as NSString).size(withAttributes: [.font: f]).width
+        detail += " \(label)=\(String(format: "%.1f", f.pointSize))pt"
         if w > room + 0.01 { ok = false; detail += "(OVER by \(String(format: "%.1f", w - room)))" }
         for p in ["best 9999", "level 20", "round 15"] {
             let pw = (p as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 7.5, weight: .medium)]).width
@@ -111,17 +111,38 @@ for W in widths {
     check("names, scores and the NEW badge fit their tiles at \(Int(W)) pt", ok, detail)
 }
 
+// ============================================================ 2b. every full-bar game built exactly as the app builds it
+print("2b. wiring")
+do {
+    var ok = true, detail = ""
+    for k in GameKind.playable where k.fullBar {
+        guard let v = k.makeView() else { ok = false; detail += " \(k.key): no view"; continue }
+        if let p = gameWiringProblem(v) { ok = false; detail += " \(k.key): \(p)" } else { detail += " \(k.key) ok" }
+        if !v.wantsLayer { ok = false; detail += " (\(k.key) has no layer)" }
+    }
+    check("every full-bar game, made by makeView() as the app does, can take taps", ok, detail)
+    // the trap itself, so the check keeps meaning something: a button built through the plain init() it inherits
+    final class Unwired: NSButton, BarGame {
+        var paused = false; var onExit: (() -> Void)?; var onTouch: (() -> Void)?; var onHaptic: ((Bool) -> Void)?
+        var framesDrawn = 0
+        convenience init(defaults: UserDefaults = .standard) { self.init(frame: .zero); target = self; action = #selector(go); isBordered = false }
+        @objc func go() {}
+    }
+    check("the check catches a view built through the inherited init() (v1.38's Heartbeat)", gameWiringProblem(Unwired()) != nil,
+          gameWiringProblem(Unwired()) ?? "missed it")
+}
+
 // ============================================================ 3. states
 func state(new: Bool, last: GameKind? = nil, pressed: Int? = nil, flash: CGFloat = 0) -> GameMenuState {
-    let progress: [GameKind: String] = [.mugRun: "best 23", .germs: "best 340", .heartbeat: "best 1250",
+    let progress: [GameKind: String] = [.mugRun: "best 23", .germs: "best 340",
                                         .labSort: "level 6", .memory: "round 9"]
     return GameMenuState(tiles: GameKind.allCases.map {
         GameMenuState.Tile(kind: $0, progress: (new && $0 != .mugRun) ? nil : progress[$0], isNew: new && $0 != .mugRun)
     }, last: last, pressed: pressed, flash: flash)
 }
 let firstLook = state(new: true, last: .mugRun)
-let played = state(new: false, last: .heartbeat)
-let picking = state(new: false, last: .heartbeat, pressed: 3, flash: 0.5)
+let played = state(new: false, last: .germs)
+let picking = state(new: false, last: .germs, pressed: 2, flash: 0.5)
 var noScore = state(new: false)
 noScore.tiles[2].progress = nil
 
@@ -174,7 +195,7 @@ let rows: [(String, GameMenuState, CGFloat)] = [
     ("first look: Mug Run has a best, the four new games say NEW (402 pt)", firstLook, 402),
     ("after playing: how far she got; the last game played has the bright rim (402 pt)", played, 402),
     ("picking Lab Sort: the tile flashes for 0.16 s, then the game opens (402 pt)", picking, 402),
-    ("played, no score yet on Heartbeat (402 pt)", noScore, 402),
+    ("played, no score yet on Lab Sort (402 pt)", noScore, 402),
     ("first look at 374 pt (if the bar gives less room)", firstLook, 374),
     ("after playing at 374 pt", played, 374),
 ]

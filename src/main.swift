@@ -164,7 +164,7 @@ let kBop = !CommandLine.arguments.contains("--no-bop")
 let kFakeSound = CommandLine.arguments.contains("--fake-sound")
 
 /// --games: the 🎮 mode opens on a menu of games (GameMenu.swift). Mug Run plays right there, as it always has; the four
-/// new ones -- Germ Smash, Heartbeat, Lab Sort and Memory -- take over the WHOLE bar like the disco (placement 1), each
+/// new ones -- Germ Smash, Lab Sort and Memory (Heartbeat was tried in v1.38 and dropped) -- take over the WHOLE bar like the disco (placement 1), each
 /// with a ‹ on its left end that brings her back to the menu. Off by default until Ahmad has tried it on the real bar.
 let kGames = CommandLine.arguments.contains("--games")
 /// --games-demo: 15 s after launch, open the 🎮 bar and open every game by itself for a few seconds, then back to the
@@ -1290,6 +1290,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             guard let k = fullGame, let v = k.makeView() else {
                 Log.write("games: no view for \(fullGame?.key ?? "?")")
                 DispatchQueue.main.async { [weak self] in self?.leaveFullGame(reopen: true, why: "no view") }
+                return nil
+            }
+            // a game that cannot take her taps would strand her at placement 1 (the pill is hidden): never show one
+            if let problem = gameWiringProblem(v) {
+                Log.write("games: \(k.key) is not wired: \(problem)")
+                DispatchQueue.main.async { [weak self] in self?.leaveFullGame(reopen: true, why: "not wired") }
                 return nil
             }
             v.translatesAutoresizingMaskIntoConstraints = false
