@@ -39,3 +39,19 @@ func tapViewWiringProblem(_ v: NSView) -> String? {
     if !b.wantsLayer { return "no layer (its setup never ran)" }
     return nil
 }
+
+/// A moment that shows a picture handed over later (the snap's polaroid gets her screenshot ~5 s after the flash).
+protocol ShowsImage: AnyObject {
+    func show(image: CGImage?)
+}
+
+/// The secret words, and which show a finished word starts (filled in from the words scene).
+func secretWordTriggers() -> [String] { [] }
+func secretWordShow(for word: String) -> String? { nil }
+
+/// The scene for a moment, made the way the app always makes views: its plain init(). Filled in as the scenes land.
+func makeMomentView(_ r: MomentRequest) -> MomentView? {
+    switch r {
+    case .plane, .snap, .surge, .fullCharge, .codeBlue, .word, .independence, .birthday, .newYear: return nil
+    }
+}

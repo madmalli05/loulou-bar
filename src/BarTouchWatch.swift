@@ -6,12 +6,13 @@ import IOKit.hid
 // BarTouchWatch: is anyone touching the Touch Bar? Anywhere on it: her own bar, the Control Strip's brightness and
 // volume, the doctor, another app's buttons. A moment (Moments.swift) never takes the bar while it is being touched.
 //
-// The Touch Bar is its own touch device (an AppleMultitouchDevice, digitizer page 0x0D, usage 0x04 "touch screen",
-// next to the trackpad's). Three ways to hear it, tried side by side because only her real bar can say which works:
-//   hid   a listen-only HID manager on that device (the app has Input Monitoring already, for KeyWatch)
-//   mt    MultitouchSupport's contact frames, per device, the device picked by its sensor's shape (very wide, short)
-//   idle  the HID system's idle time resetting while the keyboard and the pointer have been still: the only other
-//         input is the Touch Bar
+// The Touch Bar is its own touch device (an AppleMultitouchDevice, its sensor 232 x 8 mm, next to the trackpad's).
+// Measured on her bar (v1.39.1's --probe-touches, Ahmad sliding brightness and volume and tapping the doctor):
+//   mt    MultitouchSupport's contact frames from that device: 563 frames. THE way (the device is picked by its
+//         sensor's shape: very wide, short).
+//   idle  the HID system's idle time resetting while the keyboard and the pointer were still: 10 of them. The
+//         fallback, used only if mt cannot start.
+//   hid   a listen-only HID manager on its digitizer: opened fine, heard nothing. Dropped.
 // Nothing is seized or changed, and no touch position is kept or logged: only when the last touch was.
 // ===========================================================================
 
@@ -32,10 +33,11 @@ final class BarTouchWatch {
     private var lastIdle: Double = 0
     private var mtDevices: [UnsafeMutableRawPointer] = []
 
-    func start() {
-        startHID()
+    func start(probe: Bool = false) {
+        guard methods.isEmpty else { return }
+        if probe { startHID() }
         startMultitouch()
-        startIdle()
+        if probe || methods.isEmpty { startIdle() }
         Log.write("bar touches: listening by \(methods.isEmpty ? "nothing" : methods.joined(separator: ", "))")
     }
 

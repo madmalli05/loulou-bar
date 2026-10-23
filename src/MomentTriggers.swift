@@ -1,0 +1,280 @@
+import Cocoa
+import IOKit.ps
+
+// ===========================================================================
+// What sets a moment off (Moments.swift): the power source changing, a screenshot, a secret word, a special day.
+// Each is event-driven: nothing here polls unless something has just happened (a screenshot shortcut) and only
+// until it is resolved.
+// ===========================================================================
+
+/// What a moment shows. The scene is made when it plays (MomentFactory), with its plain init().
+enum MomentRequest: Equatable {
+    case plane(message: String)        // Ahmad's note lands
+    case snap                          // she took a screenshot
+    case surge                         // the charger went in
+    case fullCharge                    // 100%
+    case codeBlue(percent: Int)        // 5% or less, unplugged
+    case word(String)                  // a secret word (WordShow's raw value)
+    case independence                  // 22 November
+    case birthday
+    case newYear(year: Int, countdown: Bool)
+
+    var key: String {
+        switch self {
+        case .plane: return "plane"
+        case .snap: return "snap"
+        case .surge: return "surge"
+        case .fullCharge: return "fullcharge"
+        case .codeBlue: return "codeblue"
+        case .word(let w): return "word-\(w)"
+        case .independence: return "independence"
+        case .birthday: return "birthday"
+        case .newYear(_, let c): return c ? "newyear-countdown" : "newyear"
+        }
+    }
+
+    /// The special day it celebrates (played once that day).
+    var specialDay: SpecialDay? {
+        switch self {
+        case .independence: return .independence
+        case .birthday: return .birthday
+        case .newYear(_, let countdown): return countdown ? nil : .newYear
+        default: return nil
+        }
+    }
+
+    /// How long it may wait for the bar to be free (nobody touching it, no call...) before it is dropped.
+    var patience: TimeInterval {
+        switch self {
+        case .plane: return 12 * 3600                          // the envelope stays in the pill meanwhile
+        case .snap: return 4                                   // it answers what she just did
+        case .surge: return 8
+        case .fullCharge: return 15 * 60
+        case .codeBlue: return 30 * 60
+        case .word: return 3
+        case .independence, .birthday: return 4 * 3600
+        case .newYear(_, let countdown): return countdown ? 2 : 4 * 3600
+        }
+    }
+
+    /// The same kind does not play again within this.
+    var cooldown: TimeInterval {
+        switch self {
+        case .plane: return 0
+        case .snap: return 20
+        case .surge: return 60
+        case .fullCharge: return 3600
+        case .codeBlue: return 30 * 60
+        case .word: return 10 * 60
+        case .independence, .birthday, .newYear: return 12 * 3600
+        }
+    }
+}
+
+// MARK: - The power source
+
+/// The battery and the charger as they change. IOKit calls back on every change: no polling.
+final class PowerWatch {
+    var onChange: ((_ old: PowerState?, _ new: PowerState) -> Void)?
+    private(set) var last: PowerState?
+    private var source: CFRunLoopSource?
+
+    func start() {
+        guard source == nil else { return }
+        let ctx = Unmanaged.passUnretained(self).toOpaque()
+        guard let src = IOPSNotificationCreateRunLoopSource({ ctx in
+            guard let ctx else { return }
+            Unmanaged<PowerWatch>.fromOpaque(ctx).takeUnretainedValue().changed()
+        }, ctx)?.takeRetainedValue() else { Log.write("power watch: not available"); return }
+        CFRunLoopAddSource(CFRunLoopGetMain(), src, .commonModes)
+        source = src
+        last = PowerMonitor.read()
+    }
+
+    private func changed() {
+        let now = PowerMonitor.read()
+        let old = last
+        last = now
+        onChange?(old, now)
+    }
+
+    /// What a change means for the moments (pure, for the preview).
+    static func moments(old: PowerState?, new: PowerState, codeBlueArmed: Bool) -> [MomentRequest] {
+        var out: [MomentRequest] = []
+        guard let old else { return out }
+        if new.onAC && !old.onAC { out.append(.surge) }
+        if new.onAC && new.percent >= 100 && old.percent < 100 { out.append(.fullCharge) }
+        if !new.onAC && new.percent <= 5 && codeBlueArmed { out.append(.codeBlue(percent: new.percent)) }
+        return out
+    }
+}
+
+// MARK: - Screenshots
+
+/// Her screenshots, for the snap: KeyWatch says a screenshot shortcut was pressed; this says when the shot was really
+/// taken (at once for ⌘⇧3; for ⌘⇧4/5 when macOS shows its thumbnail, the file lands, or the clipboard changes) and
+/// hands over the picture, downscaled. The picture is never kept or logged.
+final class ScreenshotWatch {
+    var onShot: (() -> Void)?
+    var onImage: ((CGImage) -> Void)?
+
+    private var pendingSince: Date?
+    private var shotSeen = false
+    private var toClipboard = false
+    private var pasteCount = 0
+    private var known: Set<String> = []
+    private var poll: Timer?
+    private var folderErrorLogged = false
+
+    /// Where macOS saves screenshots (her choice in the screenshot toolbar; the Desktop by default).
+    static var folder: URL {
+        if let p = UserDefaults(suiteName: "com.apple.screencapture")?.string(forKey: "location"), !p.isEmpty {
+            return URL(fileURLWithPath: (p as NSString).expandingTildeInPath, isDirectory: true)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Desktop", isDirectory: true)
+    }
+
+    /// A screenshot shortcut (⌘⇧3/4/5, ⌃ for the clipboard).
+    func shortcut(_ n: Int, toClipboard clip: Bool) {
+        pendingSince = Date()
+        shotSeen = false
+        toClipboard = clip
+        pasteCount = NSPasteboard.general.changeCount
+        known = Set(listing())
+        if n == 3 { shot() }                         // the whole screen is taken the moment the keys go down
+        poll?.invalidate()
+        let t = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in self?.check() }
+        RunLoop.main.add(t, forMode: .common)
+        poll = t
+    }
+
+    private func shot() {
+        guard !shotSeen else { return }
+        shotSeen = true
+        onShot?()
+    }
+
+    private func finish() { poll?.invalidate(); poll = nil; pendingSince = nil }
+
+    private func check() {
+        guard let since = pendingSince else { finish(); return }
+        // ⌘⇧4 waits while she picks a region; give up after a minute (she pressed Escape, or recorded a video)
+        if Date().timeIntervalSince(since) > 60 { finish(); return }
+        if toClipboard {
+            let pb = NSPasteboard.general
+            if pb.changeCount != pasteCount {
+                pasteCount = pb.changeCount
+                if let img = NSImage(pasteboard: pb), let cg = Self.downscale(img) { shot(); onImage?(cg); finish() }
+            }
+            return
+        }
+        if !shotSeen && Self.thumbnailShowing() { shot() }
+        // the file (after the thumbnail, ~5 s later, unless she clicked it or turned thumbnails off)
+        let now = listing()
+        if let new = now.first(where: { !known.contains($0) && Self.isImage($0) }) {
+            shot()
+            let url = Self.folder.appendingPathComponent(new)
+            if let cg = Self.downscale(url: url) { onImage?(cg) }
+            finish()
+        }
+    }
+
+    private func listing() -> [String] {
+        do { return try FileManager.default.contentsOfDirectory(atPath: Self.folder.path) }
+        catch {
+            if !folderErrorLogged { folderErrorLogged = true; Log.write("snap: cannot read the screenshot folder (\((error as NSError).code))") }
+            return []
+        }
+    }
+
+    static func isImage(_ name: String) -> Bool {
+        ["png", "jpg", "jpeg", "heic", "tiff", "tif", "pdf"].contains((name as NSString).pathExtension.lowercased())
+    }
+
+    /// macOS's floating thumbnail (a small window of screencaptureui) appears the moment a ⌘⇧4/5 shot is taken.
+    static func thumbnailShowing() -> Bool {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else { return false }
+        return list.contains { w in
+            guard (w[kCGWindowOwnerName as String] as? String) == "screencaptureui",
+                  let b = w[kCGWindowBounds as String] as? [String: CGFloat] else { return false }
+            return (b["Width"] ?? 0) < 600 && (b["Height"] ?? 0) < 400 && (b["Width"] ?? 0) > 40
+        }
+    }
+
+    /// The picture, small enough to draw every frame on the bar (the scene downscales it again to its polaroid).
+    static func downscale(url: URL) -> CGImage? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                     kCGImageSourceThumbnailMaxPixelSize: 480,
+                                     kCGImageSourceCreateThumbnailWithTransform: true]
+        return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
+    }
+
+    static func downscale(_ img: NSImage) -> CGImage? {
+        guard let data = img.tiffRepresentation, let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 480]
+        return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
+    }
+}
+
+// MARK: - Secret words
+
+/// The word she is typing right now, only until it ends (a space, Return, punctuation): never stored, never logged.
+/// Repeated letters count once, so "yallaaa" is "yalla" and "mabroukkk" is "mabrouk".
+struct SecretWordMatcher {
+    private(set) var words: Set<String>
+    private var buffer = ""
+
+    init(words: [String]) { self.words = Set(words.map(Self.normal)) }
+
+    static func normal(_ s: String) -> String {
+        var out = ""
+        for c in s.lowercased() where out.last != c { out.append(c) }
+        return out
+    }
+
+    /// A key; returns the secret word it just finished, if it was one (normalised).
+    mutating func key(_ k: KeyKind) -> String? {
+        switch k {
+        case .letter(let c?):
+            buffer.append(contentsOf: String(c).lowercased())
+            if buffer.count > 24 { buffer = String(buffer.suffix(24)) }
+            return nil
+        case .digit:
+            buffer.append("#")                        // Arabizi digits (2ahwe); a digit word is never a secret word
+            return nil
+        case .backspace:
+            if !buffer.isEmpty { buffer.removeLast() }
+            return nil
+        case .space, .enter, .tab, .other:
+            let w = Self.normal(buffer)
+            buffer = ""
+            return words.contains(w) ? w : nil
+        default:
+            buffer = ""
+            return nil
+        }
+    }
+}
+
+// MARK: - Special days
+
+enum SpecialDay: String {
+    case independence, birthday, newYear
+
+    /// Today's, if any (her birthday from UserDefaults "birthday" = "MM-dd", written once by Ahmad's setup).
+    static func on(_ date: Date, calendar: Calendar = .current, birthday: String?) -> SpecialDay? {
+        let c = calendar.dateComponents([.month, .day], from: date)
+        guard let m = c.month, let d = c.day else { return nil }
+        if m == 11 && d == 22 { return .independence }
+        if m == 1 && d == 1 { return .newYear }
+        if let b = birthday, b == String(format: "%02d-%02d", m, d) { return .birthday }
+        return nil
+    }
+
+    /// 23:59:50 on 31 December: the countdown starts (the moment counts 10 to 0 itself).
+    static func countdownStarts(_ date: Date, calendar: Calendar = .current) -> Bool {
+        let c = calendar.dateComponents([.month, .day, .hour, .minute, .second], from: date)
+        return c.month == 12 && c.day == 31 && c.hour == 23 && c.minute == 59 && (c.second ?? 0) >= 50
+    }
+}

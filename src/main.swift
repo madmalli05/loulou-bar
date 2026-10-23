@@ -31,6 +31,7 @@ let kDiscoItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.disco")
 let kGameMenuItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.gamemenu")
 let kGameBackItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.gameback")
 let kFullGameItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.fullgame")
+let kMomentItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.moment")
 
 let kPlacement: Int64 = {
     let a = CommandLine.arguments
@@ -177,6 +178,20 @@ let kGamesDemo = kGames && CommandLine.arguments.contains("--games-demo")
 /// (BarTouchWatch: hid, mt, idle). Moments must never take the bar while anyone is touching it.
 let kProbeTouches = CommandLine.arguments.contains("--probe-touches")
 
+/// --moments: a few seconds where the whole bar answers something (Moments.swift, MomentTriggers.swift): Ahmad's plane
+/// when his note lands, a camera flash and a polaroid of her own screenshot, lightning when the charger goes in, the
+/// mug flexing at 100%, the doctor dragging a cable at 5%, secret words, Lebanon's Independence Day, her birthday, New
+/// Year. NEVER while anyone is touching the bar (BarTouchWatch), on a call, on the lock screen or over something she
+/// is using; a tap ends one at once; her bar comes back exactly as it was. Off by default until Ahmad has tried them.
+let kMoments = CommandLine.arguments.contains("--moments")
+/// --moment-now <key>: also play that moment 15 s after launch (plane, snap, surge, fullcharge, codeblue, word-<show>,
+/// independence, birthday, newyear, newyear-countdown), to see it on the real bar without waiting for the real thing.
+let kMomentNow: String? = {
+    let a = CommandLine.arguments
+    if let i = a.firstIndex(of: "--moment-now"), i + 1 < a.count { return a[i + 1] }
+    return nil
+}()
+
 /// --fake-note "text": as if the gist had just said this (testing).
 let kFakeNote: String? = {
     let a = CommandLine.arguments
@@ -291,6 +306,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     /// Touches anywhere on the Touch Bar (moments wait for its hands-off), and the probe's timer.
     private let barTouches = BarTouchWatch()
     private var probeTimer: Timer?
+    /// Moments (--moments): the queue, the one on the bar, and what the bar goes back to after it.
+    private enum MomentReturn: String { case closed, bar, idle }
+    private var momentQueue: [(request: MomentRequest, since: Date)] = []
+    private var showingMoment: MomentRequest?
+    private var momentView: MomentView?
+    private var momentWidth: NSLayoutConstraint?
+    private var momentReturn = MomentReturn.closed
+    private var momentStartedAt = Date.distantPast
+    private var momentLastPlayed: [String: Date] = [:]
+    private var momentWaitLogged: String?
+    private var screenLocked = false
+    private let power = PowerWatch()
+    private let screenshots = ScreenshotWatch()
+    private var snapImage: CGImage?
+    private var secretWords = SecretWordMatcher(words: [])
+    private var codeBlueArmed = true
+    /// A camera on means a call: no moment then. A stored property (CoreMediaIO holds its listeners unretained).
+    private let callCamera = CameraWatch()
     /// The easter egg (--disco): the last taps on the mug (within 2 s), each with what it wore just before.
     private var mugTaps: [(t: CFTimeInterval, before: MugOutfit)] = []
     private var discoView: DiscoView?
@@ -410,8 +443,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
                 fakeHeadphonesTimer = t
             }
         }
+        if kMoments { startMoments() }
         if kProbeTouches {
-            barTouches.start()
+            barTouches.start(probe: true)
             var reports = 0
             let t = Timer(timeInterval: 15, repeats: true) { [weak self] timer in
                 guard let self else { timer.invalidate(); return }
@@ -539,6 +573,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         if showingDisco { Log.write("disco: ended by a tap"); discoView?.stop(); showingDisco = false }
         // a game has the whole bar too, so a tap on the pill means the system put the game away: back to the menu
         if fullGame != nil { leaveFullGame(reopen: false, why: "the system put it away") }
+        if showingMoment != nil { endMoment(why: "the system put it away", restore: false) }
         // the doctor is holding up Ahmad's envelope: a tap opens it (the greeting, with his note)
         if kNotes, kGreetSeconds > 0, !showingGreeting, doctorPill?.director.situation.noteWaiting == true {
             Log.write("note: opened from the doctor's envelope")
@@ -677,12 +712,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         doctorPill?.director.trigger(.wave)                         // she waves hello while the greeting plays
         if showingDisco { discoView?.stop(); showingDisco = false } // a wake mid-show: the greeting wins
         if fullGame != nil { leaveFullGame(reopen: false, why: "a greeting") }   // and mid-game
+        if showingMoment != nil { endMoment(why: "a greeting", restore: false) } // and mid-moment
         lastGreetAt = Date()
         greetMessages = []
         greetHasNote = false
         if kNotes, let note = notes.pending {
             greetMessages.append("💌  Ahmad: \(note)")
             greetHasNote = true                                     // counted as read when its line comes on screen
+            momentQueue.removeAll { if case .plane = $0.request { return true }; return false }   // no plane for it now
         }
         showingIdle = false
         showingGreeting = true
@@ -704,6 +741,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     private func endGreeting(reopen: Bool) {
         ecgView?.stop()
         showingGreeting = false
+        if kMoments { DispatchQueue.main.async { [weak self] in self?.specialDayAfterGreeting() } }
         if fullBar?.isVisible == true {
             // her bar comes back: the idle helix waits from now, not from her last touch before the note
             // (otherwise it took over within a second of the note ending)
@@ -721,6 +759,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     /// A new note from Ahmad was fetched. Right after a greeting that went without it (the wake fetch lost the race),
     /// it plays at once; during one, as soon as it ends; otherwise the doctor's envelope and the next greeting carry it.
     private func noteArrived() {
+        if kMoments, kNotes, let note = notes.pending, notes.shownCount == 0 {
+            Log.write("moments: a new note: the plane")
+            requestMoment(.plane(message: note))
+            return
+        }
         guard kNotes, kGreetSeconds > 0 else { return }
         if showingGreeting { if !greetHasNote { noteAfterGreeting = true } }
         else if Date().timeIntervalSince(lastGreetAt) < 120 { showNote(thenOpen: false) }
@@ -729,7 +772,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     /// Ahmad's note on its own: one quick heartbeat sweep and the line (a long one slides), then her bar back as it
     /// was -- or opened, when she tapped the doctor's envelope to get here. Never over a Mug Run or a dark screen.
     private func showNote(thenOpen: Bool) {
-        guard kNotes, let note = notes.pending, !showingGreeting, !showingDisco, fullGame == nil, gameView?.engine.phase != .running,
+        guard kNotes, let note = notes.pending, !showingGreeting, !showingDisco, fullGame == nil, showingMoment == nil,
+              gameView?.engine.phase != .running,
               CGDisplayIsAsleep(CGMainDisplayID()) == 0 else { return }
         Log.write("note: shown on its own")
         let reopen = thenOpen || (isPresented && fullBar?.isVisible == true && !showingIdle)
@@ -778,17 +822,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         if isPresented, let old = fullBar { TouchBarBridge.minimizeFullBar(old) }
         let bar = NSTouchBar()
         bar.delegate = self
-        let game = showingDisco || showingGreeting || showingIdle ? nil : fullGame   // a full-bar game, if that is what opens
+        let moment = showingDisco || showingGreeting || showingIdle ? nil : showingMoment   // a moment, if that is what opens
+        let game = showingDisco || showingGreeting || showingIdle || moment != nil ? nil : fullGame   // a full-bar game
         bar.defaultItemIdentifiers = showingDisco ? [kDiscoItem]
             : showingGreeting ? [.flexibleSpace, kECGItem, .flexibleSpace]
             : showingIdle ? [.flexibleSpace, kHelixItem, .flexibleSpace]
+            : moment != nil ? [kMomentItem]
             : game != nil ? [kFullGameItem]
             : items(for: mode)
         fullBar = bar
         idleHeldBackLogged = false
-        isPresented = TouchBarBridge.presentFullBar(bar, from: kTrayItem, placement: showingDisco || game != nil ? 1 : kPlacement)
-        Log.write("bar opened (\(showingDisco ? "disco, the whole bar" : (showingGreeting ? "greeting" : (showingIdle ? "idle: helix" : (game.map { "game: \($0.key), the whole bar" } ?? "\(mode)")))))")
-        if kTransition, !showingGreeting, !showingIdle, game == nil {
+        isPresented = TouchBarBridge.presentFullBar(bar, from: kTrayItem, placement: showingDisco || game != nil || moment != nil ? 1 : kPlacement)
+        Log.write("bar opened (\(showingDisco ? "disco, the whole bar" : (showingGreeting ? "greeting" : (showingIdle ? "idle: helix" : (moment.map { "moment: \($0.key), the whole bar" } ?? game.map { "game: \($0.key), the whole bar" } ?? "\(mode)")))))")
+        if kTransition, !showingGreeting, !showingIdle, game == nil, moment == nil {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.measureRoom() }
         }
         syncMascot()
@@ -803,14 +849,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     /// costs nothing.
     private func syncMascot() {
         // a mode's bar is what she is looking at (not while the transition covers it: the completion resumes it)
-        let live = isPresented && !showingGreeting && !showingIdle && !showingDisco && fullGame == nil && !(kTransition && transitionView.isPlaying)
+        let live = isPresented && !showingGreeting && !showingIdle && !showingDisco && fullGame == nil && showingMoment == nil
+            && !(kTransition && transitionView.isPlaying)
         pomoView?.mascot.paused = !(live && mode == .study)
         // the battery monitor sweeps only while the globe bar is what she is looking at
         powerView?.paused = !(live && mode == .life)
         // the game's clock runs only while its bar is what she is looking at (leaving abandons a run)
         gameView?.paused = !(live && mode == .game && (!kGames || playingMugRun))
         // a full-bar game ticks only while it has the bar
-        fullGameView?.paused = !(isPresented && fullGame != nil && !showingGreeting && !showingIdle && !showingDisco)
+        fullGameView?.paused = !(isPresented && fullGame != nil && !showingGreeting && !showingIdle && !showingDisco && showingMoment == nil)
         // the helix turns only while the idle screen is up
         helixView?.paused = !(isPresented && showingIdle)
     }
@@ -860,6 +907,202 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
                 Log.write("disco: widened to \(Int(want)) pt (\(d.framesDrawn - before) frames since)")
             }
         }
+    }
+
+    // MARK: - Moments (--moments)
+
+    private func startMoments() {
+        barTouches.start()
+        callCamera.start()
+        power.onChange = { [weak self] old, new in self?.powerChanged(old, new) }
+        power.start()
+        screenshots.onShot = { [weak self] in self?.snapImage = nil; self?.requestMoment(.snap) }
+        screenshots.onImage = { [weak self] img in self?.snapArrived(img) }
+        secretWords = SecretWordMatcher(words: secretWordTriggers())
+        DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in self?.screenLocked = true }
+        DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in self?.screenLocked = false }
+        if let k = kMomentNow { DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in self?.momentNow(k) } }
+        Log.write("moments: on (\(secretWords.words.count) secret words)")
+    }
+
+    /// --moment-now: one moment on demand, to see it on the real bar (the plane carries a test line, never a real note).
+    private func momentNow(_ key: String) {
+        let year = Calendar.current.component(.year, from: Date())
+        let r: MomentRequest?
+        switch key {
+        case "plane": r = .plane(message: "a test note ✈️ (not a real one)")
+        case "snap": r = .snap
+        case "surge": r = .surge
+        case "fullcharge": r = .fullCharge
+        case "codeblue": r = .codeBlue(percent: 5)
+        case "independence": r = .independence
+        case "birthday": r = .birthday
+        case "newyear": r = .newYear(year: year + 1, countdown: false)
+        case "newyear-countdown": r = .newYear(year: year + 1, countdown: true)
+        default: r = key.hasPrefix("word-") ? .word(String(key.dropFirst(5))) : nil
+        }
+        guard let r else { Log.write("moments: no moment called \(key)"); return }
+        Log.write("moments: \(r.key) on demand (test)")
+        momentLastPlayed[r.key] = nil
+        requestMoment(r)
+    }
+
+    /// Something happened that deserves a moment: it plays as soon as the bar is free, or is dropped once it has
+    /// waited too long (MomentRequest.patience).
+    private func requestMoment(_ r: MomentRequest) {
+        guard kMoments else { return }
+        if let last = momentLastPlayed[r.key], Date().timeIntervalSince(last) < r.cooldown {
+            Log.write("moments: \(r.key) skipped (played \(Int(Date().timeIntervalSince(last))) s ago)")
+            return
+        }
+        if showingMoment?.key == r.key || momentQueue.contains(where: { $0.request.key == r.key }) { return }
+        momentQueue.append((r, Date()))
+        tryMoments()
+    }
+
+    /// Plays the next moment if nobody is using the bar. On every tick, and whenever something changes.
+    private func tryMoments() {
+        guard kMoments else { return }
+        let now = Date()
+        momentQueue.removeAll { item in
+            let late = now.timeIntervalSince(item.since) > item.request.patience
+            if late { Log.write("moments: \(item.request.key) dropped (waited too long)") }
+            return late
+        }
+        guard showingMoment == nil, let next = momentQueue.first else { return }
+        if let why = momentBlocker() {
+            let tag = next.request.key + why
+            if momentWaitLogged != tag { momentWaitLogged = tag; Log.write("moments: \(next.request.key) waits (\(why))") }
+            return
+        }
+        momentWaitLogged = nil
+        momentQueue.removeFirst()
+        playMoment(next.request)
+    }
+
+    /// Why a moment must not take the bar right now (nil: it may). Her bar is hers first.
+    private func momentBlocker() -> String? {
+        if showingGreeting { return "the greeting" }
+        if showingDisco { return "the disco" }
+        if fullGame != nil { return "a game on the whole bar" }
+        if gameView?.engine.phase == .running { return "a Mug Run" }
+        if kTransition && transitionView.isPlaying { return "a mode switch" }
+        if CGDisplayIsAsleep(CGMainDisplayID()) != 0 { return "the screen is asleep" }
+        if screenLocked { return "the screen is locked" }
+        if barTouches.secondsSinceTouch() < 4 { return "the bar is being touched" }
+        if isPresented && fullBar?.isVisible == true && !showingIdle && Date().timeIntervalSince(lastInteraction) < 10 {
+            return "she is using her bar"
+        }
+        if callCamera.cameraOn { return "a camera is on" }
+        return nil
+    }
+
+    private func playMoment(_ r: MomentRequest) {
+        momentReturn = (isPresented && fullBar?.isVisible == true) ? (showingIdle ? .idle : .bar) : .closed
+        showingIdle = false
+        showingMoment = r
+        momentStartedAt = Date()
+        momentLastPlayed[r.key] = Date()
+        if let day = r.specialDay { UserDefaults.standard.set(Self.dayStamp(), forKey: "moments.celebrated.\(day.rawValue)") }
+        Log.write("moments: \(r.key) plays (the bar was \(momentReturn.rawValue))")
+        openBar()
+    }
+
+    /// The moment is over: her bar comes back exactly as it was (her mode's bar, the helix, or closed). `restore`
+    /// is false when something else takes the bar now (a greeting) or the system already put it away.
+    private func endMoment(why: String, restore: Bool = true) {
+        guard let r = showingMoment else { return }
+        showingMoment = nil
+        let v = momentView
+        momentView = nil
+        momentWidth = nil
+        v?.stop()
+        Log.write("moments: \(r.key) over (\(why); \(v?.framesDrawn ?? 0) frames at \(Int(v?.bounds.width ?? 0)) pt)")
+        if case .plane = r, kNotes { notes.markShown() }            // her note was on screen
+        if case .snap = r { snapImage = nil }
+        guard restore else { syncMascot(); return }
+        guard fullBar?.isVisible == true else { isPresented = false; syncMascot(); return }
+        switch momentReturn {
+        case .bar: touch(); openBar()
+        case .idle: showingIdle = true; openBar()
+        case .closed: putBarAway()
+        }
+    }
+
+    /// Back to the Control Strip, as if the bar had never opened (a moment that came while her bar was closed).
+    private func putBarAway() {
+        if let bar = fullBar { TouchBarBridge.minimizeFullBar(bar) }
+        isPresented = false
+        showingIdle = false
+        syncMascot()
+        TouchBarBridge.setControlStripPresence(kTrayItem, visible: true)
+    }
+
+    /// On the tick: a moment whose bar the system took away is let go, none outstays 40 s, and the queue moves on.
+    private func checkMoment() {
+        guard showingMoment != nil else { tryMoments(); return }
+        let age = Date().timeIntervalSince(momentStartedAt)
+        if age > 2, fullBar?.isVisible != true {
+            endMoment(why: "the bar was put away", restore: false)
+            isPresented = false
+            syncMascot()
+        } else if age > 40 {
+            endMoment(why: "too long")
+        }
+    }
+
+    /// Like the games: start at the width the disco proved (or 572 pt), and check frames are drawn.
+    private func fitMoment(_ v: MomentView, retry: Bool = true) {
+        guard showingMoment != nil, momentView === v, let c = momentWidth else { return }
+        guard v.framesDrawn > 0, v.window != nil else {
+            if retry, c.constant > DiscoView.preferredWidth {
+                Log.write("moments: not drawn at \(Int(c.constant)) pt, trying \(Int(DiscoView.preferredWidth))")
+                c.constant = DiscoView.preferredWidth
+                v.needsDisplay = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.fitMoment(v, retry: false) }
+            } else {
+                Log.write("moments: not on the bar (\(v.framesDrawn) frames at \(Int(c.constant)) pt)")
+                endMoment(why: "not on the bar")
+            }
+            return
+        }
+        Log.write("moments: on the bar at \(Int(c.constant)) pt (\(v.framesDrawn) frames)")
+    }
+
+    private func powerChanged(_ old: PowerState?, _ new: PowerState) {
+        if new.onAC {
+            codeBlueArmed = true
+            momentQueue.removeAll { if case .codeBlue = $0.request { return true }; return false }   // plugged in: no cable
+        }
+        for r in PowerWatch.moments(old: old, new: new, codeBlueArmed: codeBlueArmed) {
+            if case .codeBlue = r { codeBlueArmed = false }
+            Log.write("moments: power: \(r.key) at \(new.percent)%")
+            requestMoment(r)
+        }
+    }
+
+    private func snapArrived(_ img: CGImage) {
+        snapImage = img
+        if case .snap = showingMoment { (momentView as? ShowsImage)?.show(image: img) }
+        Log.write("snap: the picture arrived")
+    }
+
+    /// After a greeting: Lebanon's Independence Day, her birthday, New Year's Day (once each, that day).
+    private func specialDayAfterGreeting() {
+        guard let day = SpecialDay.on(Date(), birthday: UserDefaults.standard.string(forKey: "birthday")) else { return }
+        guard UserDefaults.standard.string(forKey: "moments.celebrated.\(day.rawValue)") != Self.dayStamp() else { return }
+        switch day {
+        case .independence: requestMoment(.independence)
+        case .birthday: requestMoment(.birthday)
+        case .newYear: requestMoment(.newYear(year: Calendar.current.component(.year, from: Date()), countdown: false))
+        }
+    }
+
+    static func dayStamp(_ d: Date = Date()) -> String {
+        let c = Calendar.current.dateComponents([.year, .month, .day], from: d)
+        return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
     }
 
     // MARK: - The games (--games)
@@ -1029,6 +1272,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             pomoView?.mascot.capsLock = on && focusing
             Log.write("keys: caps lock \(on ? "on" : "off")")
             return
+        }
+        if kMoments {
+            if case .screenshot(let n, let clip) = e.kind { screenshots.shortcut(n, toClipboard: clip); return }
+            // the word being typed lives only in the matcher, until it ends; nothing of it is logged
+            if !e.isRepeat, let w = secretWords.key(e.kind), let show = secretWordShow(for: w) { requestMoment(.word(show)) }
         }
         let typed = e.printable || e.kind == .backspace || e.kind == .enter
         if typed {
@@ -1305,6 +1553,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             b.onBack = { [weak self] in DispatchQueue.main.async { self?.backToGameMenu() } }   // after the tap: its item goes
             item.view = b
 
+        case kMomentItem:
+            momentView?.stop()
+            guard let r = showingMoment, let v = makeMomentView(r) else {
+                Log.write("moments: no scene for \(showingMoment?.key ?? "?")")
+                DispatchQueue.main.async { [weak self] in self?.endMoment(why: "no scene") }
+                return nil
+            }
+            // a scene that cannot take a tap would hold the whole bar with the pill hidden: never show one
+            if let problem = tapViewWiringProblem(v) {
+                Log.write("moments: \(r.key) is not wired: \(problem)")
+                DispatchQueue.main.async { [weak self] in self?.endMoment(why: "not wired") }
+                return nil
+            }
+            if let img = snapImage, case .snap = r { (v as? ShowsImage)?.show(image: img) }
+            v.translatesAutoresizingMaskIntoConstraints = false
+            let saved = UserDefaults.standard.double(forKey: "discoWidth")
+            let wc = v.widthAnchor.constraint(equalToConstant: saved > 0 ? CGFloat(saved) : DiscoView.preferredWidth)
+            wc.isActive = true
+            momentWidth = wc
+            v.heightAnchor.constraint(equalToConstant: 30).isActive = true
+            v.onTap = { [weak self] in DispatchQueue.main.async { self?.endMoment(why: "a tap") } }
+            v.onHaptic = { firm in NSHapticFeedbackManager.defaultPerformer.perform(firm ? .generic : .alignment, performanceTime: .now) }
+            momentView = v
+            item.view = v
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.momentView === v else { return }
+                v.play { [weak self] in
+                    guard let self, self.momentView === v else { return }
+                    self.endMoment(why: "done")
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.fitMoment(v) }
+
         case kFullGameItem:
             fullGameView?.paused = true                    // a view from an earlier bar must not keep ticking
             guard let k = fullGame, let v = k.makeView() else {
@@ -1534,7 +1815,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
 
     /// The bar has been open and untouched for a while, with nothing running: let it settle into the helix.
     private func checkIdle() {
-        guard kIdleHelix, isPresented, !showingGreeting, !showingIdle, !showingDisco else { return }
+        guard kIdleHelix, isPresented, !showingGreeting, !showingIdle, !showingDisco, showingMoment == nil else { return }
         guard !pomo.isRunning, gameView?.engine.phase != .running, fullGame == nil else { touch(); return }
         guard Date().timeIntervalSince(lastInteraction) >= kIdleSeconds else { return }
         // isPresented goes stale when the SYSTEM closes the bar (its close box, another app...). The helix must
@@ -1560,6 +1841,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     private func onTick() {
         checkIdle()
         if kGames { checkFullGame() }
+        if kMoments {
+            checkMoment()
+            if SpecialDay.countdownStarts(Date()) {
+                requestMoment(.newYear(year: Calendar.current.component(.year, from: Date()) + 1, countdown: true))
+            }
+        }
         pomo.update()
         updateDoctor()
         if doctorPill == nil { trayButton.title = pillGlyph() }      // the doctor draws herself
