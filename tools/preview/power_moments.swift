@@ -7,8 +7,9 @@ NSApp.setActivationPolicy(.accessory)
 // The three power moments (src/MomentPower.swift), proved offscreen: each view exactly as the app builds it
 // (`PowerSurgeScene()`, `FullChargeScene()`, `CodeBlueCableScene()`) and its wiring; each timeline on a virtual clock
 // (done exactly once at its length, the haptics, nothing after stop(), no timer before play() or after the end, late
-// frames); both hosts; a frame's cost (bitmap and a layer-backed window); stills of every phase at real size at 988 and
-// 572 pt; close-ups; a GIF of each.
+// frames) with the clock at 60 fps; drawn live at the context's pixels (no picture cached, so nothing can stay at 1x);
+// both hosts; a frame's cost at 60 fps (bitmap and a layer-backed window); stills of every phase at real size at 988
+// and 572 pt; close-ups; a GIF of each.
 //   bash tools/preview.sh power_moments /path/out.png
 
 func newSheet(_ w: Int, _ h: Int) -> (NSBitmapImageRep, NSGraphicsContext) {
@@ -100,7 +101,7 @@ final class Rig {
     }
     var t: Double { clock - started }
     func play() { started = clock; view.play { [unowned self] in self.completions.append(self.clock - self.started) } }
-    func run(until end: Double, fps: Double = 30, jitter: ((Int) -> Double)? = nil) {
+    func run(until end: Double, fps: Double = 60, jitter: ((Int) -> Double)? = nil) {
         var n = 0
         while clock - started < end { clock += 1 / fps + (jitter?(n) ?? 0); view.tick(); n += 1 }
     }
@@ -119,25 +120,25 @@ for k in Kind.allCases {
 }
 
 // ============================================================ 2. the timelines on a virtual clock
-print("\nthe timelines (virtual clock, 30 fps):")
+print("\nthe timelines (virtual clock, 60 fps):")
 for k in Kind.allCases {
     print(" \(k.title), \(k.length) s:")
     let r = Rig(k); r.play()
-    check("a 30 fps timer while it plays", r.view.isPlaying && abs((r.view.frameInterval ?? 0) - 1.0 / 30) < 1e-9)
+    check("a 60 fps timer while it plays", r.view.isPlaying && abs((r.view.frameInterval ?? 0) - 1.0 / 60) < 1e-9)
     r.run(until: k.length + 1)
     let got = r.completions.first ?? -1
-    check("done exactly once, at \(k.length) s, and the timer is gone", r.completions.count == 1 && got >= k.length - 1e-9 && got < k.length + 1.0 / 30 + 1e-9 && !r.view.isPlaying,
+    check("done exactly once, at \(k.length) s, and the timer is gone", r.completions.count == 1 && got >= k.length - 1e-9 && got < k.length + 1.0 / 60 + 1e-9 && !r.view.isPlaying,
           String(format: "(done %d time(s), at %.3f s)", r.completions.count, got))
     switch k {
     case .surge:
-        check("one FIRM haptic, at the zap", r.haptics.count == 1 && r.haptics[0].0 && abs(r.haptics[0].1 - PowerSurgeTimeline.zap) < 1.0 / 30 + 1e-9,
+        check("one FIRM haptic, at the zap", r.haptics.count == 1 && r.haptics[0].0 && abs(r.haptics[0].1 - PowerSurgeTimeline.zap) < 1.0 / 60 + 1e-9,
               String(format: "(%d, at %.3f s)", r.haptics.count, r.haptics.first?.1 ?? -1))
         let j = (r.view as! PowerSurgeScene).timeline.joltAt
         check("the bolt reaches the mug in the middle between the zap and the battery", j > PowerSurgeTimeline.zap && j < PowerSurgeTimeline.zapArrive, String(format: "(%.3f s)", j))
     case .full:
         check("one light haptic, as the last segment lights", r.haptics.count == 1 && !r.haptics[0].0, "(\(r.haptics.count))")
     case .codeBlue:
-        check("one light haptic, when the cable runs out", r.haptics.count == 1 && !r.haptics[0].0 && abs(r.haptics[0].1 - CodeBlueCableTimeline.yank) < 1.0 / 30 + 1e-9)
+        check("one light haptic, when the cable runs out", r.haptics.count == 1 && !r.haptics[0].0 && abs(r.haptics[0].1 - CodeBlueCableTimeline.yank) < 1.0 / 60 + 1e-9)
         check("EXACTLY 5 s", CodeBlueCableScene.length == 5.0)
     }
     // late, uneven frames
@@ -191,8 +192,7 @@ do {
     print(String(format: "  her sprint: %.0f pt/s at 988 pt, %.0f pt/s at 572", speed, (572 + 16 - CodeBlueCableArt.stopX) / CGFloat(CodeBlueCableTimeline.yank - CodeBlueCableTimeline.enter)))
 }
 
-// ============================================================ 4. both hosts, and a frame's cost
-print("\nhosts and cost:")
+// ============================================================ 4. full resolution, both hosts, and a frame's cost
 func viewPixels(_ v: NSView, width W: CGFloat, flipped: Bool, scale: CGFloat = 2) -> NSBitmapImageRep {
     let (b, bg) = newSheet(Int(W * scale), Int(H * scale))
     NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = bg
@@ -208,6 +208,28 @@ func frame(_ k: Kind, _ t: Double, width W: CGFloat = 988, seed: UInt64 = 11, pe
     r.play(); r.run(until: t)
     return r.view
 }
+// full resolution: nothing is cached, every frame is drawn live at the context's pixels. Proof: a view that drew a frame
+// through a context that reports 1x first (where a cache would be cut at 1x) draws the next frame at 2x exactly like a
+// view that never saw 1x, and that 2x frame carries real 2x detail (it is far from the 1x frame blown up).
+print("\nfull resolution (the Touch Bar is 2x; its context can report 1x):")
+for k in Kind.allCases {
+    let t: Double = k == .surge ? 0.55 : (k == .full ? 1.3 : 1.5)
+    let a = frame(k, t)
+    let oneX = viewPixels(a, width: 988, flipped: true, scale: 1)
+    let after = viewPixels(a, width: 988, flipped: true)
+    let fresh = viewPixels(frame(k, t), width: 988, flipped: true)
+    let (up, ug) = newSheet(988 * 2, 60)
+    NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = ug
+    ug.cgContext.interpolationQuality = .high
+    ug.cgContext.draw(oneX.cgImage!, in: CGRect(x: 0, y: 0, width: 988 * 2, height: 60))
+    NSGraphicsContext.restoreGraphicsState()
+    let same = meanDiff(after, fresh), detail = meanDiff(fresh, up)
+    check("\(k.rawValue): after a 1x frame, the 2x frame is the same as one that never saw 1x, with real 2x detail",
+          same == 0 && detail > 0.5 && after.pixelsWide == 2 * 988,
+          String(format: "(difference %.4f; vs the 1x frame blown up %.2f / 255)", same, detail))
+}
+
+print("\nhosts and cost:")
 for k in Kind.allCases {
     var worst = 0.0, apart = 999.0
     for f in [0.2, 0.35, 0.5, 0.65, 0.8] {
@@ -228,10 +250,15 @@ for k in Kind.allCases {
     let v = frame(k, busiest)
     let (_, g) = newSheet(988 * 2, 60)
     NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = g
-    let n = 150, t0 = CFAbsoluteTimeGetCurrent()
-    for _ in 0..<n { drawTopDown(g, origin: .zero, scale: 2, height: H) { v.draw(v.bounds) } }
+    // the median frame (like drawcost.swift), so another process waking up does not count as the moment's cost
+    var each: [Double] = []
+    for _ in 0..<150 {
+        let t0 = CACurrentMediaTime()
+        drawTopDown(g, origin: .zero, scale: 2, height: H) { v.draw(v.bounds) }
+        each.append((CACurrentMediaTime() - t0) * 1000)
+    }
     NSGraphicsContext.restoreGraphicsState()
-    let ms = (CFAbsoluteTimeGetCurrent() - t0) / Double(n) * 1000
+    let ms = each.sorted()[each.count / 2]
     // the bar's way
     let lv = frame(k, busiest)
     let win = NSWindow(contentRect: NSRect(x: -3000, y: -3000, width: 988, height: 30), styleMask: [.borderless], backing: .buffered, defer: false)
@@ -249,9 +276,10 @@ for k in Kind.allCases {
     }
     times.sort()
     win.orderOut(nil)
-    print(String(format: "  %@ at its busiest (%.2f s): %.2f ms at 2x (~%.1f%% of a core at 30 fps); layer-backed window median %.2f ms, worst %.2f ms",
-                 k.rawValue, busiest, ms, ms * 30 / 10, times[times.count / 2], times.last!))
-    check("\(k.rawValue): a frame costs well under the 33 ms it has", ms < 12 && times[times.count / 2] < 12)
+    let med = times[times.count / 2]
+    print(String(format: "  %@ at its busiest (%.2f s): median %.2f ms at 2x (~%.1f%% of a core at 60 fps); layer-backed window (%.0fx) median %.2f ms (~%.1f%%), worst %.2f ms",
+                 k.rawValue, busiest, ms, ms * 60 / 10, win.backingScaleFactor, med, med * 60 / 10, times.last!))
+    check("\(k.rawValue): a frame costs under the ~5 ms a 60 fps frame may (16.7 ms there), both ways", ms < 5 && med < 5)
 }
 
 // ============================================================ 5. stills at real size (2x pixels, magnified 3x nearest-neighbour)
@@ -326,12 +354,18 @@ do {
     save(close, path("close"))
 }
 
-// ============================================================ 6. a GIF of each (30 fps, real 2x pixels)
+// ============================================================ 6. a GIF of each (real 2x pixels)
+// The clock runs at 60 fps; a GIF cannot hold 60 fps (browsers slow delays under 0.02 s), so every second frame goes in.
 var gifInfo: [String] = []
 for k in Kind.allCases {
     let r = Rig(k, seed: 11, percent: k == .codeBlue ? 4 : nil); r.play()
     var frames: [CGImage] = []
-    while r.view.isPlaying { r.clock += 1.0 / 30; r.view.tick(); frames.append(viewPixels(r.view, width: 988, flipped: true).cgImage!) }
+    var n = 0
+    while r.view.isPlaying {
+        r.clock += 1.0 / 60; r.view.tick()
+        if n % 2 == 1 || !r.view.isPlaying { frames.append(viewPixels(r.view, width: 988, flipped: true).cgImage!) }
+        n += 1
+    }
     let out = path(k.rawValue, "gif")
     let dest = CGImageDestinationCreateWithURL(URL(fileURLWithPath: out) as CFURL, UTType.gif.identifier as CFString, frames.count, nil)!
     CGImageDestinationSetProperties(dest, [kCGImagePropertyGIFDictionary as String: [kCGImagePropertyGIFLoopCount as String: 0]] as CFDictionary)

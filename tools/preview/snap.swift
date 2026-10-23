@@ -7,8 +7,10 @@ NSApp.setActivationPolicy(.accessory)
 // The screenshot moment (src/MomentSnap.swift), proved offscreen: the view exactly as the app builds it (`SnapScene()`)
 // and its wiring; the timeline on a virtual clock (one firm haptic at the flash, done exactly once at the right time
 // with the screenshot early / on time / late / never, nothing after stop(), no timer before play() or after the end);
-// the screenshot cut ONCE to the photo's pixels (aspect-filled, the middle kept); both hosts; a frame's cost (bitmap and
-// a layer-backed window); stills of every phase at real size at 988 and 572 pt; close-ups; a GIF.
+// the screenshot cut ONCE to the photo's pixels (aspect-filled, the middle kept); the clock at 60 fps; every cached
+// picture at 2x or more even through a context and a window that report 1x, and never drawn bigger than its pixels;
+// both hosts; a frame's cost at 60 fps (bitmap and a layer-backed window); stills of every phase at real size at 988
+// and 572 pt; close-ups; a GIF.
 //   bash tools/preview.sh snap /path/out.png
 
 func newSheet(_ w: Int, _ h: Int) -> (NSBitmapImageRep, NSGraphicsContext) {
@@ -162,18 +164,20 @@ final class Rig {
     init(width: CGFloat = 988, seed: UInt64 = 7) {
         view = SnapScene()
         view.frame = NSRect(x: 0, y: 0, width: width, height: H)
-        view.now = { [unowned self] in self.clock }
+        // weak, not unowned: the harness spins the main run loop (for the off-main colour matching), and a view that
+        // outlives its rig (in a window, or autoreleased) may get a real timer tick then; with the rig gone it is a no-op
+        view.now = { [weak self] in self?.clock ?? 0 }
         view.random = seeded(seed)
         var comps = DateComponents(); comps.year = 2026; comps.month = 10; comps.day = 22; comps.hour = 22; comps.minute = 41
         let d = Calendar.current.date(from: comps)!
         view.date = { d }
-        view.log = { [unowned self] in self.logs.append($0) }
-        view.onHaptic = { [unowned self] firm in self.haptics.append((firm, self.clock - self.started)) }
+        view.log = { [weak self] in self?.logs.append($0) }
+        view.onHaptic = { [weak self] firm in guard let self else { return }; self.haptics.append((firm, self.clock - self.started)) }
     }
     var t: Double { clock - started }
-    func play() { started = clock; view.play { [unowned self] in self.completions.append(self.clock - self.started) } }
+    func play() { started = clock; view.play { [weak self] in guard let self else { return }; self.completions.append(self.clock - self.started) } }
     /// Runs frames until `t`; `at` hands the screenshot over when the clock passes it.
-    func run(until end: Double, fps: Double = 30, image: CGImage? = nil, at: Double? = nil, jitter: ((Int) -> Double)? = nil) {
+    func run(until end: Double, fps: Double = 60, image: CGImage? = nil, at: Double? = nil, jitter: ((Int) -> Double)? = nil) {
         var n = 0
         var given = false
         while clock - started < end {
@@ -202,19 +206,19 @@ do {
 }
 
 // ============================================================ 2. the timeline on a virtual clock
-print("\nthe timeline (virtual clock, 30 fps):")
+print("\nthe timeline (virtual clock, 60 fps):")
 let afterImage = SnapTimeline.revealLength + SnapTimeline.scanTail          // her screenshot: fade in, scan, slide off
 let selfieEnd = SnapTimeline.developTime + SnapTimeline.revealLength + SnapTimeline.selfieTail
 func ends(_ r: Rig, at expected: Double, _ name: String) {
     let got = r.completions.first ?? -1
-    check(name, r.completions.count == 1 && got >= expected - 1e-6 && got < expected + 1.0 / 30 + 1e-6 && !r.view.isPlaying,
+    check(name, r.completions.count == 1 && got >= expected - 1e-6 && got < expected + 1.0 / 60 + 1e-6 && !r.view.isPlaying,
           String(format: "(done %d time(s), at %.3f s, expected %.2f s; timer %@)", r.completions.count, got, expected, r.view.isPlaying ? "LEFT RUNNING" : "gone"))
 }
 do {
     // never: the selfie
     let never = Rig(); never.play()
     check("the flash: one firm haptic, at once", never.haptics.count == 1 && never.haptics[0].0 && never.haptics[0].1 == 0)
-    check("a 30 fps timer while it plays", never.view.isPlaying && abs((never.view.frameInterval ?? 0) - 1.0 / 30) < 1e-9)
+    check("a 60 fps timer while it plays", never.view.isPlaying && abs((never.view.frameInterval ?? 0) - 1.0 / 60) < 1e-9)
     never.run(until: SnapScene.maxDuration + 1)
     ends(never, at: selfieEnd, "no screenshot ever: the selfie develops at developTime (no scan), done once")
     check("...and it was the selfie", never.view.timeline.picture == .selfie)
@@ -244,7 +248,7 @@ do {
     let edge = Rig(); edge.play(); edge.run(until: 16, image: screenshot, at: SnapTimeline.developTime - 0.05)
     let edgeAt = edge.view.timeline.imageCameAt ?? -1
     ends(edge, at: edgeAt + afterImage, String(format: "screenshot just before developTime (%.2f s): hers, scanned, done once", edgeAt))
-    check("...the longest show there is: within maxDuration", (edge.completions.first ?? 99) <= SnapScene.maxDuration + 1.0 / 30,
+    check("...the longest show there is: within maxDuration", (edge.completions.first ?? 99) <= SnapScene.maxDuration + 1.0 / 60,
           String(format: "(%.2f s of %.2f)", edge.completions.first ?? -1, SnapScene.maxDuration))
     let late = Rig(); late.play(); late.run(until: 16, image: screenshot, at: SnapTimeline.developTime + 0.6)
     ends(late, at: selfieEnd, "screenshot late (developTime + 0.6 s): the selfie stays, no scan, done once")
@@ -286,30 +290,32 @@ do {
     // the log: transitions only, nothing about the screenshot's content
     let lines = onTime.logs
     check("the log: a handful of transitions, nothing per frame", lines.count <= 5 && lines.allSatisfy { $0.hasPrefix("snap: ") }, "\(lines)")
-    let frameCount = Int((onTime.completions.first ?? 0) * 30)
-    print(String(format: "  frames while it plays: ~%d (30 fps for %.1f s with her screenshot at 4.9 s), then none", frameCount, onTime.completions.first ?? 0))
+    let frameCount = Int((onTime.completions.first ?? 0) * 60)
+    print(String(format: "  frames while it plays: ~%d (60 fps for %.1f s with her screenshot at 4.9 s), then none", frameCount, onTime.completions.first ?? 0))
 }
 
 // ============================================================ 2b. the scan
 print("\nthe scan (her screenshot across the whole bar):")
-/// Runs a show frame by frame, drawing every frame into a small bitmap as the bar would, and records the scan.
-func scanRun(image: CGImage?, at: Double?, width W: CGFloat = 988) -> (rig: Rig, zooms: [CGFloat], pans: [CGFloat], slices: [CGSize?]) {
+/// Runs a show frame by frame at 60 fps, drawing every frame into a small bitmap as the bar would, and records the scan
+/// and, for every frame that drew a picture, the fewest bitmap pixels a bar point got (`densities`).
+func scanRun(image: CGImage?, at: Double?, width W: CGFloat = 988) -> (rig: Rig, zooms: [CGFloat], pans: [CGFloat], slices: [CGSize?], densities: [CGFloat]) {
     let r = Rig(width: W); r.play()
-    var zooms: [CGFloat] = [], pans: [CGFloat] = [], slices: [CGSize?] = []
+    var zooms: [CGFloat] = [], pans: [CGFloat] = [], slices: [CGSize?] = [], densities: [CGFloat] = []
     var given = false
     let (_, g) = newSheet(Int(W * 2), 60)
     while r.view.isPlaying {
-        r.clock += 1.0 / 30
+        r.clock += 1.0 / 60
         if let at, !given, r.t >= at { r.view.show(image: image); given = true }
         r.view.tick()
         NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = g
         drawTopDown(g, origin: .zero, scale: 2, height: H) { r.view.draw(r.view.bounds) }
         NSGraphicsContext.restoreGraphicsState()
+        if let d = r.view.lastDensity { densities.append(d) }
         if let sc = r.view.timeline.scan {
             zooms.append(sc.zoom); pans.append(sc.pan); slices.append(r.view.lastScanSlice)
         }
     }
-    return (r, zooms, pans, slices)
+    return (r, zooms, pans, slices, densities)
 }
 do {
     let run = scanRun(image: screenshot, at: 4.9)
@@ -319,14 +325,14 @@ do {
           v.photo?.width == SnapArt.photoPixels.w && full?.width == 1976 && full?.height == Int((1976.0 * 1250 / 2000).rounded()),
           "(\(full?.width ?? 0) x \(full?.height ?? 0) px for a 988 pt bar)")
     let scanFrames = run.zooms.filter { $0 == 1 }.count
-    let expected = Int(SnapTimeline.scanLength * 30)
+    let expected = Int(SnapTimeline.scanLength * 60)
     check("it zooms out into the whole bar and scans for ~3.5 s", abs(scanFrames - expected) <= 2, "(\(scanFrames) frames at the whole bar)")
     let full1 = zip(run.zooms, run.pans).filter { $0.0 == 1 }.map { $0.1 }
     let monotone = zip(full1, full1.dropFirst()).allSatisfy { $0.1 >= $0.0 }
     check("the pan runs from the top of her screen to the bottom, never back", monotone && (full1.first ?? 1) < 0.01 && (full1.last ?? 0) > 0.99,
           String(format: "(from %.3f to %.3f)", full1.first ?? -1, full1.last ?? -1))
     let steps = zip(full1, full1.dropFirst()).map { ($0.1 - $0.0) * (CGFloat(full?.height ?? 0) / 2 - 30) }
-    check("smoothly: at most ~7 pt a frame", (steps.max() ?? 99) < 7.5, String(format: "(fastest %.1f pt a frame at 30 fps)", steps.max() ?? -1))
+    check("smoothly: at most ~3.5 pt a frame", (steps.max() ?? 99) < 3.75, String(format: "(fastest %.1f pt a frame at 60 fps)", steps.max() ?? -1))
     let drawn = run.slices.compactMap { $0 }
     let biggest = drawn.map { $0.height }.max() ?? 0
     check("every frame draws only the slice in view, never the whole image", !drawn.isEmpty && biggest <= 0.45 * CGFloat(full?.height ?? 0) &&
@@ -334,8 +340,20 @@ do {
           String(format: "(the biggest slice %.0f of %d rows; %d of %d scan frames use a slice of <= 70 rows)", biggest, full?.height ?? 0,
                  drawn.filter { $0.height <= 70 }.count, run.slices.count))
     check("the renditions are the same objects after the scan (nothing re-cut per frame)", v.fullPhoto === full)
+    var overviewFrames = 0
+    for (z, sl) in zip(run.zooms, run.slices) where z > 0 && z < 1 && sl == nil { overviewFrames += 1 }
+    check("the zoom's first frames draw her whole screen from the overview (150 px tall for up to 75 pt), not a stretched photo",
+          overviewFrames >= 2 && v.overviewPhoto?.height == 150 && v.overviewPhoto?.width == 240,
+          "(\(overviewFrames) frames; overview \(v.overviewPhoto?.width ?? 0) x \(v.overviewPhoto?.height ?? 0) px)")
     let selfie = scanRun(image: nil, at: nil)
     check("no screenshot: no scan at all", selfie.zooms.isEmpty && selfie.rig.view.timeline.picture == .selfie)
+    // never stretched: every frame that draws a picture (the photo, the selfie, the overview, a slice) gets at least
+    // 2 bitmap pixels a point from it
+    let worstHers = run.densities.min() ?? 0, worstSelfie = selfie.densities.min() ?? 0
+    check("every frame draws its picture at 2 or more bitmap pixels a point (never a smaller bitmap stretched)",
+          run.densities.count > 100 && selfie.densities.count > 50 && worstHers >= 2 - 1e-6 && worstSelfie >= 2 - 1e-6,
+          String(format: "(the fewest: %.3f px/pt over %d frames with her screenshot, %.3f over %d with the selfie)",
+                 worstHers, run.densities.count, worstSelfie, selfie.densities.count))
     let late = scanRun(image: screenshot, at: SnapTimeline.developTime + 0.6)
     check("a late screenshot: no scan either", late.zooms.isEmpty)
     // which way up: a red-over-blue card reads red at the top of the scan, blue at its end (each moment rendered on its own)
@@ -356,6 +374,67 @@ do {
     let t0 = CFAbsoluteTimeGetCurrent()
     for _ in 0..<5 { _ = SnapArt.fullWidth(screenshot, pixelsWide: 1976) }
     print(String(format: "  the full-width rendition of a 2000 px screenshot: %.1f ms, once", (CFAbsoluteTimeGetCurrent() - t0) / 5 * 1000))
+}
+
+// ============================================================ 2c. full resolution, whatever the context says
+print("\nfull resolution (the Touch Bar is 2x; its context can report 1x):")
+/// A window that reports whatever pixel density we tell it (the real bar's can say 1x).
+final class ScaleWindow: NSWindow {
+    var reported: CGFloat = 1
+    override var backingScaleFactor: CGFloat { reported }
+}
+func hosted(_ v: NSView, reporting scale: CGFloat) -> ScaleWindow {
+    let win = ScaleWindow(contentRect: NSRect(x: -3000, y: -3000, width: v.frame.width, height: H), styleMask: [.borderless], backing: .buffered, defer: true)
+    win.reported = scale
+    let root = NSView(frame: NSRect(x: 0, y: 0, width: v.frame.width, height: H))
+    win.contentView = root
+    root.addSubview(v)
+    return win
+}
+do {
+    // the cache built through a context AND a window that both report 1x
+    let r = Rig()
+    let win = hosted(r.view, reporting: 1)
+    let (_, one) = newSheet(988, 30)                                   // a 1x context: one pixel a point
+    NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = one
+    let reported = one.cgContext.userSpaceToDeviceSpaceTransform.a
+    let s1 = SnapArt.renderScale(window: r.view.window, context: one.cgContext)
+    r.view.show(image: screenshot)
+    NSGraphicsContext.restoreGraphicsState()
+    let p = r.view.photo, f = r.view.fullPhoto, o = r.view.overviewPhoto
+    check("cut through a 1x context in a 1x window: the photo still has 2x its points (or more)",
+          reported == 1 && win.backingScaleFactor == 1 && s1 == 2 && CGFloat(p?.width ?? 0) >= 2 * SnapArt.photoSize.width
+          && CGFloat(p?.height ?? 0) >= 2 * SnapArt.photoSize.height,
+          String(format: "(context %.0fx, window %.0fx -> %.0fx: %d x %d px for %.0f x %.1f pt)", reported, win.backingScaleFactor, s1,
+                 p?.width ?? 0, p?.height ?? 0, SnapArt.photoSize.width, SnapArt.photoSize.height))
+    check("...the full-width one has 2x the bar's width, the overview 2x its 75 pt",
+          CGFloat(f?.width ?? 0) >= 2 * r.view.bounds.width && CGFloat(o?.height ?? 0) >= 2 * SnapArt.overviewHeight,
+          "(\(f?.width ?? 0) px for \(Int(r.view.bounds.width)) pt; overview \(o?.height ?? 0) px tall)")
+    // the selfie, drawn ahead of time, through the same 1x context
+    let sel = SnapArt.selfie(scale: SnapArt.renderScale(window: win, context: one.cgContext))
+    check("...and the selfie: 2x its points too", CGFloat(sel?.width ?? 0) >= 2 * SnapArt.photoSize.width && CGFloat(sel?.height ?? 0) >= 2 * SnapArt.photoSize.height,
+          "(\(sel?.width ?? 0) x \(sel?.height ?? 0) px)")
+    // a frame drawn through the 1x context still draws the 2x picture at the photo's point size (not cut down to 1x)
+    let rs = Rig(); rs.play(); rs.run(until: 9.0)                          // the selfie, held
+    let ws = hosted(rs.view, reporting: 1)
+    NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = one
+    drawTopDown(one, origin: .zero, scale: 1, height: H) { rs.view.draw(rs.view.bounds) }
+    NSGraphicsContext.restoreGraphicsState()
+    check("a frame drawn through the 1x context still uses the 2x selfie", (rs.view.lastDensity ?? 0) >= 2 - 1e-6,
+          String(format: "(%.2f bitmap px a point)", rs.view.lastDensity ?? 0))
+    rs.view.stop()                  // (its window keeps the view alive: no real timer may outlive the rig's clock)
+    // more pixels when the window has them: 3x renditions (the full one never wider than her screenshot is)
+    let r3 = Rig()
+    let w3 = hosted(r3.view, reporting: 3)
+    r3.view.show(image: screenshot)
+    check("a window that says 3x gets 3x renditions", r3.view.photo?.width == 96 && r3.view.photo?.height == 56 &&
+          r3.view.fullPhoto?.width == min(2964, screenshot.width) && r3.view.overviewPhoto?.height == 225 && r3.view.cutScale == 3,
+          "(photo \(r3.view.photo?.width ?? 0) x \(r3.view.photo?.height ?? 0), full \(r3.view.fullPhoto?.width ?? 0), overview \(r3.view.overviewPhoto?.height ?? 0) px tall)")
+    // and on the bar's own 2x: exactly what it always was
+    let r2 = Rig(); let w2 = hosted(r2.view, reporting: 2); r2.view.show(image: screenshot)
+    check("at 2x: the photo is exactly 64 x 37, the full one 1976 px (as before)", r2.view.photo?.width == SnapArt.photoPixels.w &&
+          r2.view.photo?.height == SnapArt.photoPixels.h && r2.view.fullPhoto?.width == 1976)
+    withExtendedLifetime([win, ws, w3, w2]) {}
 }
 
 // ============================================================ 3. the screenshot is cut once, aspect-filled, the middle kept
@@ -420,36 +499,84 @@ do {
     check("the same picture on a bottom-up and a top-down host", worst < 0.5,
           String(format: "(worst mean difference %.4f / 255; upside down would be %.1f)", worst, flippedApart))
 
-    // the busiest moment: the photo in flight over the afterimages; and the picture fading in with sparkles
-    for (name, t) in [("the photo in flight", 0.75), ("her picture fading in", 5.4), ("zooming out", 7.3), ("the scan", 9.0)] {
-        let v = frame(t)
+    /// A layer-backed window like the bar's (Core Animation draws the view), with the view in it BEFORE the show, as on
+    /// the bar: the screenshot then arrives while it is on screen.
+    func layerHost(_ v: NSView) -> NSWindow {
+        let win = NSWindow(contentRect: NSRect(x: -3000, y: -3000, width: 988, height: 30), styleMask: [.borderless], backing: .buffered, defer: false)
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 988, height: 30)); root.wantsLayer = true
+        win.contentView = root
+        v.frame = root.bounds; root.addSubview(v)
+        win.orderFrontRegardless()
+        return win
+    }
+    /// Lets the main queue run until `done` (the off-main colour matching lands there), at most `limit` seconds.
+    func spin(until done: () -> Bool, limit: Double = 3) -> Double {
+        let t0 = CFAbsoluteTimeGetCurrent()
+        while !done() && CFAbsoluteTimeGetCurrent() - t0 < limit { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.005)) }
+        return CFAbsoluteTimeGetCurrent() - t0
+    }
+    // the screenshot cut before the view is on the bar (makeItem does exactly that): sRGB, then matched to the bar's
+    // colour space ONCE, off the main thread, long before the scan
+    do {
+        let r = Rig(); r.view.show(image: screenshot)
+        let before = r.view.fullPhoto
+        let win = layerHost(r.view)
+        let barSpace = win.colorSpace?.cgColorSpace
+        r.play(); r.run(until: 1.0)
+        let waited = spin(until: { r.view.fullPhoto?.colorSpace == barSpace })
+        let after = r.view.fullPhoto
+        let needed = before?.colorSpace != barSpace
+        check("cut before it was on the bar: the full rendition is matched to the bar's colour space off the main thread, once, before the scan",
+              barSpace != nil && after?.colorSpace == barSpace && after?.width == before?.width && after?.height == before?.height
+              && (needed ? after !== before : after === before) && r.view.timeline.t < (r.view.timeline.scanStart ?? 99) - 3,
+              String(format: "(%@; in place %.0f ms after the first tick, the scan is %.1f s away)", needed ? "converted" : "already the bar's space",
+                     waited * 1000, (r.view.timeline.scanStart ?? 0) - r.view.timeline.t))
+        let swapped = r.view.fullPhoto
+        r.run(until: 12.0)
+        check("...and never again (the same rendition through the scan)", r.view.fullPhoto === swapped)
+        r.view.stop(); r.view.removeFromSuperview()
+        win.orderOut(nil)
+    }
+    // every phase, both ways: into a 2x bitmap, and the bar's way (a layer-backed window, drawn by Core Animation)
+    var worstBitmap = 0.0, worstLayer = 0.0
+    for (name, t, img) in [("the flash", 0.1, 4.9), ("the photo in flight", 0.75, 4.9), ("her picture fading in", 5.4, 4.9),
+                           ("the zoom's first frames (overview)", 7.04, 4.9), ("zooming out", 7.3, 4.9), ("the scan", 9.0, 4.9),
+                           ("the selfie, held", 9.0, nil)] as [(String, Double, Double?)] {
+        let v = frame(t, image: img)
         let (_, g) = newSheet(988 * 2, 60)
         NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = g
-        let n = 200, t0 = CFAbsoluteTimeGetCurrent()
-        for _ in 0..<n { drawTopDown(g, origin: .zero, scale: 2, height: H) { v.draw(v.bounds) } }
+        // the median frame (like drawcost.swift), so another process waking up does not count as the moment's cost
+        var each: [Double] = []
+        for _ in 0..<200 {
+            let t0 = CACurrentMediaTime()
+            drawTopDown(g, origin: .zero, scale: 2, height: H) { v.draw(v.bounds) }
+            each.append((CACurrentMediaTime() - t0) * 1000)
+        }
         NSGraphicsContext.restoreGraphicsState()
-        let ms = (CFAbsoluteTimeGetCurrent() - t0) / Double(n) * 1000
-        print(String(format: "  frame cost, %@: %.2f ms at 2x -> about %.1f%% of a core at 30 fps", name, ms, ms * 30 / 10))
+        let ms = each.sorted()[each.count / 2]
+        let lr = Rig(width: 988, seed: 11)
+        let win = layerHost(lr.view)
+        lr.play(); lr.run(until: t, image: screenshot, at: img)
+        _ = spin(until: { lr.view.fullPhoto == nil || lr.view.fullPhoto?.colorSpace == win.colorSpace?.cgColorSpace })
+        let lv = lr.view
+        lv.needsDisplay = true; lv.displayIfNeeded(); CATransaction.flush()
+        var times: [Double] = []
+        for _ in 0..<60 {
+            lv.needsDisplay = true
+            let t0 = CACurrentMediaTime()
+            lv.displayIfNeeded(); CATransaction.flush()
+            times.append((CACurrentMediaTime() - t0) * 1000)
+        }
+        times.sort()
+        lv.stop(); lv.removeFromSuperview()
+        win.orderOut(nil)
+        let med = times[times.count / 2]
+        worstBitmap = max(worstBitmap, ms); worstLayer = max(worstLayer, med)
+        print(String(format: "  %@: median %.2f ms at 2x (%.1f%% of a core at 60 fps); layer-backed window (%.0fx) median %.2f ms (%.1f%%), worst %.2f ms",
+                     name, ms, ms * 60 / 10, win.backingScaleFactor, med, med * 60 / 10, times.last!))
     }
-    // the bar's way: a layer-backed window, drawn by Core Animation
-    let v = frame(9.0)
-    let win = NSWindow(contentRect: NSRect(x: -3000, y: -3000, width: 988, height: 30), styleMask: [.borderless], backing: .buffered, defer: false)
-    let root = NSView(frame: NSRect(x: 0, y: 0, width: 988, height: 30)); root.wantsLayer = true
-    win.contentView = root
-    v.frame = root.bounds; root.addSubview(v)
-    win.orderFrontRegardless()
-    v.needsDisplay = true; v.displayIfNeeded(); CATransaction.flush()
-    var times: [Double] = []
-    for _ in 0..<40 {
-        v.needsDisplay = true
-        let t0 = CACurrentMediaTime()
-        v.displayIfNeeded(); CATransaction.flush()
-        times.append((CACurrentMediaTime() - t0) * 1000)
-    }
-    times.sort()
-    print(String(format: "  the scan through a layer-backed window (the bar's way): median %.2f ms, worst %.2f ms", times[times.count / 2], times.last!))
-    check("a frame through a layer-backed window costs well under the 33 ms a frame has", times[times.count / 2] < 12)
-    win.orderOut(nil)
+    check("every phase costs under the ~5 ms a 60 fps frame may (16.7 ms there), both ways", worstBitmap < 5 && worstLayer < 5,
+          String(format: "(the dearest: %.2f ms in a bitmap, %.2f ms through a layer)", worstBitmap, worstLayer))
 }
 
 // ============================================================ 5. the photo stays on the bar
@@ -469,7 +596,8 @@ do {
     let font = SnapArt.captionFont(size: 6.6)
     let cw = ("22:41" as NSString).size(withAttributes: [.font: font]).width + ("📸" as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 4.6)]).width + 1.2
     check("the caption fits on the bottom border", cw < SnapArt.frameSize.width - 3, String(format: "(%.1f of %.1f pt, %@)", cw, SnapArt.frameSize.width, font.fontName))
-    check("the photo's pixels are its points at 2x", SnapArt.photoPixels.w == Int(SnapArt.photoSize.width * 2) && SnapArt.photoPixels.h == Int(SnapArt.photoSize.height * 2))
+    check("the photo's pixels are its points at 2x", SnapArt.photoPixels.w == Int(SnapArt.photoSize.width * 2) && SnapArt.photoPixels.h == Int(SnapArt.photoSize.height * 2)
+          && SnapArt.photoPixels(atScale: 2) == SnapArt.photoPixels)
 }
 
 // ============================================================ 6. stills at real size (2x pixels, magnified 3x nearest-neighbour)
@@ -548,15 +676,18 @@ do {
 }
 
 // ============================================================ 7. the show as GIFs (real 2x pixels)
+// The clock runs at 60 fps; a GIF cannot hold 60 fps (browsers slow delays under 0.02 s), so every second frame goes in.
 func gif(width W: CGFloat, image at: Double?, _ out: String) -> Int {
     let r = Rig(width: W, seed: 11); r.play()
     var frames: [CGImage] = []
     var given = false
+    var n = 0
     while r.view.isPlaying {
-        r.clock += 1.0 / 30
+        r.clock += 1.0 / 60
         if let at, !given, r.t >= at { r.view.show(image: screenshot); given = true }
         r.view.tick()
-        frames.append(viewPixels(r.view, width: W, flipped: true).cgImage!)
+        if n % 2 == 1 || !r.view.isPlaying { frames.append(viewPixels(r.view, width: W, flipped: true).cgImage!) }
+        n += 1
     }
     let dest = CGImageDestinationCreateWithURL(URL(fileURLWithPath: out) as CFURL, UTType.gif.identifier as CFString, frames.count, nil)!
     CGImageDestinationSetProperties(dest, [kCGImagePropertyGIFDictionary as String: [kCGImagePropertyGIFLoopCount as String: 0]] as CFDictionary)
