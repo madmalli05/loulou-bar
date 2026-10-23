@@ -159,13 +159,13 @@ do {
     let e = E(width: 988); e.autoCustomers = false; e.start(at: 0); e.debugClearStation()
     let p = e.debugPie(.oven(0), cover: [.zaatar: full], at: 0)
     let q = e.pie(p)!
-    check("at the start (the oven already warming up) a manousheh is golden after 5.2 s, perfect 6.4 ... 8.7 s (2.2 s), toasty at 9.9 s, burnt at 12.3 s",
-          abs(q.goldenAt - 5.22) < 0.01 && abs(q.perfectAt - 6.45) < 0.01 && abs(q.perfectEndsAt - 8.67) < 0.01 && abs(q.toastyAt - 9.89) < 0.01 && abs(q.burnAt - 12.33) < 0.01,
+    check("at the start (the oven already warming up) a manousheh is golden after 5.2 s, perfect 6.4 ... 8.6 s (2.2 s), toasty at 9.9 s, burnt at 12.3 s",
+          abs(q.goldenAt - 5.21) < 0.01 && abs(q.perfectAt - 6.44) < 0.01 && abs(q.perfectEndsAt - 8.64) < 0.01 && abs(q.toastyAt - 9.85) < 0.01 && abs(q.burnAt - 12.27) < 0.01,
           String(format: "(%.2f, %.2f-%.2f, %.2f, %.2f)", q.goldenAt, q.perfectAt, q.perfectEndsAt, q.toastyAt, q.burnAt))
     let f = E(width: 988); f.autoCustomers = false; f.start(at: 0); f.advance(to: 200); f.debugClearStation()
     let r = f.pie(f.debugPie(.oven(0), cover: [.zaatar: full], at: 200))!
-    check("at full speed (3 min in) the oven is hotter: perfect after 3.9 ... 5.25 s, burnt at 7.5 s (a 1.35 s window)",
-          abs(r.perfectAt - 203.9) < 0.01 && abs(r.perfectEndsAt - 205.25) < 0.01 && abs(r.burnAt - 207.5) < 0.01,
+    check("at full speed (2.5 min in) the oven is hotter: perfect after 3.64 ... 4.9 s, burnt at 7 s (a 1.26 s window)",
+          abs(r.perfectAt - 203.64) < 0.01 && abs(r.perfectEndsAt - 204.9) < 0.01 && abs(r.burnAt - 207.0) < 0.01,
           String(format: "(%.2f ... %.2f, burnt %.2f)", r.perfectAt - 200, r.perfectEndsAt - 200, r.burnAt - 200))
     check("the stages: raw < 0.42 <= golden, perfect 0.52 ... 0.70, toasty from 0.80, burnt at 1",
           E.stage(0.41) == .raw && E.stage(0.42) == .golden && E.stage(0.52) == .perfect && E.stage(0.699) == .perfect
@@ -387,7 +387,7 @@ do {
     let f = E(width: 988); f.random = seeded(6); f.start(at: 0)
     f.advance(to: 30)
     let firstOrders = f.customers.sorted { $0.arrived < $1.arrived }.prefix(2).map { $0.order }
-    check("the first two orders are za'atar, then cheese", firstOrders == [.zaatar, .jebneh], "(\(firstOrders))")
+    check("the first two orders are za'atar, then cheese", firstOrders == [.zaatar, .jebneh])
     // the mix over many orders, and never three of the same in a row
     var counts: [E.Order: Int] = [:], triple = false
     let g = E(width: 988); g.random = seeded(7); g.start(at: 0)
@@ -405,8 +405,8 @@ do {
     }
     check("the mix: every kind is ordered (za'atar most), never three of the same in a row", counts.count == 5 && !triple && counts[.zaatar]! > counts[.kishk]!,
           "(\(counts.sorted { $0.key.rawValue < $1.key.rawValue }.map { "\($0.key) \($0.value)" }.joined(separator: ", ")))")
-    check("the ramp: an order every 13 s at first, 5.5 s at full speed; patience 62 s, then 34 s",
-          E.interval(at: 0) == 13 && abs(E.interval(at: 180) - 5.5) < 1e-9 && E.patience(at: 0) == 62 && abs(E.patience(at: 500) - 34) < 1e-9)
+    check("the ramp: an order every 11 s at first, 4.8 s at full speed (2.5 min in); patience 60 s, then 30 s",
+          E.interval(at: 0) == 11 && abs(E.interval(at: 150) - 4.8) < 1e-9 && E.patience(at: 0) == 60 && abs(E.patience(at: 500) - 30) < 1e-9)
 }
 do {
     // the same day at any frame rate: a scripted day stepped at 24, 60 and 144 fps comes out the same
@@ -838,14 +838,14 @@ final class Session {
     }
 }
 
-print("\nfairness: a PERFECT player (quick fingers, 450 pt/s; plans around the oven) over many days, 8 minutes each:")
+print("\nfairness: a PERFECT player (quick fingers, 450 pt/s; plans around the oven) over many days, 8 minutes each (5.5 of them at full speed):")
 for w in [988, 572] as [CGFloat] {
     var res: [DayResult] = []
     for s in 1...(w == 988 ? 24 : 16) { res.append(Session(seed: UInt64(300 + s), width: w, player: .perfect).play(seconds: 480)) }
     let mistakes = res.reduce(0) { $0 + $1.burnt + $1.walkedOut }
     let served = res.reduce(0) { $0 + $1.served }, three = res.reduce(0) { $0 + $1.threeStars }
     let worstWait = res.map { $0.worstWait }.max() ?? 0
-    check("at \(Int(w)) pt: \(res.count) days of 8 min (5 of them at full speed), not one burnt or walked out; every manousheh 3 stars",
+    check("at \(Int(w)) pt: \(res.count) days of 8 min, not one burnt or walked out; every manousheh 3 stars",
           mistakes == 0 && res.allSatisfy { $0.seconds >= 479 } && three == served && served > 0,
           String(format: "(%d served, %d with 3 stars; the longest a served customer waited %.1f s of their %.0f)", served, three, worstWait, E.patience(at: 500)))
 }
@@ -1131,6 +1131,23 @@ do {
     print(String(format: "  into a 2x bitmap at 988 pt, 3 min into a busy day (%d manakish, %d customers): median %.2f ms, worst %.2f ms -> %.1f%% of a core at 60 fps",
                  e.pies.count, e.customers.count, med, times.last!, med * 60 / 10))
     check("a frame costs under 3 ms", med < 3, String(format: "(%.2f ms)", med))
+    // the busiest moment staged: six manakish (three in the oven, smoke, a sparkle), five customers, five tickets, a hint
+    let busy = scenes[5].make(988)
+    NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = ctx
+    func cost(cold: Bool) -> Double {
+        var ts: [Double] = []
+        for _ in 0..<120 {
+            if cold { ManakishArt.forgetSprites() }
+            let t0 = CFAbsoluteTimeGetCurrent()
+            drawTopDown(ctx, origin: .zero, scale: 2, height: H) { ManakishArt.draw(busy, in: NSRect(x: 0, y: 0, width: 988, height: H), extras: scenes[5].extras) }
+            ts.append((CFAbsoluteTimeGetCurrent() - t0) * 1000)
+        }
+        ts.sort(); return ts[ts.count / 2]
+    }
+    let warm = cost(cold: false), cold = cost(cold: true)
+    NSGraphicsContext.restoreGraphicsState()
+    print(String(format: "  the busiest moment staged (6 manakish, 5 customers, 5 tickets): %.2f ms a frame; %.2f ms if every picture had to be made again (never all at once in play)", warm, cold))
+    check("the busiest moment costs under 3 ms a frame (this harness is built without -O; the app is built with it)", warm < 3, String(format: "(%.2f ms)", warm))
     // the bar's way: the view in a layer-backed window, drawn by Core Animation
     let v = ManakishView()
     let win = NSWindow(contentRect: NSRect(x: -3000, y: -3000, width: 988, height: 30), styleMask: [.borderless], backing: .buffered, defer: false)

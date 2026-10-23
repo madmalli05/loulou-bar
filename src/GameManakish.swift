@@ -282,7 +282,7 @@ final class ManakishEngine {
         var travel: CGFloat = 0
         /// A held manousheh: the finger's distance from its centre.
         var offset: CGFloat = 0
-        /// A bowl's sprinkling over the dough: the topping laid since it was picked up (for the drawing).
+        /// A bowl's sprinkling: when it last laid some topping on the dough (the drawing shows it pouring).
         var sprinkledAt = -100.0
     }
 
@@ -290,14 +290,14 @@ final class ManakishEngine {
 
     static let mistakesAllowed = 3
     /// Reaching full speed takes this long: orders come faster, patience is shorter, the oven hotter.
-    static let rampTime = 180.0
-    /// Between orders: 13 s at first, 5.5 s at full speed (each one +-20%).
-    static func interval(at gt: Double) -> Double { 13 - 7.5 * difficulty(at: gt) }
-    /// How long a customer waits: 62 s at first, 34 s at full speed (from the moment they reach the queue).
-    static func patience(at gt: Double) -> Double { 62 - 28 * difficulty(at: gt) }
-    /// A manousheh burns after this long in the oven: 12.5 s at first, 7.5 s at full speed.
+    static let rampTime = 150.0
+    /// Between orders: 11 s at first, 4.8 s at full speed (each one +-20%).
+    static func interval(at gt: Double) -> Double { 11 - 6.2 * difficulty(at: gt) }
+    /// How long a customer waits: 60 s at first, 30 s at full speed (from the moment they reach the queue).
+    static func patience(at gt: Double) -> Double { 60 - 30 * difficulty(at: gt) }
+    /// A manousheh burns after this long in the oven: 12.5 s at first, 7 s at full speed.
     static let burnStart = 12.5
-    static let burnEnd = 7.5
+    static let burnEnd = 7.0
     static func burnTime(at gt: Double) -> Double { burnStart - (burnStart - burnEnd) * difficulty(at: gt) }
     static func difficulty(at gt: Double) -> Double { min(1, max(0, gt) / rampTime) }
 
@@ -2293,8 +2293,13 @@ enum ManakishArt {
         let inOven: Bool = { if case .oven = p.place { return true }; return false }()
         let dw = e.doughWidth(p.stretch) * (1 + wob)
         let cy = L.pieY - (peel > 0.5 ? 0.6 : 0)
-        if b >= 1 {
-            drawDough(p, x: cx, y: cy, D: L0.pieD, H: L0.pieH, width: dw, bake: b, t: t, inOven: inOven, roll: rollPhase)
+        if b >= 1 || t - p.workedAt < 0.4 || rollPhase != nil {
+            // burning (its embers flicker), or changing every frame under her finger: drawn as it is, on the same pixels
+            guard let g = NSGraphicsContext.current?.cgContext else { return }
+            g.saveGState()
+            g.translateBy(x: snap(cx, frameScale), y: snap(cy, frameScale))
+            drawDough(p, x: 0, y: 0, D: L0.pieD, H: L0.pieH, width: dw, bake: b, t: t, inOven: inOven, roll: rollPhase)
+            g.restoreGState()
         } else {
             let key = SpriteKey(k0: 1, k1: p.id, k2: p.coverVersion, k3: Int(p.stretch * 400), k4: Int(b * 64), k5: Int((dw * 8).rounded()),
                                 k6: inOven ? 1 : 0, k7: rollPhase.map { Int($0 * 40) } ?? -1, k8: Int(L0.pieD * 2), k9: Int(L0.pieH * 2))
