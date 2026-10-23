@@ -10,8 +10,11 @@ NSApp.setActivationPolicy(.accessory)
 // screen or while paused), taps (‹ vs a swerve) at 988 and 572 pt, the log and the haptics; FAIRNESS: a perfect bot
 // (reacting instantly, reading no warning lights) never crashes over many seeds at both widths, with the generator's
 // promises checked independently from where things really were; how long a human-like player (~200 ms reaction, the
-// ~100 ms release delay) lasts; both hosts; a frame's cost (also through a layer-backed window); stills of every state
-// at real size at both widths, close-ups, and a GIF of a bot's game.
+// ~100 ms release delay) lasts; the view at 60 fps (the same game and picture as at 30: nothing speeds up), and the
+// game-over screen settling into stillness (no timer); FULL RESOLUTION: the sky, skyline and street pictures are kept at
+// >= 2 px per pt even through a context that reports 1x, match the vectors, and slide by whole pixels (no shimmer);
+// both hosts; a frame's cost at 60 fps (also through a layer-backed window); stills of every state at real size at
+// both widths, close-ups, and a GIF of a bot's game.
 //   bash tools/preview.sh game_ambulance /path/out.png
 
 func newSheet(_ w: Int, _ h: Int) -> (NSBitmapImageRep, NSGraphicsContext) {
@@ -268,7 +271,7 @@ final class Rig {
         view.onTouch = { [unowned self] in self.touches += 1 }
         view.onExit = { [unowned self] in self.exits += 1 }
     }
-    func run(_ seconds: Double, fps: Double = 30, until stop: ((AmbulanceView) -> Bool)? = nil, each: ((AmbulanceView) -> Void)? = nil) {
+    func run(_ seconds: Double, fps: Double = 60, until stop: ((AmbulanceView) -> Bool)? = nil, each: ((AmbulanceView) -> Void)? = nil) {
         let end = clock + seconds
         while clock < end {
             clock += 1 / fps; view.tick(); each?(view)
@@ -282,7 +285,7 @@ do {
     v.paused = false
     check("on the title screen: no timer at all", v.engine.phase == .title && v.frameInterval == nil)
     v.handleTap(at: 400)
-    check("the first tap starts a game: 30 fps", v.engine.phase == .playing && v.frameInterval.map { abs($0 - 1.0 / 30) < 1e-9 } == true)
+    check("the first tap starts a game: 60 fps", v.engine.phase == .playing && v.frameInterval.map { abs($0 - 1.0 / 60) < 1e-9 } == true)
     // drive into everything: every pickup is a light haptic, every crash a firm one
     r.run(120, until: { $0.engine.phase == .over })
     let firm = r.haptics.filter { $0 }.count, light = r.haptics.filter { !$0 }.count
@@ -291,7 +294,11 @@ do {
     check("the game ended (she never swerved)", v.engine.phase == .over)
     let overInterval = v.frameInterval
     r.run(2.5)
-    check("game over: 30 fps while it coasts to a stop, then a 2 Hz blink", overInterval.map { abs($0 - 1.0 / 30) < 1e-9 } == true && v.frameInterval == 0.5)
+    let pulsing = v.frameInterval
+    r.run(AmbulanceArt.overSettles)
+    check("game over: 60 fps while it coasts to a stop and the hint pulses, then it holds still: no timer at all",
+          [overInterval, pulsing].allSatisfy { $0.map { abs($0 - 1.0 / 60) < 1e-9 } == true } && v.frameInterval == nil,
+          "(\(String(describing: overInterval)), at 2.5 s \(String(describing: pulsing)), then \(String(describing: v.frameInterval)))")
     check("the log: the start and the end (time and score), nothing per frame", r.logs.count == 2 && r.logs[0].hasPrefix("ambulance: start at 988 pt")
           && r.logs[1].hasPrefix("ambulance: game over at") && r.logs[1].contains("score \(v.engine.score)"), "\(r.logs)")
     let best = defaults.integer(forKey: AmbulanceView.bestKey)
@@ -336,6 +343,65 @@ do {
               titleOK && started && swerves == 4 && nilSwerves && r.exits == 3 && v.engine.target == t1
               && r.logs.last?.hasPrefix("ambulance: back mid-game") == true)
     }
+}
+
+do {
+    // 60 fps changes nothing but smoothness: the view driven at 60 and at 30 fps, the same taps at the same moments, is
+    // the same game and, at the same moment, the same picture (every position comes from the clock, not from frames)
+    func drive(fps: Double) -> AmbulanceView {
+        let r = Rig(seed: 8)
+        let v = r.view
+        v.paused = false
+        v.handleTap(at: 400)
+        let start = r.clock
+        var t = start
+        for k in 1...40 {
+            let tapAt = start + Double(k) * 0.9 + 0.05
+            while t + 1 / fps < tapAt { t += 1 / fps; r.clock = t; v.tick() }
+            r.clock = tapAt; t = tapAt
+            v.handleTap(at: 500)
+        }
+        r.clock = start + 37.3; v.tick()
+        return v
+    }
+    func pixels(_ v: AmbulanceView) -> NSBitmapImageRep {
+        let (rep, g) = newSheet(Int(v.bounds.width * 2), Int(H * 2))
+        NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = g
+        drawTopDown(g, origin: .zero, scale: 2, height: H) { v.draw(v.bounds) }
+        NSGraphicsContext.restoreGraphicsState()
+        return rep
+    }
+    let a = drive(fps: 60), b = drive(fps: 30)
+    let same = a.engine.score == b.engine.score && a.engine.lives == b.engine.lives && a.engine.phase == b.engine.phase
+        && a.engine.things.map { $0.id } == b.engine.things.map { $0.id }
+    let d = meanDiff(pixels(a), pixels(b))
+    check("the view at 60 fps and at 30 fps: the same game and, 37 s in, the same picture (nothing speeds up)", same && d < 0.01,
+          String(format: "(score %d vs %d, %d vs %d lives, picture difference %.4f / 255)", a.engine.score, b.engine.score, a.engine.lives, b.engine.lives, d))
+}
+do {
+    // the game-over screen settles: once its clock stops the picture is still (so no timer is needed), the hint to play
+    // again stays lit, and a tap there plays again at 60 fps
+    let r = Rig(seed: 21)
+    let v = r.view
+    v.paused = false
+    v.handleTap(at: 400)
+    r.run(120, until: { $0.engine.phase == .over })
+    r.run(AmbulanceArt.overSettles + 0.05)
+    func pixels() -> NSBitmapImageRep {
+        let (rep, g) = newSheet(Int(v.bounds.width * 2), Int(H * 2))
+        NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = g
+        drawTopDown(g, origin: .zero, scale: 2, height: H) { v.draw(v.bounds) }
+        NSGraphicsContext.restoreGraphicsState()
+        return rep
+    }
+    let settled = pixels()
+    r.clock += 30; v.tick()
+    let later = pixels()
+    let d = meanDiff(settled, later)
+    check("a settled game-over screen is still: 30 s later the same picture, and no timer", v.frameInterval == nil && d < 0.01,
+          String(format: "(difference %.4f / 255)", d))
+    v.handleTap(at: 500)
+    check("...and a tap there plays again, at 60 fps", v.engine.phase == .playing && v.frameInterval.map { abs($0 - 1.0 / 60) < 1e-9 } == true)
 }
 
 // ============================================================ 4. bots: fairness and difficulty
@@ -766,7 +832,125 @@ do {
     }
     check("the words that pop up stay inside the bar in both lanes", hi >= 0 && lo <= H, String(format: "(%.1f ... %.1f pt)", hi, lo))
 }
-var typicalMs = 0.0
+print("\nfull resolution (the sky, the skyline and the street are pictures drawn once, then slid):")
+/// Renders the whole bar into a bitmap of `scale` pixels per point (the context reports exactly that scale).
+func renderAt(_ e: E, width W: CGFloat, scale s: CGFloat) -> (NSBitmapImageRep, CGFloat) {
+    let (rep, g) = newSheet(Int((W * s).rounded()), Int((H * s).rounded()))
+    var reported: CGFloat = 0
+    NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = g
+    drawTopDown(g, origin: .zero, scale: s, height: H) {
+        reported = abs(NSGraphicsContext.current!.cgContext.userSpaceToDeviceSpaceTransform.a)
+        NSColor.black.setFill(); NSRect(x: 0, y: 0, width: W, height: H).fill()
+        AmbulanceArt.draw(e, in: NSRect(x: 0, y: 0, width: W, height: H))
+    }
+    NSGraphicsContext.restoreGraphicsState()
+    return (rep, reported)
+}
+/// What is cached now: name, its point size (asked for), its pixel size.
+func tileReport() -> (ok: Bool, text: String) {
+    let wanted: [(String, CGFloat, CGFloat)] = [("sky", -1, AmbulanceArt.tileHeight), ("skyline", AmbulanceArt.tileWidth, AmbulanceArt.tileHeight),
+                                                ("street", AmbulanceArt.streetPeriod, L.height - AmbulanceArt.streetTop)]
+    var ok = true, parts: [String] = []
+    for (name, w0, h) in wanted {
+        guard let t = AmbulanceArt.tiles[name] else { ok = false; parts.append("\(name) missing"); continue }
+        let w = w0 < 0 ? t.width : w0
+        // at least 2 px per pt both ways, drawn back at exactly its own size (pixels / scale: never stretched)
+        ok = ok && t.width == w && CGFloat(t.image.width) >= 2 * w && CGFloat(t.image.height) >= 2 * h && t.scale >= 2
+            && abs(t.pointSize.width - w) < 1 / t.scale && abs(t.pointSize.height - h) < 1 / t.scale
+        parts.append("\(name) \(Int(w)) x \(Int(h)) pt -> \(t.image.width) x \(t.image.height) px")
+    }
+    return (ok, parts.joined(separator: ", "))
+}
+do {
+    let e = scenes[3].make(988)
+    // the real bar's context can report 1x (v1.41.1's Two Cities cached its layers at 1x and came out pixelated)
+    AmbulanceArt.forgetTiles()
+    let (_, oneX) = renderAt(e, width: 988, scale: 1)
+    let r1 = tileReport()
+    check("through a context that reports 1x, every picture is still cached at >= 2 px per pt (pixel width >= 2 x its point width)",
+          oneX == 1 && r1.ok, "(the context reports \(oneX)x; \(r1.text))")
+    // the view itself, outside any window (no backing scale to go by), drawn into a 1x context
+    AmbulanceArt.forgetTiles()
+    let v = AmbulanceView()
+    v.defaults = defaults; v.log = { _ in }                 // never the app's log or its best score
+    v.engine.random = seeded(5); v.paused = false; v.now = { 2000 }; v.handleTap(at: 400)
+    v.now = { 2012 }; v.tick()
+    let (vr, vg) = newSheet(988, 30)
+    NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = vg
+    drawTopDown(vg, origin: .zero, scale: 1, height: H) { v.draw(v.bounds) }
+    NSGraphicsContext.restoreGraphicsState()
+    _ = vr
+    let r2 = tileReport()
+    check("...and so through the view itself, outside any window, in a 1x context", r2.ok, "(\(r2.text))")
+    v.paused = true
+    // (finer than 2x, a 3x context, is checked at the very end: see there)
+    check("the scale: max(2, the window's, the context's), in steps of 0.5",
+          AmbulanceArt.tileScale(backing: nil, context: nil) == 2 && AmbulanceArt.tileScale(backing: 1, context: nil) == 2
+          && AmbulanceArt.tileScale(backing: 2, context: nil) == 2 && AmbulanceArt.tileScale(backing: 3, context: nil) == 3
+          && AmbulanceArt.tileScale(backing: 2.000001, context: nil) == 2 && AmbulanceArt.tileScale(backing: 2.2, context: nil) == 2.5)
+    // the pictures are the vectors: at 2x, a frame from the pictures (made through the 1x context) and one drawn all in
+    // vectors match, at moments whose scroll falls between pixels
+    AmbulanceArt.forgetTiles()
+    _ = renderAt(e, width: 988, scale: 1)
+    var worst = 0.0, moments = 0
+    let sess = Session(seed: 11, width: 988, player: .perfectCollector)
+    for t in [3.0, 17.3, 41.77, 66.01] {
+        while sess.e.gameTime < t && sess.e.phase == .playing { sess.step(dt: 1.0 / 60) }
+        let (cached, _) = renderAt(sess.e, width: 988, scale: 2)
+        AmbulanceArt.drawsFromCache = false
+        let (vector, _) = renderAt(sess.e, width: 988, scale: 2)
+        AmbulanceArt.drawsFromCache = true
+        worst = max(worst, meanDiff(cached, vector)); moments += 1
+    }
+    check("at 2x, a frame from the pictures matches the same frame drawn in vectors (as sharp as the vectors)",
+          worst < 0.3, String(format: "(%d moments, worst mean difference %.4f / 255)", moments, worst))
+    // they slide by whole pixels: 90 frames at 60 fps at full speed, each frame's skyline and street are exactly the first
+    // one's pixels moved by a whole number of pixels (a picture drawn between pixels would blur and shimmer instead)
+    func layer(_ draw: () -> Void) -> NSBitmapImageRep {
+        let (rep, g) = newSheet(988 * 2, Int(H * 2))
+        NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = g
+        drawTopDown(g, origin: .zero, scale: 2, height: H) { draw() }
+        NSGraphicsContext.restoreGraphicsState()
+        return rep
+    }
+    /// The largest channel difference between b and a moved right by `dx` pixels, where both have pixels.
+    func shifted(_ a: NSBitmapImageRep, _ b: NSBitmapImageRep, by dx: Int) -> Int {
+        var worst = 0
+        let da = a.bitmapData!, db = b.bitmapData!
+        for y in 0..<a.pixelsHigh {
+            for x in max(0, dx)..<min(a.pixelsWide, a.pixelsWide + dx) {
+                let ia = y * a.bytesPerRow + (x - dx) * 4, ib = y * b.bytesPerRow + x * 4
+                for c in 0..<4 { worst = max(worst, abs(Int(da[ia + c]) - Int(db[ib + c]))) }
+            }
+        }
+        return worst
+    }
+    var slideWorst = 0, frames = 0, steps = Set<Int>()
+    for (name, period, factor) in [("skyline", AmbulanceArt.tileWidth, 0.18), ("street", AmbulanceArt.streetPeriod, 1.0)] as [(String, CGFloat, Double)] {
+        let t0 = 130.0                                         // full speed: 360 pt/s
+        func roll(_ k: Int) -> CGFloat { CGFloat(E.distance(at: t0 + Double(k) / 60) * factor) }
+        func draw(_ k: Int) -> NSBitmapImageRep {
+            layer { name == "skyline" ? AmbulanceArt.drawSkyline(988, scroll: roll(k), scale: 2) : AmbulanceArt.drawStreet(988, roll: roll(k), scale: 2) }
+        }
+        let first = draw(0)
+        var prevLeft = -AmbulanceArt.snap(roll(0).truncatingRemainder(dividingBy: period), 2)
+        for k in 1...90 {
+            let left = -AmbulanceArt.snap(roll(k).truncatingRemainder(dividingBy: period), 2)
+            // how far the picture moved since the first frame, in pixels (it wraps every period)
+            var moved = (left - (-AmbulanceArt.snap(roll(0).truncatingRemainder(dividingBy: period), 2))) * 2
+            moved = moved.truncatingRemainder(dividingBy: period * 2); if moved > 0 { moved -= period * 2 }
+            var step = Int(((prevLeft - left) * 2).rounded()); if step < 0 { step += Int(period * 2) }   // across a wrap
+            steps.insert(step)
+            prevLeft = left
+            slideWorst = max(slideWorst, shifted(first, draw(k), by: Int(moved.rounded())))
+            frames += 1
+        }
+    }
+    check("the skyline and the street slide by whole pixels: every frame at 60 fps is the first one moved, pixel for pixel",
+          slideWorst <= 1, "(\(frames) frames at full speed, steps of \(steps.sorted().map(String.init).joined(separator: "/")) px a frame, worst channel difference \(slideWorst) / 255)")
+}
+
+var typicalMs = 0.0, layerMs = 0.0
 do {
     // a frame's cost at a busy moment of a real game
     let sess = Session(seed: 3, width: 988, player: .perfectCollector)
@@ -779,8 +963,8 @@ do {
     for _ in 0..<n { drawTopDown(ctx, origin: .zero, scale: 2, height: H) { AmbulanceArt.draw(e, in: NSRect(x: 0, y: 0, width: 988, height: H)) } }
     NSGraphicsContext.restoreGraphicsState()
     typicalMs = (CFAbsoluteTimeGetCurrent() - t0) / Double(n) * 1000
-    print(String(format: "  into a 2x bitmap at 988 pt, 70 s into a game (%d things on the road): %.2f ms a frame -> %.1f%% of a core at 30 fps",
-                 e.things.count, typicalMs, typicalMs * 30 / 10))
+    print(String(format: "  into a 2x bitmap at 988 pt, 70 s into a game (%d things on the road): %.2f ms a frame -> %.1f%% of a core at 60 fps",
+                 e.things.count, typicalMs, typicalMs * 60 / 10))
     check("a frame costs under 2 ms", typicalMs < 2, String(format: "(%.2f ms)", typicalMs))
     // the bar's way: the view in a layer-backed window, drawn by Core Animation
     let v = AmbulanceView()
@@ -792,6 +976,7 @@ do {
     root.addSubview(v)
     win.orderFrontRegardless()
     v.defaults = defaults
+    v.log = { _ in }                                         // the bot's start is not for the app's log
     v.engine.random = seeded(3)
     // a careful bot plays the view's own engine a minute in, then every frame is drawn the bar's way
     let bot = Session(seed: 3, width: 988, player: .perfectCollector, engine: v.engine)
@@ -799,7 +984,7 @@ do {
     v.needsDisplay = true; v.displayIfNeeded(); CATransaction.flush()
     var times: [Double] = []
     for _ in 0..<60 {
-        bot.step(dt: 1.0 / 60); bot.step(dt: 1.0 / 60)
+        bot.step(dt: 1.0 / 60)                       // one frame at 60 fps
         v.needsDisplay = true
         let t0 = CACurrentMediaTime()
         v.displayIfNeeded()
@@ -807,9 +992,14 @@ do {
         times.append((CACurrentMediaTime() - t0) * 1000)
     }
     times.sort()
-    print(String(format: "  through a layer-backed window (the bar's way), a minute into a game: median %.2f ms, worst %.2f ms (%d frames drawn)",
-                 times[times.count / 2], times.last!, v.framesDrawn))
+    layerMs = times[times.count / 2]
+    print(String(format: "  through a layer-backed window (the bar's way, %.0fx), a minute into a game: median %.2f ms, worst %.2f ms (%d frames drawn) -> %.1f%% of a core at 60 fps",
+                 win.backingScaleFactor, times[times.count / 2], times.last!, v.framesDrawn, times[times.count / 2] * 60 / 10))
     check("drawn by Core Animation in a window: median under 3 ms", times[times.count / 2] < 3 && v.framesDrawn > 60)
+    let wt = ["sky", "skyline", "street"].compactMap { AmbulanceArt.tiles[$0] }
+    check("in the window the pictures are kept at its pixels per point, and never under 2x",
+          wt.count == 3 && wt.allSatisfy { $0.scale >= max(2, win.backingScaleFactor) && CGFloat($0.image.width) >= $0.width * $0.scale - 1e-6 },
+          "(window \(win.backingScaleFactor)x; " + wt.map { "\(Int($0.width)) pt -> \($0.image.width) px" }.joined(separator: ", ") + ")")
     v.paused = true
     win.orderOut(nil)
 }
@@ -907,6 +1097,18 @@ do {
     CGImageDestinationFinalize(dest)
     print(String(format: "\nGIF: road #%d, a %.0f s game (its first 15 s and last 30 s), score %d, %d picked up, %d saved, %d crash(es); %d frames at %.0f fps",
                  chosen, res.seconds, res.score, res.picked, res.saved, res.crashes, frames.count, fps))
+}
+
+// ============================================================ 8. finer than 2x, LAST
+// Drawn once at 3x, CoreGraphics keeps the shared gradients' shading finer from then on, and every later 2x frame's
+// gradients dither a level or two differently: this goes last so the stills above stay comparable with earlier builds.
+do {
+    // a 3x context: the pictures follow the context, never stretched up from 2x
+    AmbulanceArt.forgetTiles()
+    let (_, threeX) = renderAt(E(width: 988), width: 988, scale: 3)
+    let r3 = ["sky", "skyline", "street"].compactMap { AmbulanceArt.tiles[$0] }
+    check("in a 3x context the pictures are made at 3 px per pt", threeX == 3 && r3.count == 3 && r3.allSatisfy { $0.scale == 3 },
+          "(" + r3.map { "\(Int($0.width)) pt -> \($0.image.width) px" }.joined(separator: ", ") + ")")
 }
 
 defaults.removePersistentDomain(forName: suite)

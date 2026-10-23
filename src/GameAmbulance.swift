@@ -19,8 +19,9 @@ import Cocoa
 //                    rate; collisions are checked on a fixed 1/120 s grid. The generator keeps every pattern fair:
 //                    two hazards in different lanes never pass the ambulance closer than `gap` seconds apart, and a
 //                    surprise (a scooter's lane change, a taxi's stop) always leaves time to react.
-//   AmbulanceArt     pure drawing: an engine in, pixels out (the skyline is drawn once into a tile that slides)
-//   AmbulanceView    the NSButton on the bar: the clock (30 fps only while a game is moving), the taps (on
+//   AmbulanceArt     pure drawing: an engine in, pixels out (the sky, the skyline and the street are drawn once into
+//                    pictures of at least 2 pixels per point that slide by whole pixels)
+//   AmbulanceView    the NSButton on the bar: the clock (60 fps only while a game is moving), the taps (on
 //                    RELEASE, x from the current event), haptics, the log, the best score
 //
 // Everything is drawn TOP-DOWN (y grows downward), like every view on the bar.
@@ -807,19 +808,22 @@ enum AmbulanceArt {
 
     // MARK: The whole bar
 
-    static func draw(_ e: E, in b: NSRect) {
+    /// The whole bar for an engine. `backing`: the window's pixels per point, if it is in one (the pictures drawn once
+    /// get at least that many, and never fewer than 2).
+    static func draw(_ e: E, in b: NSRect, backing: CGFloat? = nil) {
         guard let g = NSGraphicsContext.current?.cgContext else { return }
         let W = b.width
         let gt = e.displayTime
         let roll = e.phase == .title ? 0 : CGFloat(E.distance(at: gt))
+        let scale = tileScale(backing: backing, context: g)
         g.saveGState()
         g.translateBy(x: b.minX, y: b.minY)
         g.clip(to: CGRect(x: 0, y: 0, width: W, height: b.height))
 
-        drawSky(W)
-        drawSkyline(W, scroll: roll * 0.18)
+        drawSky(W, scale: scale)
+        drawSkyline(W, scroll: roll * 0.18, scale: scale)
         for th in e.things where th.kind == .hospital { drawHospital(e, th, x: e.x(th, at: gt), t: gt) }
-        drawStreet(W, roll: roll)
+        drawStreet(W, roll: roll, scale: scale)
         for th in e.things where th.kind == .hospital { drawBay(e, th, x: e.x(th, at: gt), t: gt) }
 
         switch e.phase {
@@ -852,15 +856,63 @@ enum AmbulanceArt {
 
     // MARK: Sky and skyline
 
-    // MARK: Tiles drawn once
+    // MARK: Pictures drawn once
 
-    /// A picture drawn once at the bar's 2x, spanning `w` x `h` points from bar y `top` (the body draws in bar space).
-    static func makeImage(width w: CGFloat, height h: CGFloat, top: CGFloat = 0, _ body: () -> Void) -> CGImage? {
-        let s: CGFloat = 2
-        guard let ctx = CGContext(data: nil, width: Int((w * s).rounded(.up)), height: Int((h * s).rounded(.up)), bitsPerComponent: 8,
+    /// A picture drawn once (the sky, the skyline, the street) and slid about. `scale` pixels per point, so its own size
+    /// in points is its pixel size / scale: it is always drawn back at exactly that size, never stretched.
+    struct Tile {
+        let image: CGImage
+        let scale: CGFloat
+        /// The width in points it was drawn for (the sky's is the bar's; the skyline's and the street's are their periods).
+        let width: CGFloat
+        var pointSize: CGSize { CGSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale) }
+    }
+
+    /// Off: the sky, the skyline and the street are drawn as vectors every frame, in the same places (the preview checks
+    /// the pictures against them).
+    static var drawsFromCache = true
+    /// The pictures drawn so far, by name ("sky", "skyline", "street"): one each, at the latest scale and width.
+    private(set) static var tiles: [String: Tile] = [:]
+    /// For the preview: forget them, so the next frame draws them afresh.
+    static func forgetTiles() { tiles = [:] }
+    /// Above this many pixels per point the pictures are not kept (memory); the vectors are drawn instead.
+    static let maxTileScale: CGFloat = 4
+
+    /// How many pixels per point a picture drawn once gets: never fewer than the Touch Bar's 2 (on the real bar the
+    /// context can report 1x while the glass is 2x, which is how v1.41.1's Two Cities came out pixelated), more when the
+    /// window or the context has more. In steps of 0.5, so a hair of rounding in a context's scale is not a new picture.
+    static func tileScale(backing: CGFloat?, context g: CGContext?) -> CGFloat {
+        var s: CGFloat = 2
+        if let b = backing, b.isFinite { s = max(s, b) }
+        if let g {
+            let m = g.userSpaceToDeviceSpaceTransform
+            s = max(s, hypot(m.a, m.b), hypot(m.c, m.d))
+        }
+        return ((s - 0.01) * 2).rounded(.up) / 2
+    }
+
+    /// `x` moved to the nearest whole pixel of a picture at `scale` (0.5 pt at 2x): a picture drawn between pixels blurs,
+    /// and one sliding between them shimmers.
+    static func snap(_ x: CGFloat, _ scale: CGFloat) -> CGFloat { (x * scale).rounded() / scale }
+
+    /// The named picture at `scale`, drawn now if it is not there yet (or was drawn for another scale or width). It
+    /// spans `w` x `h` points from bar y `top`; the body draws in bar space. Nil above maxTileScale.
+    static func tile(_ name: String, scale: CGFloat, width w: CGFloat, height h: CGFloat, top: CGFloat = 0,
+                     _ body: () -> Void) -> Tile? {
+        if let t = tiles[name], t.scale == scale, t.width == w { return t }
+        guard scale <= maxTileScale, let img = makeImage(width: w, height: h, top: top, scale: scale, body) else { return nil }
+        let t = Tile(image: img, scale: scale, width: w)
+        tiles[name] = t
+        return t
+    }
+
+    /// A picture of `w` x `h` points from bar y `top`, at `scale` pixels per point (the body draws in bar space).
+    static func makeImage(width w: CGFloat, height h: CGFloat, top: CGFloat = 0, scale s: CGFloat, _ body: () -> Void) -> CGImage? {
+        let pw = Int((w * s).rounded(.up)), ph = Int((h * s).rounded(.up))
+        guard let ctx = CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8,
                                   bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        ctx.translateBy(x: 0, y: h * s)
+        ctx.translateBy(x: 0, y: CGFloat(ph))
         ctx.scaleBy(x: s, y: -s)
         ctx.translateBy(x: 0, y: -top)
         NSGraphicsContext.saveGraphicsState()
@@ -870,22 +922,37 @@ enum AmbulanceArt {
         return ctx.makeImage()
     }
 
-    /// Draws a tile right side up in the bar's top-down space, at whole pixels only (between pixels it would blur).
-    static func drawImage(_ img: CGImage, x: CGFloat, y: CGFloat, width w: CGFloat, height h: CGFloat) {
+    /// Draws a picture right side up in the bar's top-down space with its top-left at (`x`, `y`): at its own size, on a
+    /// whole pixel of it, with high-quality interpolation (for a screen finer than the picture, never a coarse one).
+    static func drawTile(_ t: Tile, x: CGFloat, y: CGFloat) {
+        guard let g = NSGraphicsContext.current?.cgContext else { return }
+        let size = t.pointSize
+        g.saveGState()
+        g.interpolationQuality = .high
+        g.translateBy(x: snap(x, t.scale), y: snap(y, t.scale) + size.height)
+        g.scaleBy(x: 1, y: -1)
+        g.draw(t.image, in: CGRect(origin: .zero, size: size))
+        g.restoreGState()
+    }
+
+    /// What a picture is made from, drawn as vectors in its place instead (on the same pixel, clipped the same way).
+    private static func drawArt(x: CGFloat, y: CGFloat, width w: CGFloat, height h: CGFloat, top: CGFloat = 0, scale: CGFloat,
+                                _ body: () -> Void) {
         guard let g = NSGraphicsContext.current?.cgContext else { return }
         g.saveGState()
-        g.translateBy(x: (x * 2).rounded() / 2, y: y + h)
-        g.scaleBy(x: 1, y: -1)
-        g.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+        g.translateBy(x: snap(x, scale), y: snap(y, scale) - top)
+        g.clip(to: CGRect(x: 0, y: top, width: w, height: h))
+        body()
         g.restoreGState()
     }
 
     /// The sky for a width (its gradient, the stars, the crescent moon), drawn once: it never moves.
-    private static var skyCache: (width: CGFloat, image: CGImage)?
-
-    static func drawSky(_ W: CGFloat) {
-        if skyCache?.width != W, let img = makeImage(width: W, height: tileHeight, { drawSkyArt(W) }) { skyCache = (W, img) }
-        if let c = skyCache, c.width == W { drawImage(c.image, x: 0, y: 0, width: W, height: tileHeight) } else { drawSkyArt(W) }
+    static func drawSky(_ W: CGFloat, scale: CGFloat) {
+        if drawsFromCache, let t = tile("sky", scale: scale, width: W, height: tileHeight, { drawSkyArt(W) }) {
+            drawTile(t, x: 0, y: 0)
+        } else {
+            drawArt(x: 0, y: 0, width: W, height: tileHeight, scale: scale) { drawSkyArt(W) }
+        }
     }
 
     static func drawSkyArt(_ W: CGFloat) {
@@ -912,14 +979,15 @@ enum AmbulanceArt {
 
     static let tileWidth: CGFloat = 760
     static let tileHeight: CGFloat = 13
-    /// The skyline, drawn once at the bar's 2x into a tile that slides (and repeats every `tileWidth` points).
-    static let skylineTile: CGImage? = makeImage(width: tileWidth, height: tileHeight) { drawSkylineArt(width: tileWidth) }
 
-    static func drawSkyline(_ W: CGFloat, scroll: CGFloat) {
-        guard let img = skylineTile else { drawSkylineArt(width: W); return }
-        var x = -(scroll.truncatingRemainder(dividingBy: tileWidth) * 2).rounded() / 2
+    /// The skyline, drawn once into a picture that slides (and repeats every `tileWidth` points), by whole pixels.
+    static func drawSkyline(_ W: CGFloat, scroll: CGFloat, scale: CGFloat) {
+        let t = drawsFromCache ? tile("skyline", scale: scale, width: tileWidth, height: tileHeight) { drawSkylineArt(width: tileWidth) } : nil
+        var x = -snap(scroll.truncatingRemainder(dividingBy: tileWidth), scale)
         while x < W {
-            drawImage(img, x: x, y: 0, width: tileWidth, height: tileHeight)
+            if let t { drawTile(t, x: x, y: 0) } else {
+                drawArt(x: x, y: 0, width: tileWidth, height: tileHeight, scale: scale) { drawSkylineArt(width: tileWidth) }
+            }
             x += tileWidth
         }
     }
@@ -1062,18 +1130,20 @@ enum AmbulanceArt {
 
     // MARK: The street
 
-    /// The street repeats every `streetPeriod` points (one lamp, seven lane marks): drawn once into a tile that rolls
-    /// at road speed. It spans from the lamp's head (y 2) to the bottom edge.
+    /// The street repeats every `streetPeriod` points (one lamp, seven lane marks): drawn once into a picture that rolls
+    /// at road speed, by whole pixels. It spans from the lamp's head (y 2) to the bottom edge.
     static let streetPeriod: CGFloat = 168
     static let streetTop: CGFloat = 2
-    static let streetTile: CGImage? = makeImage(width: streetPeriod, height: L.height - streetTop, top: streetTop) { drawStreetArt() }
 
     /// The far pavement with its lamps, the road, the lane marks: rolling at road speed.
-    static func drawStreet(_ W: CGFloat, roll: CGFloat) {
-        guard let img = streetTile else { return }
-        var x = -(roll.truncatingRemainder(dividingBy: streetPeriod) * 2).rounded() / 2
+    static func drawStreet(_ W: CGFloat, roll: CGFloat, scale: CGFloat) {
+        let h = L.height - streetTop
+        let t = drawsFromCache ? tile("street", scale: scale, width: streetPeriod, height: h, top: streetTop) { drawStreetArt() } : nil
+        var x = -snap(roll.truncatingRemainder(dividingBy: streetPeriod), scale)
         while x < W {
-            drawImage(img, x: x, y: streetTop, width: streetPeriod, height: L.height - streetTop)
+            if let t { drawTile(t, x: x, y: streetTop) } else {
+                drawArt(x: x, y: streetTop, width: streetPeriod, height: h, top: streetTop, scale: scale) { drawStreetArt() }
+            }
             x += streetPeriod
         }
     }
@@ -1722,6 +1792,12 @@ enum AmbulanceArt {
 
     // MARK: Title and game over
 
+    /// The game-over screen moves this long after the last crash (the world coasts to a stop, the card pops in, NEW BEST
+    /// twinkles, the hint to play again pulses twice and ends lit), then holds still: the view stops its clock there.
+    static let overSettles = E.restartDelay + 4.0
+    /// How long one of MascotArt's sparkle bursts lasts (its spots' 0.7 s and their stagger).
+    static let sparkleLife = 0.82
+
     static func drawTitle(_ e: E, width W: CGFloat) {
         // the ambulance waits in the lower lane, lights on; a patient waves from the far pavement
         drawAmbulance(at: CGPoint(x: L.ambulanceX, y: L.wheelY[1]), lean: 0, siren: -1, face: .happy, onBoard: 0, wheel: 0)
@@ -1780,6 +1856,8 @@ enum AmbulanceArt {
         if fresh {
             for (i, sx) in [x - 2, x + hw * 0.55, x + hw + 2].enumerated() {
                 let age = CGFloat((a + Double(i) * 0.3).truncatingRemainder(dividingBy: 0.9))
+                // the twinkles stop with the screen: none starts that would still be going when it settles
+                guard a - Double(age) + sparkleLife <= overSettles else { continue }
                 MascotArt.drawSparkles(age: age, feet: CGPoint(x: sx, y: 27), scale: 0.55)
             }
         }
@@ -1790,7 +1868,8 @@ enum AmbulanceArt {
         g.restoreGState()
         if fresh { MascotArt.drawConfetti(confetti(from: CGPoint(x: left + hw / 2, y: 14), age: a, seed: e.score)) }
         if e.canRestart {
-            let blink = 0.55 + 0.45 * CGFloat(cos((a - E.restartDelay) * .pi))
+            // it pulses twice (bright, dim, bright: 2 s each), then stays lit and the screen holds still
+            let blink = a < overSettles ? 0.55 + 0.45 * CGFloat(cos((a - E.restartDelay) * .pi)) : 1
             let r = NSRect(x: W - 92, y: 15.4, width: 86, height: 13)
             round(r, 6.5, rgb(0.05, 0.02, 0.10, 0.8))
             text("tap to play again", font: smallFont, color: NSColor.white.withAlphaComponent(blink), x: r.midX, midY: r.midY, align: 0.5)
@@ -1821,15 +1900,16 @@ enum AmbulanceArt {
 ///
 /// The app makes it with `AmbulanceView()` and nothing else: that is the convenience init below, which goes through
 /// init(frame:), where ALL the setup is (v1.38's Heartbeat was built through an init that skipped its setup and took
-/// no taps). Costs nothing unless a game is moving: 30 fps while one is played (and through the crash's coast), a
-/// 2 Hz blink once the game-over screen settles, nothing on the title screen, nothing at all while `paused`.
+/// no taps). Costs nothing unless a game is moving: 60 fps while one is played and while the game-over screen moves
+/// (the coast, the card, the hint's two pulses: `AmbulanceArt.overSettles`), then nothing once it holds still, nothing
+/// on the title screen, nothing at all while `paused`.
 final class AmbulanceView: NSButton {
 
     static let bestKey = "game.ambulance.best"
     /// What the full bar gave the disco on her Mac (1004 pt less a margin). Anything from 572 works.
     static let preferredWidth: CGFloat = 988
     static let minimumWidth: CGFloat = 572
-    static let fps: Double = 30
+    static let fps: Double = 60
 
     let engine: AmbulanceEngine
 
@@ -1961,14 +2041,16 @@ final class AmbulanceView: NSButton {
 
     // MARK: Clock
 
-    /// 30 fps while a game is moving (and while the last crash coasts to a stop), a 2 Hz blink once the game-over
-    /// screen has settled, nothing on the title screen, nothing at all while paused.
+    /// 60 fps while a game is moving and while the game-over screen moves (the last crash coasting to a stop, the card
+    /// popping in, the hint to play again pulsing); nothing once that screen holds still, nothing on the title screen,
+    /// nothing at all while paused. Every frame is drawn from the clock (positions from elapsed time), so the rate
+    /// only makes it smoother, never faster.
     private var wantedInterval: TimeInterval? {
         guard !paused else { return nil }
         switch engine.phase {
         case .title: return nil
         case .playing: return 1 / Self.fps
-        case .over: return engine.now - engine.overAt < 2.2 ? 1 / Self.fps : 0.5
+        case .over: return engine.now - engine.overAt < AmbulanceArt.overSettles ? 1 / Self.fps : nil
         }
     }
 
@@ -2005,7 +2087,8 @@ final class AmbulanceView: NSButton {
             cg.scaleBy(x: 1, y: -1)
             NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: true)
         }
-        AmbulanceArt.draw(engine, in: bounds)
+        // the window's pixels per point, so the pictures drawn once are never coarser than the screen (and never under 2x)
+        AmbulanceArt.draw(engine, in: bounds, backing: window?.backingScaleFactor)
     }
 }
 
