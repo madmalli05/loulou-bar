@@ -173,6 +173,10 @@ let kGames = !CommandLine.arguments.contains("--no-games")
 /// badges and the last-played rim alone.
 let kGamesDemo = kGames && CommandLine.arguments.contains("--games-demo")
 
+/// --probe-touches: every 15 s for 3 minutes, log what each way of hearing touches on the Touch Bar has heard
+/// (BarTouchWatch: hid, mt, idle). Moments must never take the bar while anyone is touching it.
+let kProbeTouches = CommandLine.arguments.contains("--probe-touches")
+
 /// --fake-note "text": as if the gist had just said this (testing).
 let kFakeNote: String? = {
     let a = CommandLine.arguments
@@ -284,6 +288,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     private let audio = AudioWatch()
     private var headphonesOn = false
     private var fakeHeadphonesTimer: Timer?
+    /// Touches anywhere on the Touch Bar (moments wait for its hands-off), and the probe's timer.
+    private let barTouches = BarTouchWatch()
+    private var probeTimer: Timer?
     /// The easter egg (--disco): the last taps on the mug (within 2 s), each with what it wore just before.
     private var mugTaps: [(t: CFTimeInterval, before: MugOutfit)] = []
     private var discoView: DiscoView?
@@ -402,6 +409,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
                 RunLoop.main.add(t, forMode: .common)
                 fakeHeadphonesTimer = t
             }
+        }
+        if kProbeTouches {
+            barTouches.start()
+            var reports = 0
+            let t = Timer(timeInterval: 15, repeats: true) { [weak self] timer in
+                guard let self else { timer.invalidate(); return }
+                reports += 1
+                Log.write("bar touches: \(self.barTouches.summary)")
+                if reports >= 12 { timer.invalidate(); Log.write("bar touches: probe over") }
+            }
+            RunLoop.main.add(t, forMode: .common)
+            probeTimer = t
         }
         if kTransition { ModeTransitionView.duration *= kTransitionSlow }
         if kDisco && kDiscoNow {

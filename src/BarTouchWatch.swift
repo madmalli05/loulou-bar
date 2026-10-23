@@ -1,0 +1,148 @@
+import Cocoa
+import IOKit
+import IOKit.hid
+
+// ===========================================================================
+// BarTouchWatch: is anyone touching the Touch Bar? Anywhere on it: her own bar, the Control Strip's brightness and
+// volume, the doctor, another app's buttons. A moment (Moments.swift) never takes the bar while it is being touched.
+//
+// The Touch Bar is its own touch device (an AppleMultitouchDevice, digitizer page 0x0D, usage 0x04 "touch screen",
+// next to the trackpad's). Three ways to hear it, tried side by side because only her real bar can say which works:
+//   hid   a listen-only HID manager on that device (the app has Input Monitoring already, for KeyWatch)
+//   mt    MultitouchSupport's contact frames, per device, the device picked by its sensor's shape (very wide, short)
+//   idle  the HID system's idle time resetting while the keyboard and the pointer have been still: the only other
+//         input is the Touch Bar
+// Nothing is seized or changed, and no touch position is kept or logged: only when the last touch was.
+// ===========================================================================
+
+final class BarTouchWatch {
+
+    /// When the bar was last touched, by any method that works (nil: no method has seen a touch yet).
+    private(set) var lastTouch: CFTimeInterval?
+    /// What each method has seen (the probe's log line).
+    private(set) var hidValues = 0, mtFrames = 0, idleResets = 0
+    private(set) var methods: [String] = []
+
+    func secondsSinceTouch(now: CFTimeInterval = CACurrentMediaTime()) -> CFTimeInterval {
+        lastTouch.map { now - $0 } ?? .infinity
+    }
+
+    private var manager: IOHIDManager?
+    private var idleTimer: Timer?
+    private var lastIdle: Double = 0
+    private var mtDevices: [UnsafeMutableRawPointer] = []
+
+    func start() {
+        startHID()
+        startMultitouch()
+        startIdle()
+        Log.write("bar touches: listening by \(methods.isEmpty ? "nothing" : methods.joined(separator: ", "))")
+    }
+
+    fileprivate func touched(_ how: String) {
+        lastTouch = CACurrentMediaTime()
+        switch how {
+        case "hid": hidValues += 1
+        case "mt": mtFrames += 1
+        default: idleResets += 1
+        }
+    }
+
+    // MARK: hid
+
+    private func startHID() {
+        let m = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
+        let match: [String: Any] = [kIOHIDDeviceUsagePageKey: 0x0D, kIOHIDDeviceUsageKey: 0x04]
+        IOHIDManagerSetDeviceMatching(m, match as CFDictionary)
+        let ctx = Unmanaged.passUnretained(self).toOpaque()
+        IOHIDManagerRegisterInputValueCallback(m, { ctx, _, _, _ in
+            guard let ctx else { return }
+            Unmanaged<BarTouchWatch>.fromOpaque(ctx).takeUnretainedValue().touched("hid")
+        }, ctx)
+        IOHIDManagerScheduleWithRunLoop(m, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
+        let r = IOHIDManagerOpen(m, IOOptionBits(kIOHIDOptionsTypeNone))
+        let n = (IOHIDManagerCopyDevices(m) as? Set<IOHIDDevice>)?.count ?? 0
+        Log.write("bar touches: hid open \(r == kIOReturnSuccess ? "ok" : String(format: "0x%08x", r)), \(n) device(s)")
+        if r == kIOReturnSuccess && n > 0 { manager = m; methods.append("hid") }
+    }
+
+    // MARK: mt (MultitouchSupport, private)
+
+    private typealias CreateList = @convention(c) () -> Unmanaged<CFArray>?
+    private typealias Register = @convention(c) (UnsafeMutableRawPointer, ContactCallback) -> Void
+    private typealias Start = @convention(c) (UnsafeMutableRawPointer, Int32) -> Int32
+    private typealias Dimensions = @convention(c) (UnsafeMutableRawPointer, UnsafeMutablePointer<Int32>, UnsafeMutablePointer<Int32>) -> Int32
+    fileprivate typealias ContactCallback = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?, Int32, Double, Int32) -> Int32
+
+    private func startMultitouch() {
+        guard let lib = dlopen("/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport", RTLD_NOW),
+              let pList = dlsym(lib, "MTDeviceCreateList"), let pReg = dlsym(lib, "MTRegisterContactFrameCallback"),
+              let pStart = dlsym(lib, "MTDeviceStart") else { Log.write("bar touches: mt not available"); return }
+        let createList = unsafeBitCast(pList, to: CreateList.self)
+        let register = unsafeBitCast(pReg, to: Register.self)
+        let startDevice = unsafeBitCast(pStart, to: Start.self)
+        let dims = dlsym(lib, "MTDeviceGetSensorSurfaceDimensions").map { unsafeBitCast($0, to: Dimensions.self) }
+        guard let list = createList()?.takeRetainedValue() as? [AnyObject] else { Log.write("bar touches: mt no devices"); return }
+        var described: [String] = []
+        for d in list {
+            let dev = Unmanaged.passUnretained(d).toOpaque()
+            var w: Int32 = 0, h: Int32 = 0
+            _ = dims?(dev, &w, &h)
+            described.append("\(w)x\(h)")
+            // the Touch Bar's sensor is ~10x wider than tall; a trackpad is ~1.5x
+            guard h > 0, w / max(h, 1) >= 6 else { continue }
+            BarTouchWatch.shared = self
+            register(dev, { dev, _, n, _, _ in
+                if n > 0 { DispatchQueue.main.async { BarTouchWatch.shared?.touched("mt") } }
+                return 0
+            })
+            _ = startDevice(dev, 0)
+            mtDevices.append(dev)
+        }
+        Log.write("bar touches: mt devices \(described.joined(separator: ", ")), watching \(mtDevices.count)")
+        if !mtDevices.isEmpty { methods.append("mt") }
+    }
+    fileprivate static weak var shared: BarTouchWatch?
+
+    // MARK: idle
+
+    /// The HID system's idle time (seconds since any input at all).
+    static func hidIdle() -> Double? {
+        var it: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOHIDSystem"), &it) == KERN_SUCCESS else { return nil }
+        defer { IOObjectRelease(it) }
+        let entry = IOIteratorNext(it)
+        guard entry != 0 else { return nil }
+        defer { IOObjectRelease(entry) }
+        guard let v = IORegistryEntryCreateCFProperty(entry, "HIDIdleTime" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSNumber
+        else { return nil }
+        return v.doubleValue / 1_000_000_000
+    }
+
+    private func startIdle() {
+        guard Self.hidIdle() != nil else { return }
+        methods.append("idle")
+        let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.checkIdle() }
+        t.tolerance = 0.05
+        RunLoop.main.add(t, forMode: .common)
+        idleTimer = t
+    }
+
+    private func checkIdle() {
+        guard let idle = Self.hidIdle() else { return }
+        defer { lastIdle = idle }
+        // input just happened (the idle time fell back to ~0) ...
+        guard idle < 0.3, lastIdle >= 0.3 else { return }
+        // ... and it was neither a key nor the pointer (both still for over a second): the Touch Bar
+        let src = CGEventSourceStateID.hidSystemState
+        let keys = CGEventSource.secondsSinceLastEventType(src, eventType: .keyDown)
+        let flags = CGEventSource.secondsSinceLastEventType(src, eventType: .flagsChanged)
+        let move = CGEventSource.secondsSinceLastEventType(src, eventType: .mouseMoved)
+        let click = CGEventSource.secondsSinceLastEventType(src, eventType: .leftMouseDown)
+        let scroll = CGEventSource.secondsSinceLastEventType(src, eventType: .scrollWheel)
+        if min(keys, flags, move, click, scroll) > 1.0 { touched("idle") }
+    }
+
+    /// The probe's summary line (--probe-touches).
+    var summary: String { "hid \(hidValues) values, mt \(mtFrames) frames, idle \(idleResets) resets with keyboard and pointer still" }
+}

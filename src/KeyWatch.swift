@@ -24,6 +24,8 @@ enum KeyKind: Equatable {
     case letter(Character?), digit, space, backspace, enter, tab, arrow, escape, other
     case copy, paste, cut, undo, redo, save, selectAll, find
     case capsLock(Bool)
+    /// ⌘⇧3 (whole screen), ⌘⇧4 (a region or a window), ⌘⇧5 (the screenshot toolbar); `toClipboard` with ⌃ held.
+    case screenshot(Int, toClipboard: Bool)
 
     // Physical key codes (kVK_*), the same on every layout.
     static let codeReturn = 36, codeTab = 48, codeSpace = 49, codeDelete = 51, codeEscape = 53
@@ -34,7 +36,12 @@ enum KeyKind: Equatable {
     static let ansiLetters: [Int: Character] = [0: "a", 1: "s", 3: "f", 6: "z", 7: "x", 8: "c", 9: "v"]
 
     /// A key press, from its key code, the modifiers held and the character the layout gives (if any).
+    static let screenshotKeys: [Int: Int] = [20: 3, 21: 4, 23: 5]   // kVK_ANSI_3, _4, _5: the same on every layout
+
     static func classify(keyCode: Int, flags: CGEventFlags, char: Character?) -> KeyKind {
+        if flags.contains(.maskCommand), flags.contains(.maskShift), let n = screenshotKeys[keyCode] {
+            return .screenshot(n, toClipboard: flags.contains(.maskControl))
+        }
         if flags.contains(.maskCommand) {
             let latin = char.flatMap { $0.isASCII && $0.isLetter ? Character($0.lowercased()) : nil }
             switch latin ?? ansiLetters[keyCode] {
