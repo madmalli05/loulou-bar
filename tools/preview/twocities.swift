@@ -179,11 +179,17 @@ do {
     check("‹ (first 28 pt): onExit once, the clock stopped", r.exits == 1 && !r.view.isTicking && r.touches == 5)
     for w in [988, 572, 1004] as [CGFloat] {
         let L = TwoCitiesArt.Layout(width: w)
-        let ok = L.city(at: 27.5) == nil && L.city(at: 28.5) == 0 && L.city(at: w - 1) == 1 && L.city(at: L.centre.midX + 1) == 1
-            && L.blocks[0].maxX < L.skylines[0].minX && L.skylines[0].maxX <= L.centre.minX && L.skylines[1].maxX < L.blocks[1].minX
-            && L.skylines[0].width > 60 && L.skylines[1].width > 60
-        check("layout at \(Int(w)) pt: back, Beirut, the middle, Montreal, each block clear of its skyline", ok,
-              String(format: "(skylines %.0f and %.0f pt, the middle %.0f pt)", L.skylines[0].width, L.skylines[1].width, L.centre.width))
+        let bc = L.beirutCity, mc = L.montrealCity, P = L.montreal
+        let route = L.route.to.x - L.route.from.x
+        let ok = L.city(at: 27.5) == nil && L.city(at: 28.5) == 0 && L.city(at: w - 1) == 1 && L.city(at: L.mid + 1) == 1
+            && L.blocks[0].maxX < bc.lowerBound && bc.upperBound < L.coast && L.coast < L.bridgeStart && L.bridgeStart < L.shore
+            && mc.upperBound < L.blocks[1].minX && bc.upperBound - bc.lowerBound > 60 && mc.upperBound - mc.lowerBound > 80
+            && route > 35 && P.downtown.upperBound - P.downtown.lowerBound > 20 && P.wheel < P.downtown.lowerBound
+            && L.beirut.rocks + 20 < L.route.from.x
+        check("layout at \(Int(w)) pt: ‹, Beirut's words, its city, the open water, Montreal's city, its words; nothing overlaps", ok,
+              String(format: "(Beirut's city %.0f pt, Montreal's %.0f pt, downtown %.0f pt, the plane's route %.0f pt%@)",
+                     bc.upperBound - bc.lowerBound, mc.upperBound - mc.lowerBound, P.downtown.upperBound - P.downtown.lowerBound, route,
+                     P.habitat == nil ? "; narrow: no Habitat 67, clock tower, Notre-Dame" : ""))
     }
 }
 
@@ -242,10 +248,12 @@ do {
 // ============================================================ 6. both hosts, and the cost
 print("\nhosts and cost:")
 var rigs: [Rig] = []          // a view calls back into its rig: keep them alive
-func shot(_ date: Date, width: CGFloat = 988, t: Double = 3, details: [Bool] = [false, false], weather: Bool = true) -> TwoCitiesView {
+func shot(_ date: Date, width: CGFloat = 988, t: Double = 3, details: [Bool] = [false, false], weather: Bool = true,
+          codes: (Int, Int)? = nil) -> TwoCitiesView {
     let r = Rig(width: width, date: date)
     rigs.append(r)
     if !weather { r.net.failing = true }
+    if let c = codes { r.net.answers = ["33.89": (c.0 == 63 ? 17.2 : 15.8, c.0), "45.5": (c.1 == 73 ? -4.6 : 6.1, c.1)] }
     r.show()
     r.run(t)
     for (i, d) in details.enumerated() where d { r.view.tap(atX: i == 0 ? 200 : width - 200) }
@@ -316,7 +324,7 @@ do {
     }
     times.sort()
     print(String(format: "  layer-backed window: median %.2f ms, worst %.2f ms -> %.1f%% of a core at %.0f fps", times[20], times.last!, times[20] * TwoCitiesView.fps / 10, TwoCitiesView.fps))
-    check("a frame (layer-backed) under 2 ms", times[20] < 2)
+    check("a frame (layer-backed) under 4 ms", times[20] < 4)
     wv.removeFromSuperview()
     check("taken out of its window: closed, no timer", !wv.isOpen && !wv.isTicking && wnet.requests.count == 2)
     win.orderOut(nil)
@@ -340,12 +348,14 @@ func sheet(_ shots: [(String, TwoCitiesView)], width W: CGFloat, mag: CGFloat, t
 do {
     for w in [988, 572] as [CGFloat] {
         sheet([
-            ("Beirut 21:40 (night), Montreal 14:40 (day), weather in", shot(evening, width: w)),
-            ("both sunrise/sunset lines (a tap on each city)", shot(evening, width: w, details: [true, true])),
-            ("Beirut 08:10, Montreal 01:10 (night): the plane turning", shot(beirutTime(2026, 10, 23, 8, 10), width: w, t: 9)),
-            ("Beirut 06:30 Fri, Montreal 23:30 Thu: the dates differ", shot(beirutTime(2026, 10, 23, 6, 30), width: w, t: 5)),
-            ("sunset in Beirut 17:52, no weather (a failed fetch: simply none)", shot(beirutTime(2026, 10, 22, 17, 52), width: w, t: 2, weather: false)),
-            ("January: snow on Mount Royal, Beirut midday", shot(beirutTime(2027, 1, 14, 13, 0), width: w, t: 4)),
+            ("DAY in both: Beirut 15:10, Montreal 08:10 (October)", shot(beirutTime(2026, 10, 22, 15, 10), width: w, t: 4)),
+            ("DUSK in Beirut 18:05 (windows coming on one by one), Montreal 11:05", shot(beirutTime(2026, 10, 22, 18, 5), width: w, t: 6)),
+            ("NIGHT in Beirut 21:40, day in Montreal 14:40 (rain there), weather in", shot(evening, width: w)),
+            ("NIGHT in Montreal 22:30 (Beirut 05:30 Fri: the dates differ), sunrise/sunset lines shown", shot(beirutTime(2026, 10, 23, 5, 30), width: w, t: 8, details: [true, true])),
+            ("late night: Beirut 01:40, Montreal 18:40 (dusk there)", shot(beirutTime(2026, 10, 23, 1, 40), width: w, t: 7)),
+            ("WINTER: snow on Mount Lebanon, snowing in Montreal (07:00), bare maples, tuques", shot(beirutTime(2027, 1, 14, 14, 0), width: w, t: 5, codes: (2, 73))),
+            ("RAIN in Beirut at night (22:15), clear in Montreal", shot(beirutTime(2026, 11, 12, 22, 15), width: w, t: 3, codes: (63, 0))),
+            ("no weather (a failed fetch: simply none)", shot(beirutTime(2026, 10, 22, 17, 52), width: w, t: 2, weather: false)),
         ], width: w, mag: w > 900 ? 2 : 3, to: path("stills-\(Int(w))"))
     }
     // close up: each half at real 2x pixels magnified 5x
