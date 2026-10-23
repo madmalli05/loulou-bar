@@ -335,7 +335,7 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     music at night keeps her up). AudioWatch.soundPlaying: the default output 'running somewhere', debounced (on after
     1.5 s, off 3 s after it stops); an app holding the output open while silent can keep her going a little.
     Log: 'audio: sound playing/stopped'. `--fake-sound` pretends sound plays from launch.
-  - THE GAMES (v1.38, `--games` until approved): the 🎮 mode opens on a GAME MENU (a row of tiles: best score or NEW, a
+  - THE GAMES (default since v1.39; `--no-games` brings back Mug Run alone): the 🎮 mode opens on a GAME MENU (a row of tiles: best score or NEW, a
     brighter rim on the last one played; no timer). Mug Run plays in place with a ‹ item beside it. Germ Smash, Lab Sort
     and Memory take over the WHOLE bar like the disco (placement 1, kFullGameItem) through the BarGame protocol
     (paused, onExit, onTouch, onHaptic, framesDrawn), starting at the disco's saved width (UserDefaults discoWidth, 988 pt

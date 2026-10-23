@@ -165,8 +165,9 @@ let kFakeSound = CommandLine.arguments.contains("--fake-sound")
 
 /// --games: the 🎮 mode opens on a menu of games (GameMenu.swift). Mug Run plays right there, as it always has; the four
 /// new ones -- Germ Smash, Lab Sort and Memory (Heartbeat was tried in v1.38 and dropped) -- take over the WHOLE bar like the disco (placement 1), each
-/// with a ‹ on its left end that brings her back to the menu. Off by default until Ahmad has tried it on the real bar.
-let kGames = CommandLine.arguments.contains("--games")
+/// with a ‹ on its left end that brings her back to the menu. Default since v1.39 (Ahmad: "the games play well");
+/// `--no-games` brings back the old 🎮 (Mug Run only), `--games` is ignored.
+let kGames = !CommandLine.arguments.contains("--no-games")
 /// --games-demo: 15 s after launch, open the 🎮 bar and open every game by itself for a few seconds, then back to the
 /// menu (a log-only check on her bar: each game drawn at the bar's width, and its way back). It leaves the tiles' NEW
 /// badges and the last-played rim alone.
