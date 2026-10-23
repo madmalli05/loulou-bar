@@ -278,9 +278,8 @@ enum TwoCitiesArt {
     static func montrealLand(_ r: NSRect) -> ClosedRange<CGFloat> { (r.minX + max(4, min(12, r.width * 0.07)))...(r.maxX + 4) }
 
     /// Raouché: the big rock with its arch, and the smaller one beside it, standing in the sea.
-    static func drawPigeonRocks(x cx: CGFloat, n: CGFloat, t: Double) {
+    static func drawPigeonRocks(x cx: CGFloat, n: CGFloat, t: Double, base: CGFloat = ground + 1.2) {
         guard let g = NSGraphicsContext.current?.cgContext else { return }
-        let base = ground + 1.2
         func pts(_ p: [(CGFloat, CGFloat)], at x0: CGFloat) -> NSBezierPath {
             let b = NSBezierPath()
             b.move(to: NSPoint(x: x0 + p[0].0, y: base + p[0].1))
@@ -320,7 +319,7 @@ enum TwoCitiesArt {
         NSColor.white.withAlphaComponent(0.55 - 0.2 * n).setFill()
         let foam = CGFloat(sin(t * 2.1)) * 0.6
         for (x, w) in [(cx - 10.8 - foam, 3.2), (cx + 8.2 + foam, 3.0), (cx + 12 - foam, 2.2), (cx + 18.6 + foam, 2.2)] as [(CGFloat, CGFloat)] {
-            NSRect(x: x, y: ground + 0.9, width: w, height: 0.6).fill()
+            NSRect(x: x, y: base - 0.3, width: w, height: 0.6).fill()
         }
     }
 
@@ -497,10 +496,10 @@ enum TwoCitiesArt {
         }
     }
 
-    static func drawMountRoyal(from x0: CGFloat, to x1: CGFloat, n: CGFloat, date: Date, t: Double?) {
+    static func drawMountRoyal(from x0: CGFloat, to x1: CGFloat, n: CGFloat, date: Date, t: Double?, gy: CGFloat = ground, height hh: CGFloat = 11.5) {
         guard let g = NSGraphicsContext.current?.cgContext else { return }
-        let gy = ground, w = x1 - x0
-        let peak = CGPoint(x: x0 + w * 0.5, y: gy - 11.5)
+        let w = x1 - x0
+        let peak = CGPoint(x: x0 + w * 0.5, y: gy - hh)
         let hill = NSBezierPath()
         hill.move(to: NSPoint(x: x0, y: gy + 1))
         hill.curve(to: peak, controlPoint1: NSPoint(x: x0 + w * 0.22, y: gy - 2), controlPoint2: NSPoint(x: x0 + w * 0.3, y: peak.y))
@@ -543,8 +542,7 @@ enum TwoCitiesArt {
     /// The Olympic Stadium: a low shell, and the tower leaning over it at 45 degrees with the roof's cables. Returns the
     /// tower's tip.
     @discardableResult
-    static func drawOlympicStadium(x x0: CGFloat, n: CGFloat, t: Double?) -> CGPoint {
-        let gy = ground - 0.6
+    static func drawOlympicStadium(x x0: CGFloat, n: CGFloat, t: Double?, gy: CGFloat = ground - 0.6) -> CGPoint {
         let x1 = x0 + 30
         let concrete = mix(rgb(232, 232, 236), rgb(52, 54, 80), n)
         let shadow = mix(rgb(176, 178, 190), rgb(36, 38, 60), n)
@@ -965,46 +963,110 @@ extension TwoCitiesArt {
     /// The back button's room at the left end.
     static let backWidth: CGFloat = 28
 
+    /// The panoramas' rows, top-down: the buildings stand on `base`; the road's two lanes; the promenade where people
+    /// walk and the palms and maples stand; the quay, with the front water below it; the open water's horizon between
+    /// the two cities.
+    enum Row {
+        static let base: CGFloat = 22.6
+        static let farLane: CGFloat = 23.25
+        static let nearLane: CGFloat = 24.2
+        static let walk: CGFloat = 25.7
+        static let quay: CGFloat = 26.5
+        static let horizon: CGFloat = 20.6
+    }
+
     struct Layout {
         let width: CGFloat
-        /// The middle, where the plane flies.
-        let centre: NSRect
-        /// Each city's half (Beirut, Montreal), the back button excluded.
-        let halves: [NSRect]
-        /// Each city's clock-and-words block, at the outer end of its half.
+        /// Where the two panoramas meet, over the open water.
+        let mid: CGFloat
+        /// Each city's clock-and-words block, at its end of the bar.
         let blocks: [NSRect]
-        /// Where each skyline stands.
-        let skylines: [NSRect]
         let clockSize: CGFloat
+        /// Beirut's land ends here: the rocks, the fishing boats and the open water lie beyond.
+        let coast: CGFloat
+        /// Montreal's island starts here: the St. Lawrence lies before it.
+        let shore: CGFloat
+        /// The Jacques Cartier bridge leaves the river's far side here.
+        let bridgeStart: CGFloat
+        /// Where each city's buildings stand (clear of its words).
+        let beirutCity: ClosedRange<CGFloat>
+        let montrealCity: ClosedRange<CGFloat>
+        let narrow: Bool
 
         init(width w: CGFloat) {
             width = w
-            let cw = min(186, max(110, w * 0.19))
-            let c = NSRect(x: ((w + backWidth - cw) / 2).rounded(), y: 0, width: cw, height: TwoCitiesArt.height)
-            centre = c
-            halves = [NSRect(x: backWidth, y: 0, width: c.minX - backWidth, height: TwoCitiesArt.height),
-                      NSRect(x: c.maxX, y: 0, width: w - c.maxX, height: TwoCitiesArt.height)]
-            let narrow = halves[0].width < 300
+            mid = ((w + backWidth) / 2).rounded()
+            let half = mid - backWidth
+            narrow = half < 340
             clockSize = narrow ? 16 : 19
             let bw: CGFloat = narrow ? 116 : 128
-            blocks = [NSRect(x: halves[0].minX + 4, y: 0, width: bw, height: TwoCitiesArt.height),
-                      NSRect(x: halves[1].maxX - 4 - bw, y: 0, width: bw, height: TwoCitiesArt.height)]
-            skylines = [NSRect(x: blocks[0].maxX + 4, y: 0, width: halves[0].maxX - blocks[0].maxX - 4, height: TwoCitiesArt.height),
-                        NSRect(x: halves[1].minX, y: 0, width: blocks[1].minX - 4 - halves[1].minX, height: TwoCitiesArt.height)]
+            blocks = [NSRect(x: backWidth + 4, y: 0, width: bw, height: 30), NSRect(x: w - 4 - bw, y: 0, width: bw, height: 30)]
+            coast = (mid - max(66, half * 0.24)).rounded()
+            shore = (mid + max(58, half * 0.2)).rounded()
+            bridgeStart = (mid + (shore - mid) * 0.42).rounded()
+            beirutCity = (blocks[0].maxX + 4)...(coast - 9)
+            montrealCity = (shore + 1)...(blocks[1].minX - 4)
         }
 
         /// Which city a tap at x is for (0 Beirut, 1 Montreal), nil for the back button.
-        func city(at x: CGFloat) -> Int? { x < backWidth ? nil : (x < centre.midX ? 0 : 1) }
+        func city(at x: CGFloat) -> Int? { x < backWidth ? nil : (x < mid ? 0 : 1) }
+
+        /// The plane's route: low over the open water, from past Raouché to the bridge.
+        var route: (from: CGPoint, to: CGPoint, lift: CGFloat) {
+            (CGPoint(x: coast + 44, y: 18.6), CGPoint(x: bridgeStart - 7, y: 18.6), 3.4)
+        }
+
+        func routePoint(_ s: CGFloat) -> CGPoint {
+            let r = route
+            return CGPoint(x: r.from.x + (r.to.x - r.from.x) * s, y: r.from.y - r.lift * sin(.pi * s))
+        }
+
+        /// Montreal's landmarks along its waterfront (x of each), packed into the room it has; nil = left out (narrow bar).
+        var montreal: MontrealPlan { MontrealPlan(self) }
+        var beirut: BeirutPlan { BeirutPlan(self) }
     }
 
-    /// The plane's route over the middle: an arc from Beirut's side to Montreal's.
-    static func route(_ c: NSRect) -> (from: CGPoint, to: CGPoint, lift: CGFloat) {
-        (CGPoint(x: c.minX + 16, y: 12.5), CGPoint(x: c.maxX - 16, y: 12.5), 7)
+    struct BeirutPlan {
+        let mosque: CGFloat           // the mosque's centre (the cathedral's tower stands just right of it)
+        let lighthouse: CGFloat
+        let rocks: CGFloat
+        let cart: CGFloat
+        let city: ClosedRange<CGFloat>
+        init(_ L: Layout) {
+            city = L.beirutCity
+            let w = city.upperBound - city.lowerBound
+            mosque = (w < 70 ? city.lowerBound + 13 : city.lowerBound + w * 0.42).rounded()
+            lighthouse = L.coast - 5
+            rocks = L.coast + 19
+            cart = L.coast - 30
+        }
     }
 
-    static func routePoint(_ c: NSRect, _ s: CGFloat) -> CGPoint {
-        let r = route(c)
-        return CGPoint(x: r.from.x + (r.to.x - r.from.x) * s, y: r.from.y - r.lift * sin(.pi * s))
+    struct MontrealPlan {
+        let habitat: CGFloat?
+        let wheel: CGFloat
+        let clockTower: CGFloat?
+        let notreDame: CGFloat?
+        let downtown: ClosedRange<CGFloat>
+        let stadium: CGFloat
+        let biosphere: CGFloat
+        init(_ L: Layout) {
+            let c = L.montrealCity
+            stadium = c.upperBound - 34
+            biosphere = L.bridgeStart + 13
+            var x = c.lowerBound + 9                          // past the bridge's ramp
+            let room = stadium - 6 - x
+            let full = room > 120
+            habitat = full ? x : nil
+            if full { x += 22 }
+            wheel = x + 7
+            x += 16
+            clockTower = full ? x + 1.5 : nil
+            if full { x += 6 }
+            notreDame = full ? x + 3.5 : nil
+            if full { x += 10 }
+            downtown = x...(stadium - 5)
+        }
     }
 
     /// Back and forth along the route: 9 s each way, easing into each turn.
@@ -1012,13 +1074,565 @@ extension TwoCitiesArt {
 
     static func planeS(_ t: Double) -> CGFloat { CGFloat((1 - cos(Double.pi * t / crossing)) / 2) }
 
-    /// The picture in four layers, bottom to top: the sky; the stars (they twinkle); everything that changes only with
-    /// the minute, a tap or the weather (suns and moons, the sea, the cities, the words); what moves every frame (the
-    /// waves, the plane). The view keeps the sky and the minute's layer as images, so a frame draws only the stars, the
-    /// waves and the plane over two images.
-    enum Layer { case sky, stars, still, moving }
+    // MARK: Life in the windows
 
-    /// A key for the still layer: it is redrawn only when this changes.
+    /// Is window `k` lit at `m` minutes after local midnight? They come on one by one from just before sunset to two
+    /// hours after, and go dark one by one between 22:00 and 02:30; a few are on before sunrise. Some flats are empty.
+    static func lit(_ k: Int, _ m: Double, _ l: CityLight) -> Bool {
+        let h1 = Double(noise(k, 101)), h2 = Double(noise(k, 103)), h3 = Double(noise(k, 107))
+        guard h3 < 0.78 else { return false }
+        let on = l.set - 25 + h1 * 120, off = 22 * 60 + h2 * 270
+        let mm = m < 12 * 60 ? m + 1440 : m
+        if mm >= on && mm < off { return true }
+        if h2 > 0.66, m >= l.rise - 75 + h1 * 40, m < l.rise + 15 { return true }
+        return false
+    }
+
+    /// Dark glass by day; at night the lit ones warm (or a cool TV-blue now and then).
+    static func drawWindows(_ rects: [(CGRect, Int)], minutes m: Double, light l: CityLight) {
+        guard let g = NSGraphicsContext.current?.cgContext else { return }
+        let dark = CGMutablePath(), warm = CGMutablePath(), cool = CGMutablePath()
+        for (r, k) in rects {
+            if lit(k, m, l) { if noise(k, 109) < 0.82 { warm.addRect(r) } else { cool.addRect(r) } } else { dark.addRect(r) }
+        }
+        let n = Double(l.night)
+        g.addPath(dark); g.setFillColor(mix(rgb(70, 84, 110, 0.55), rgb(10, 8, 24, 0.75), n).cgColor); g.fillPath()
+        g.addPath(warm); g.setFillColor(mix(rgb(120, 110, 90, 0.6), rgb(255, 210, 118, 0.95), n).cgColor); g.fillPath()
+        g.addPath(cool); g.setFillColor(mix(rgb(110, 120, 140, 0.6), rgb(170, 205, 255, 0.9), n).cgColor); g.fillPath()
+    }
+
+    static func season(_ date: Date, _ zone: TimeZone) -> (autumn: Bool, winter: Bool) {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = zone
+        let m = cal.component(.month, from: date)
+        return ([9, 10, 11].contains(m), [12, 1, 2, 3].contains(m))
+    }
+
+    // MARK: Beirut
+
+    /// Mount Lebanon behind the city: hazy ridges, snow on the high ones in winter, cedars on the ridge.
+    static func drawMountLebanon(from x0: CGFloat, to x1: CGFloat, n: CGFloat, date: Date) {
+        guard x1 > x0 else { return }
+        let w = x1 - x0
+        let snowy: Bool = {
+            var cal = Calendar(identifier: .gregorian); cal.timeZone = beirut.zone
+            return [12, 1, 2, 3, 4].contains(cal.component(.month, from: date))
+        }()
+        // the far range, then the nearer one
+        for (layer, (top, amp, tone)) in [(9.5 as CGFloat, 3.2 as CGFloat, 0), (13.0, 2.4, 1)].enumerated() {
+            let ridge = NSBezierPath()
+            ridge.move(to: NSPoint(x: x0, y: Row.base + 1))
+            var pts: [CGPoint] = []
+            let steps = max(8, Int(w / 9))
+            for i in 0...steps {
+                let u = CGFloat(i) / CGFloat(steps)
+                let wave = sin(Double(u) * 9.0 + Double(layer) * 2) * 0.5 + sin(Double(u) * 23.0 + Double(layer)) * 0.3
+                let y = top + amp * (0.5 + CGFloat(wave)) + 4 * pow(u, 3)            // it falls toward the sea
+                pts.append(CGPoint(x: x0 + w * u, y: y))
+            }
+            for p in pts { ridge.line(to: p) }
+            ridge.line(to: NSPoint(x: x1, y: Row.base + 1))
+            ridge.close()
+            let day = tone == 0 ? rgb(150, 160, 190) : rgb(118, 134, 160)
+            let night = tone == 0 ? rgb(38, 34, 74) : rgb(30, 28, 60)
+            mix(day, night, n).setFill()
+            ridge.fill()
+            if snowy && layer == 0 {
+                // snow on the high parts of the far range
+                NSGraphicsContext.saveGraphicsState()
+                ridge.addClip()
+                mix(rgb(250, 250, 255), rgb(150, 150, 190), n).setFill()
+                for p in pts where p.y < top + amp * 0.75 { NSRect(x: p.x - 5, y: p.y - 1, width: 10, height: 2.6).fill() }
+                NSGraphicsContext.restoreGraphicsState()
+            }
+            if layer == 1 {
+                // cedars along the nearer ridge
+                for k in 0..<max(2, Int(w / 70)) {
+                    let i = min(pts.count - 1, 2 + k * max(1, pts.count / max(2, Int(w / 70))))
+                    drawCedar(x: pts[i].x, ground: pts[i].y + 1.2, size: 0.42, n: n)
+                }
+            }
+        }
+    }
+
+    static func drawBeirutPanorama(_ L: Layout, _ l: CityLight, minutes m: Double, date: Date) {
+        guard let g = NSGraphicsContext.current?.cgContext else { return }
+        let n = l.night
+        let P = L.beirut
+        // the seaside road, the promenade, the sea wall: the whole way from the ‹ to the coast
+        let road = NSRect(x: backWidth, y: Row.base, width: L.coast - backWidth, height: Row.walk - 1 - Row.base)
+        mix(rgb(84, 84, 92), rgb(26, 24, 38), n).setFill(); road.fill()
+        NSColor.white.withAlphaComponent(0.35 - 0.15 * n).setFill()
+        var dx = road.minX + 2
+        while dx < road.maxX - 3 { NSRect(x: dx, y: 23.68, width: 2.2, height: 0.3).fill(); dx += 5.5 }
+        mix(rgb(222, 208, 182), rgb(50, 44, 66), n).setFill()
+        NSRect(x: backWidth, y: Row.walk - 1, width: L.coast - backWidth, height: 1).fill()            // the promenade
+        mix(rgb(186, 170, 142), rgb(40, 34, 54), n).setFill()
+        NSRect(x: backWidth, y: Row.walk, width: L.coast - backWidth + 2, height: Row.quay - Row.walk).fill()   // the wall
+
+        // the city: blocks with balconies, a few old red-roofed houses, the mosque and the cathedral's bell tower
+        let mz0 = P.mosque - 12, mz1 = P.mosque + 15
+        var windows: [(CGRect, Int)] = []
+        var x = P.city.lowerBound, k = 0
+        var tops: [(CGFloat, CGFloat, CGFloat)] = []     // x, width, top (for the laundry)
+        let tones = [rgb(242, 230, 204), rgb(228, 206, 172), rgb(236, 196, 170), rgb(220, 220, 210), rgb(244, 220, 180), rgb(210, 196, 178)]
+        while x < L.coast - 13 {
+            if x + 4 > mz0 && x < mz1 { x = mz1 + 0.6; continue }
+            let old = noise(k, 7) < 0.14
+            let w = min(old ? 6.5 : 4.6 + noise(k, 11) * 3.8, L.coast - 13 - x)
+            guard w > 2.4 else { break }
+            let h: CGFloat = old ? 5.6 : 7 + noise(k, 13) * 7.6 + (k % 5 == 3 ? 2.5 : 0)
+            let top = Row.base - h
+            mix(tones[k % tones.count], rgb(32, 26, 52), n).setFill()
+            NSRect(x: x, y: top, width: w, height: h).fill()
+            if old {
+                // a Lebanese house: a red-tiled pyramid roof and a triple arch
+                let roof = NSBezierPath()
+                roof.move(to: NSPoint(x: x - 0.6, y: top)); roof.line(to: NSPoint(x: x + w / 2, y: top - 2.6)); roof.line(to: NSPoint(x: x + w + 0.6, y: top)); roof.close()
+                mix(rgb(196, 72, 48), rgb(70, 30, 40), n).setFill(); roof.fill()
+                for a in 0..<3 {
+                    let ax = x + 0.9 + CGFloat(a) * (w - 1.8) / 3
+                    windows.append((CGRect(x: ax + 0.2, y: top + 1.6, width: (w - 1.8) / 3 - 0.5, height: 1.8), k * 40 + a))
+                }
+            } else {
+                // balconies: a pale slab under every floor, windows above each
+                var fy = top + 1.3, row = 0
+                let slab = mix(rgb(255, 252, 240), rgb(60, 52, 80), n)
+                while fy < Row.base - 1.4 {
+                    var wx = x + 0.7, c = 0
+                    while wx < x + w - 1.0 {
+                        windows.append((CGRect(x: wx, y: fy, width: 0.85, height: 1.0), k * 40 + row * 6 + c))
+                        wx += 1.7; c += 1
+                    }
+                    slab.setFill()
+                    NSRect(x: x - 0.3, y: fy + 1.15, width: w + 0.6, height: 0.42).fill()
+                    fy += 2.3; row += 1
+                }
+                // on the roof: a water tank, a solar heater, an antenna
+                mix(rgb(70, 70, 80), rgb(20, 18, 32), n).setFill()
+                if noise(k, 17) < 0.55 { NSRect(x: x + w * 0.2, y: top - 1.1, width: 1.3, height: 1.1).fill() }
+                if noise(k, 19) < 0.35 { NSRect(x: x + w * 0.62, y: top - 2.4, width: 0.25, height: 2.4).fill() }
+                if noise(k, 23) < 0.3 {
+                    mix(rgb(60, 90, 140), rgb(22, 24, 44), n).setFill()
+                    let p = NSBezierPath(); p.move(to: NSPoint(x: x + w - 2.4, y: top)); p.line(to: NSPoint(x: x + w - 0.6, y: top - 1.2))
+                    p.line(to: NSPoint(x: x + w - 0.3, y: top)); p.close(); p.fill()
+                }
+                tops.append((x, w, top))
+            }
+            x += w + 0.55
+            k += 1
+        }
+        drawWindows(windows, minutes: m, light: l)
+        // laundry on a few balconies
+        for (i, b) in tops.enumerated() where noise(i, 29) < 0.4 && b.1 > 4 {
+            let y = b.2 + 1.3 + 2.3 * CGFloat(Int(noise(i, 31) * 3)) + 0.9
+            guard y < Row.base - 2 else { continue }
+            NSColor.white.withAlphaComponent(0.5 - 0.25 * n).setFill()
+            NSRect(x: b.0 + 0.4, y: y, width: b.1 - 0.8, height: 0.2).fill()
+            let colors = [rgb(240, 80, 110), rgb(80, 170, 230), rgb(250, 220, 90), rgb(255, 255, 255), rgb(120, 200, 120)]
+            var lx = b.0 + 0.7, j = 0
+            while lx < b.0 + b.1 - 1 {
+                mix(colors[(i + j) % colors.count], rgb(50, 40, 70), n).setFill()
+                NSRect(x: lx, y: y + 0.2, width: 0.75, height: 0.9 + noise(i, j) * 0.4).fill()
+                lx += 1.25; j += 1
+            }
+        }
+        drawAlAmin(x: P.mosque, n: n)
+        drawStGeorge(x: P.mosque + 12.5, n: n)
+
+        // the corniche: palms and lamp posts along the promenade, the ka'ak cart, the lighthouse at the point
+        // (not behind her clock and words, not in front of the mosque)
+        var px = P.city.lowerBound + 2
+        var i = 0
+        while px < L.coast - 8 {
+            if abs(px - P.cart) > 6 && (px < mz0 - 3 || px > mz1 + 2) {
+                if i % 2 == 0 { drawPalm(x: px, ground: Row.walk - 1, n: n) } else { drawLamp(x: px, ground: Row.walk - 1, n: n) }
+            }
+            px += 11; i += 1
+        }
+        drawKaakCart(x: P.cart, n: n)
+        drawManara(x: P.lighthouse, n: n)
+        // Zaitunay Bay: yachts in front of downtown; Raouché in the sea
+        for (j, yx) in [P.mosque - 22, P.mosque - 12, P.mosque + 4].enumerated() where yx > backWidth + 4 {
+            drawYacht(x: yx, n: n, k: j)
+        }
+        drawPigeonRocks(x: P.rocks, n: n, t: 0, base: Row.quay + 0.9)
+        _ = g
+    }
+
+    static func drawLamp(x: CGFloat, ground gy: CGFloat, n: CGFloat) {
+        guard let g = NSGraphicsContext.current?.cgContext else { return }
+        mix(rgb(70, 70, 80), rgb(80, 70, 100), n).setFill()
+        NSRect(x: x - 0.3, y: gy - 6.5, width: 0.6, height: 6.5).fill()
+        NSRect(x: x - 0.3, y: gy - 6.5, width: 1.6, height: 0.5).fill()
+        let head = CGPoint(x: x + 1.2, y: gy - 5.7)
+        if n > 0.2 {
+            g.drawRadialGradient(gradient([rgb(255, 214, 130, 0.5 * Double(n)), rgb(255, 214, 130, 0)]), startCenter: head,
+                                 startRadius: 0, endCenter: head, endRadius: 3.4, options: [])
+        }
+        mix(rgb(250, 246, 230), rgb(255, 222, 140), n).setFill()
+        NSBezierPath(ovalIn: NSRect(x: head.x - 0.65, y: head.y - 0.45, width: 1.3, height: 1.0)).fill()
+    }
+
+    /// The Mohammad al-Amin mosque: a great blue dome on its drum, small domes, four minarets.
+    static func drawAlAmin(x c: CGFloat, n: CGFloat) {
+        let stone = mix(rgb(222, 190, 150), rgb(40, 32, 56), n)
+        let blue = mix(rgb(40, 104, 186), rgb(28, 36, 82), n)
+        stone.setFill()
+        NSRect(x: c - 7, y: Row.base - 6, width: 14, height: 6).fill()
+        NSRect(x: c - 4.2, y: Row.base - 8.2, width: 8.4, height: 2.4).fill()               // the drum
+        blue.setFill()
+        NSBezierPath(ovalIn: NSRect(x: c - 4.4, y: Row.base - 12.6, width: 8.8, height: 8.8)).fill()
+        stone.setFill(); NSRect(x: c - 4.4, y: Row.base - 8.2, width: 8.8, height: 1).fill()
+        blue.setFill()
+        for sx in [-5.6, 5.6] as [CGFloat] { NSBezierPath(ovalIn: NSRect(x: c + sx - 1.6, y: Row.base - 7.6, width: 3.2, height: 3.2)).fill() }
+        for mx in [c - 9.6, c - 7.6, c + 7.6, c + 9.6] {
+            stone.setFill()
+            NSRect(x: mx - 0.45, y: Row.base - 15.5, width: 0.9, height: 15.5).fill()
+            NSRect(x: mx - 0.8, y: Row.base - 11.5, width: 1.6, height: 0.5).fill()
+            let cone = NSBezierPath()
+            cone.move(to: NSPoint(x: mx - 0.55, y: Row.base - 15.5)); cone.line(to: NSPoint(x: mx, y: Row.base - 17.6)); cone.line(to: NSPoint(x: mx + 0.55, y: Row.base - 15.5)); cone.close()
+            blue.setFill(); cone.fill()
+        }
+        mix(rgb(250, 212, 90), rgb(240, 200, 110), n).setFill()
+        NSRect(x: c - 0.3, y: Row.base - 14.2, width: 0.6, height: 1.6).fill()            // the crescent's finial
+        // arched windows along the base
+        mix(rgb(120, 80, 60), rgb(255, 210, 120), n * 0.8).setFill()
+        for a in 0..<4 { NSRect(x: c - 5.2 + CGFloat(a) * 3, y: Row.base - 4, width: 1.2, height: 2.4).fill() }
+    }
+
+    /// St. George's Maronite cathedral: the bell tower beside the mosque, belfry and pyramid roof, a cross.
+    static func drawStGeorge(x c: CGFloat, n: CGFloat) {
+        let stone = mix(rgb(232, 214, 180), rgb(44, 36, 62), n)
+        stone.setFill()
+        NSRect(x: c - 4, y: Row.base - 5.5, width: 6.5, height: 5.5).fill()               // the church
+        NSRect(x: c + 0.8, y: Row.base - 15, width: 3, height: 15).fill()                 // the tower
+        let roof = NSBezierPath()
+        roof.move(to: NSPoint(x: c + 0.5, y: Row.base - 15)); roof.line(to: NSPoint(x: c + 2.3, y: Row.base - 18.2)); roof.line(to: NSPoint(x: c + 4.1, y: Row.base - 15)); roof.close()
+        mix(rgb(160, 110, 80), rgb(60, 40, 60), n).setFill(); roof.fill()
+        mix(rgb(70, 50, 50), rgb(255, 214, 130), n * 0.9).setFill()
+        NSRect(x: c + 1.6, y: Row.base - 13.6, width: 1.4, height: 2.2).fill()             // the belfry
+        NSColor.white.withAlphaComponent(0.85).setFill()
+        NSRect(x: c + 2.15, y: Row.base - 20, width: 0.3, height: 1.8).fill()
+        NSRect(x: c + 1.6, y: Row.base - 19.5, width: 1.4, height: 0.3).fill()
+    }
+
+    /// The new Manara: a black-and-white tower at the point, its lantern lit at night (the beam sweeps in the moving layer).
+    static func drawManara(x c: CGFloat, n: CGFloat) {
+        let h: CGFloat = 16, top = Row.base - h
+        let path = NSBezierPath()
+        path.move(to: NSPoint(x: c - 1.6, y: Row.base)); path.line(to: NSPoint(x: c - 1.1, y: top)); path.line(to: NSPoint(x: c + 1.1, y: top)); path.line(to: NSPoint(x: c + 1.6, y: Row.base)); path.close()
+        mix(rgb(245, 245, 245), rgb(150, 150, 170), n).setFill(); path.fill()
+        NSGraphicsContext.saveGraphicsState()
+        path.addClip()
+        mix(rgb(30, 30, 36), rgb(16, 14, 26), n).setFill()
+        var y = top + 1.5
+        while y < Row.base { NSRect(x: c - 2, y: y, width: 4, height: 1.6).fill(); y += 3.2 }
+        NSGraphicsContext.restoreGraphicsState()
+        mix(rgb(40, 40, 48), rgb(20, 18, 30), n).setFill()
+        NSRect(x: c - 1.4, y: top - 0.6, width: 2.8, height: 0.6).fill()
+        mix(rgb(200, 230, 255), rgb(255, 240, 180), n).setFill()
+        NSRect(x: c - 0.8, y: top - 2.2, width: 1.6, height: 1.6).fill()                  // the lantern
+        mix(rgb(40, 40, 48), rgb(20, 18, 30), n).setFill()
+        let cap = NSBezierPath(); cap.move(to: NSPoint(x: c - 1.1, y: top - 2.2)); cap.line(to: NSPoint(x: c, y: top - 3.2)); cap.line(to: NSPoint(x: c + 1.1, y: top - 2.2)); cap.close(); cap.fill()
+    }
+
+    static func manaraLantern(_ L: Layout) -> CGPoint { CGPoint(x: L.beirut.lighthouse, y: Row.base - 17.4) }
+
+    /// The ka'ak cart: a red-and-white canopy, the rings stacked on a pole, a wheel, the seller beside it.
+    static func drawKaakCart(x c: CGFloat, n: CGFloat) {
+        let gy = Row.walk - 1
+        mix(rgb(150, 90, 50), rgb(46, 34, 44), n).setFill()
+        NSRect(x: c - 2.4, y: gy - 3.2, width: 4.8, height: 2.0).fill()
+        mix(rgb(40, 40, 40), rgb(16, 14, 22), n).setFill()
+        NSBezierPath(ovalIn: NSRect(x: c - 0.9, y: gy - 1.6, width: 1.6, height: 1.6)).fill()
+        NSRect(x: c - 2.2, y: gy - 6.6, width: 0.3, height: 3.4).fill()
+        NSRect(x: c + 1.9, y: gy - 6.6, width: 0.3, height: 3.4).fill()
+        for s in 0..<4 {
+            (s % 2 == 0 ? mix(rgb(220, 40, 50), rgb(90, 30, 46), n) : mix(rgb(250, 250, 250), rgb(110, 100, 120), n)).setFill()
+            NSRect(x: c - 2.8 + CGFloat(s) * 1.4, y: gy - 7.3, width: 1.4, height: 0.8).fill()
+        }
+        // the sesame rings
+        mix(rgb(214, 150, 70), rgb(120, 80, 50), n).setStroke()
+        for r in 0..<3 {
+            let ring = NSBezierPath(ovalIn: NSRect(x: c - 1.6 + CGFloat(r) * 1.3, y: gy - 5.0, width: 1.2, height: 1.2))
+            ring.lineWidth = 0.45; ring.stroke()
+        }
+        drawPerson(x: c + 3.6, feet: gy, phase: 0, moving: false, shirt: rgb(90, 140, 200), n: n, tuque: nil)
+    }
+
+    static func drawYacht(x c: CGFloat, n: CGFloat, k: Int) {
+        let y = Row.quay + 1.2 + CGFloat(k % 2) * 1.1
+        let hull = NSBezierPath()
+        hull.move(to: NSPoint(x: c - 3.2, y: y)); hull.line(to: NSPoint(x: c + 3.4, y: y)); hull.line(to: NSPoint(x: c + 2.4, y: y + 1.3)); hull.line(to: NSPoint(x: c - 2.6, y: y + 1.3)); hull.close()
+        mix(rgb(250, 250, 250), rgb(120, 120, 150), n).setFill(); hull.fill()
+        mix(rgb(200, 210, 230), rgb(70, 70, 100), n).setFill()
+        NSRect(x: c - 1.4, y: y - 0.9, width: 2.6, height: 0.9).fill()
+        mix(rgb(230, 230, 236), rgb(110, 110, 140), n).setFill()
+        NSRect(x: c - 0.15, y: y - 6, width: 0.3, height: 6).fill()
+    }
+
+    /// One walker: a head, a body in `shirt`, legs that swing while `moving`; a tuque in winter.
+    static func drawPerson(x: CGFloat, feet: CGFloat, phase: Double, moving: Bool, shirt: NSColor, n: CGFloat, tuque: NSColor?) {
+        let skin = mix(rgb(222, 170, 130), rgb(70, 54, 64), n)
+        let swing = moving ? CGFloat(sin(phase)) * 0.55 : 0
+        mix(rgb(50, 50, 70), rgb(20, 18, 34), n).setFill()
+        NSRect(x: x - 0.45 + swing * 0.5, y: feet - 1.2, width: 0.4, height: 1.2).fill()
+        NSRect(x: x + 0.05 - swing * 0.5, y: feet - 1.2, width: 0.4, height: 1.2).fill()
+        mix(shirt, rgb(40, 34, 60), n * 0.75).setFill()
+        NSRect(x: x - 0.55, y: feet - 2.6, width: 1.1, height: 1.5).fill()
+        skin.setFill()
+        NSBezierPath(ovalIn: NSRect(x: x - 0.5, y: feet - 3.55, width: 1.0, height: 1.0)).fill()
+        if let tq = tuque {
+            mix(tq, rgb(50, 30, 60), n * 0.6).setFill()
+            NSRect(x: x - 0.55, y: feet - 3.75, width: 1.1, height: 0.55).fill()
+            NSBezierPath(ovalIn: NSRect(x: x - 0.25, y: feet - 4.15, width: 0.5, height: 0.5)).fill()
+        }
+    }
+
+    // MARK: Montreal
+
+    static func drawMontrealPanorama(_ L: Layout, _ l: CityLight, minutes m: Double, date: Date) {
+        let n = l.night
+        let P = L.montreal
+        let (autumn, winter) = season(date, montreal.zone)
+        // Mount Royal behind downtown, its cross on top
+        let d = P.downtown
+        drawMountRoyal(from: d.lowerBound + (d.upperBound - d.lowerBound) * 0.3, to: min(L.width + 10, P.stadium + 60), n: n, date: date, t: nil,
+                       gy: Row.base, height: 13)
+        // the river's island and the Biosphère, then the bridge over them
+        drawBiosphere(x: P.biosphere, n: n)
+        drawJacquesCartier(L, n: n)
+        // the waterfront road, the promenade, the quay
+        let road = NSRect(x: L.shore, y: Row.base, width: L.width - L.shore, height: Row.walk - 1 - Row.base)
+        mix(rgb(80, 82, 92), rgb(24, 24, 40), n).setFill(); road.fill()
+        NSColor.white.withAlphaComponent(0.33 - 0.15 * n).setFill()
+        var dx = road.minX + 3
+        while dx < road.maxX - 3 { NSRect(x: dx, y: 23.68, width: 2.2, height: 0.3).fill(); dx += 5.5 }
+        (winter ? mix(rgb(244, 246, 252), rgb(120, 124, 160), n) : mix(rgb(200, 196, 186), rgb(44, 42, 62), n)).setFill()
+        NSRect(x: L.shore, y: Row.walk - 1, width: L.width - L.shore, height: 1).fill()
+        mix(rgb(150, 150, 150), rgb(36, 36, 54), n).setFill()
+        NSRect(x: L.shore - 2, y: Row.walk, width: L.width - L.shore + 2, height: Row.quay - Row.walk).fill()
+
+        var windows: [(CGRect, Int)] = []
+        if let h = P.habitat { drawHabitat67(x: h, n: n, windows: &windows) }
+        if let c = P.clockTower { drawClockTower(x: c, n: n) }
+        if let nd = P.notreDame { drawNotreDame(x: nd, n: n) }
+        drawDowntownPanorama(P.downtown, n: n, windows: &windows)
+        drawWindows(windows, minutes: m, light: l)
+        drawOlympicStadium(x: P.stadium, n: n, t: nil, gy: Row.base)
+        if winter {
+            // snow on the roofs
+            NSColor.white.withAlphaComponent(0.8 - 0.4 * n).setFill()
+            NSRect(x: L.shore, y: Row.base - 0.5, width: L.width - L.shore, height: 0.5).fill()
+        }
+        // maples along the promenade
+        var mx = L.shore + 5, i = 0
+        while mx < L.blocks[1].minX - 3 {
+            drawMaple(x: mx, n: n, autumn: autumn, winter: winter, k: i)
+            mx += 13 + noise(i, 3) * 4; i += 1
+        }
+    }
+
+    static func drawBiosphere(x c: CGFloat, n: CGFloat) {
+        // Île Sainte-Hélène: a low green strip in the river
+        mix(rgb(70, 120, 70), rgb(20, 30, 40), n).setFill()
+        NSBezierPath(roundedRect: NSRect(x: c - 12, y: Row.base - 0.6, width: 24, height: 2.4), xRadius: 1.2, yRadius: 1.2).fill()
+        let r: CGFloat = 4.6, cy = Row.base - 4.4
+        let sphere = NSBezierPath(ovalIn: NSRect(x: c - r, y: cy - r, width: 2 * r, height: 2 * r))
+        mix(rgb(190, 210, 230, 0.45), rgb(60, 70, 110, 0.5), n).setFill(); sphere.fill()
+        NSGraphicsContext.saveGraphicsState()
+        sphere.addClip()
+        let grid = NSBezierPath()
+        for k in -3...3 {
+            let y = cy + CGFloat(k) * r / 3.5
+            grid.move(to: NSPoint(x: c - r, y: y)); grid.line(to: NSPoint(x: c + r, y: y))
+            let x = c + CGFloat(k) * r / 3.5
+            grid.move(to: NSPoint(x: x, y: cy - r)); grid.curve(to: NSPoint(x: x, y: cy + r), controlPoint1: NSPoint(x: x + CGFloat(k) * 0.7, y: cy - r / 2), controlPoint2: NSPoint(x: x + CGFloat(k) * 0.7, y: cy + r / 2))
+        }
+        grid.lineWidth = 0.3
+        mix(rgb(240, 245, 255), rgb(140, 150, 190), n).setStroke(); grid.stroke()
+        NSGraphicsContext.restoreGraphicsState()
+        sphere.lineWidth = 0.5; sphere.stroke()
+    }
+
+    /// The Jacques Cartier bridge: a green steel truss over the river, coming down onto the island. Its lights are drawn
+    /// with the moving layer (they change colour at night).
+    static func bridgeGeometry(_ L: Layout) -> (x0: CGFloat, x1: CGFloat, deck: CGFloat, top: (CGFloat) -> CGFloat) {
+        let x0 = L.bridgeStart, x1 = L.shore + 8, deck: CGFloat = 16.4
+        let span = x1 - 10 - x0
+        return (x0, x1, deck, { x in
+            let u = max(0, min(1, (x - x0) / span))
+            return deck - 2 - 4.6 * CGFloat(sin(Double.pi * Double(u)))
+        })
+    }
+
+    static func drawJacquesCartier(_ L: Layout, n: CGFloat) {
+        let B = bridgeGeometry(L)
+        let steel = mix(rgb(70, 136, 104), rgb(34, 56, 60), n)
+        let end = B.x1 - 10
+        // piers into the river
+        mix(rgb(150, 140, 130), rgb(36, 34, 50), n).setFill()
+        for px in [B.x0 + 1, B.x0 + (end - B.x0) * 0.33, B.x0 + (end - B.x0) * 0.66, end] {
+            NSRect(x: px - 0.6, y: B.deck, width: 1.2, height: Row.quay - B.deck + 1).fill()
+        }
+        // the truss over the main span
+        let truss = NSBezierPath()
+        var x = B.x0
+        truss.move(to: NSPoint(x: B.x0, y: B.deck))
+        while x <= end { truss.line(to: NSPoint(x: x, y: B.top(x))); x += 1 }
+        x = B.x0
+        var up = true
+        while x < end {
+            truss.move(to: NSPoint(x: x, y: B.deck)); truss.line(to: NSPoint(x: x + 1.6, y: B.top(x + 1.6)))
+            truss.move(to: NSPoint(x: x + 1.6, y: B.top(x + 1.6))); truss.line(to: NSPoint(x: x + 3.2, y: B.deck))
+            x += 3.2; up.toggle()
+        }
+        truss.lineWidth = 0.45
+        steel.setStroke(); truss.stroke()
+        // the deck, then the ramp down onto the island
+        steel.setFill()
+        NSRect(x: B.x0 - 2, y: B.deck, width: end - B.x0 + 2, height: 0.9).fill()
+        let ramp = NSBezierPath()
+        ramp.move(to: NSPoint(x: end, y: B.deck)); ramp.line(to: NSPoint(x: B.x1 + 4, y: Row.base - 0.4))
+        ramp.line(to: NSPoint(x: B.x1 + 4, y: Row.base + 0.5)); ramp.line(to: NSPoint(x: end, y: B.deck + 0.9)); ramp.close()
+        ramp.fill()
+    }
+
+    static func drawHabitat67(x x0: CGFloat, n: CGFloat, windows: inout [(CGRect, Int)]) {
+        let concrete = mix(rgb(214, 206, 192), rgb(54, 50, 70), n)
+        let edge = mix(rgb(160, 150, 140), rgb(30, 28, 44), n)
+        let boxes: [(CGFloat, CGFloat)] = [(0, 0), (3.2, 0), (6.4, 0), (9.6, 0), (12.8, 0), (1.6, 1), (5.6, 1), (8.8, 1), (12, 1),
+                                           (3.2, 2), (7.2, 2), (10.4, 2), (5.6, 3), (8.8, 3), (7.2, 4)]
+        for (i, b) in boxes.enumerated() {
+            let r = NSRect(x: x0 + b.0, y: Row.base - 2.3 * (b.1 + 1), width: 3.1, height: 2.2)
+            concrete.setFill(); r.fill()
+            edge.setFill(); NSRect(x: r.minX, y: r.maxY - 0.3, width: r.width, height: 0.3).fill()
+            windows.append((CGRect(x: r.minX + 0.5, y: r.minY + 0.6, width: 2.0, height: 0.8), 9000 + i))
+        }
+    }
+
+    static func drawClockTower(x c: CGFloat, n: CGFloat) {
+        let stone = mix(rgb(222, 210, 190), rgb(50, 46, 66), n)
+        stone.setFill()
+        NSRect(x: c - 1.2, y: Row.base - 12, width: 2.4, height: 12).fill()
+        NSRect(x: c - 1.7, y: Row.base - 2.5, width: 3.4, height: 2.5).fill()
+        let dome = NSBezierPath(); dome.move(to: NSPoint(x: c - 1.2, y: Row.base - 12)); dome.line(to: NSPoint(x: c, y: Row.base - 14.4)); dome.line(to: NSPoint(x: c + 1.2, y: Row.base - 12)); dome.close()
+        mix(rgb(90, 140, 120), rgb(40, 60, 70), n).setFill(); dome.fill()
+        mix(rgb(250, 250, 240), rgb(255, 236, 170), n).setFill()
+        NSBezierPath(ovalIn: NSRect(x: c - 0.8, y: Row.base - 10.6, width: 1.6, height: 1.6)).fill()      // the clock
+    }
+
+    static func drawNotreDame(x c: CGFloat, n: CGFloat) {
+        let stone = mix(rgb(176, 170, 164), rgb(44, 42, 62), n)
+        stone.setFill()
+        NSRect(x: c - 3.4, y: Row.base - 8, width: 6.8, height: 8).fill()
+        for tx in [c - 3.4, c + 1.4] {
+            NSRect(x: tx, y: Row.base - 13, width: 2.0, height: 13).fill()
+            let spire = NSBezierPath(); spire.move(to: NSPoint(x: tx, y: Row.base - 13)); spire.line(to: NSPoint(x: tx + 1, y: Row.base - 15.2)); spire.line(to: NSPoint(x: tx + 2, y: Row.base - 13)); spire.close()
+            spire.fill()
+        }
+        mix(rgb(90, 80, 90), rgb(255, 214, 140), n * 0.7).setFill()
+        NSRect(x: c - 0.7, y: Row.base - 6, width: 1.4, height: 2.4).fill()                  // the rose window's glow
+        NSRect(x: c - 0.9, y: Row.base - 2.6, width: 1.8, height: 2.6).fill()
+    }
+
+    /// Downtown: glass towers, Place Ville Marie (the beacon sweeps with the moving layer), 1000 de La Gauchetière's
+    /// copper pyramid, 1250 René-Lévesque's notched crown, plain blocks around them; windows lit one by one.
+    static func downtownPlan(_ d: ClosedRange<CGFloat>) -> [(x: CGFloat, w: CGFloat, h: CGFloat, kind: Int)] {
+        let icons: [(CGFloat, CGFloat, Int)] = [(4.4, 10, 0), (6.6, 14.2, 1), (3.8, 8.5, 0), (5.0, 16.4, 2), (4.8, 14.6, 3),
+                                                (4.2, 11, 0), (5.4, 12.6, 0), (3.6, 7.5, 0)]
+        let room = d.upperBound - d.lowerBound
+        let iconsW = icons.reduce(0) { $0 + $1.0 + 0.7 }
+        var list: [(CGFloat, CGFloat, Int)] = iconsW > room ? icons.filter { $0.2 != 0 } : icons
+        if iconsW <= room {
+            var left: [(CGFloat, CGFloat, Int)] = [], right: [(CGFloat, CGFloat, Int)] = []
+            var spare = room - iconsW, k = 0
+            while spare > 5 {
+                let f = (3.4 + noise(k, 61) * 3, 5.5 + noise(k, 67) * 6.5, 0)
+                if k % 2 == 0 { left.append(f) } else { right.append(f) }
+                spare -= f.0 + 0.7; k += 1
+            }
+            list = left + list + right
+        }
+        var out: [(CGFloat, CGFloat, CGFloat, Int)] = []
+        var x = d.lowerBound
+        for t in list where x + t.0 <= d.upperBound + 1 { out.append((x, t.0, t.1, t.2)); x += t.0 + 0.7 }
+        return out.map { (x: $0.0, w: $0.1, h: $0.2, kind: $0.3) }
+    }
+
+    static func pvmBeacon(_ L: Layout) -> CGPoint? {
+        guard let p = downtownPlan(L.montreal.downtown).first(where: { $0.kind == 1 }) else { return nil }
+        return CGPoint(x: p.x + p.w / 2, y: Row.base - p.h - 0.7)
+    }
+
+    static func drawDowntownPanorama(_ d: ClosedRange<CGFloat>, n: CGFloat, windows: inout [(CGRect, Int)]) {
+        let glass = [rgb(150, 170, 200), rgb(128, 146, 176), rgb(172, 186, 208), rgb(108, 122, 150)]
+        let night = rgb(24, 28, 50)
+        for (k, t) in downtownPlan(d).enumerated() {
+            let col = mix(glass[k % glass.count], night, n)
+            col.setFill()
+            let top = Row.base - t.h
+            NSRect(x: t.x, y: top, width: t.w, height: t.h).fill()
+            switch t.kind {
+            case 2:
+                let p = NSBezierPath()
+                p.move(to: NSPoint(x: t.x, y: top)); p.line(to: NSPoint(x: t.x + t.w / 2, y: top - 3.6)); p.line(to: NSPoint(x: t.x + t.w, y: top)); p.close()
+                mix(rgb(96, 168, 150), rgb(40, 70, 72), n).setFill(); p.fill()
+            case 3:
+                NSRect(x: t.x + t.w * 0.3, y: top - 1.6, width: t.w * 0.4, height: 1.6).fill()
+            case 1:
+                // the cross-shaped tower: its wings, lighter at the edges
+                mix(rgb(190, 200, 214), rgb(40, 44, 70), n).setFill()
+                NSRect(x: t.x, y: top, width: 0.6, height: t.h).fill()
+                NSRect(x: t.x + t.w - 0.6, y: top, width: 0.6, height: t.h).fill()
+            default: break
+            }
+            var wy = top + 1.4, row = 0
+            while wy < Row.base - 1 {
+                var wx = t.x + 0.8, c = 0
+                while wx < t.x + t.w - 0.9 {
+                    windows.append((CGRect(x: wx, y: wy, width: 0.85, height: 0.75), 5000 + k * 97 + row * 7 + c))
+                    wx += 1.6; c += 1
+                }
+                wy += 1.9; row += 1
+            }
+        }
+    }
+
+    static func drawMaple(x: CGFloat, n: CGFloat, autumn: Bool, winter: Bool, k: Int) {
+        let gy = Row.walk - 1
+        mix(rgb(100, 70, 50), rgb(36, 28, 40), n).setFill()
+        NSRect(x: x - 0.35, y: gy - 3, width: 0.7, height: 3).fill()
+        let c = CGPoint(x: x, y: gy - 4.6)
+        if winter {
+            // bare branches, snow on them
+            let br = NSBezierPath()
+            for (dx, dy) in [(-2.2, -2.2), (2.0, -2.4), (-0.4, -3.2), (1.2, -1.2), (-1.4, -0.8)] as [(CGFloat, CGFloat)] {
+                br.move(to: NSPoint(x: x, y: gy - 2.6)); br.line(to: NSPoint(x: x + dx, y: gy - 2.6 + dy))
+            }
+            br.lineWidth = 0.4
+            mix(rgb(100, 70, 50), rgb(46, 36, 50), n).setStroke(); br.stroke()
+            NSColor.white.withAlphaComponent(0.85 - 0.4 * n).setFill()
+            NSRect(x: x - 2.2, y: gy - 4.9, width: 4.4, height: 0.4).fill()
+            return
+        }
+        let colors = autumn ? [rgb(214, 54, 36), rgb(236, 120, 30), rgb(246, 180, 40), rgb(180, 40, 40)] : [rgb(60, 140, 70), rgb(80, 160, 80)]
+        mix(colors[k % colors.count], rgb(28, 30, 48), n).setFill()
+        NSBezierPath(ovalIn: NSRect(x: c.x - 2.4, y: c.y - 2.1, width: 4.8, height: 4.2)).fill()
+        mix(colors[(k + 1) % colors.count], rgb(34, 34, 52), n).setFill()
+        NSBezierPath(ovalIn: NSRect(x: c.x - 1.0, y: c.y - 2.4, width: 2.6, height: 2.4)).fill()
+    }
+
+    // MARK: The layers
+
+    /// The picture in five layers, bottom to top: the sky; the stars (they twinkle); everything that changes only with
+    /// the minute (suns and moons, the mountains, the sea, both cities with their windows); what moves every frame (cars,
+    /// walkers, boats, birds, the wheel, the beams, the bridge's lights, rain or snow, the plane); and the words. The view
+    /// keeps the sky, the minute's still layer and the words as images, so a frame draws only small sprites.
+    enum Layer { case sky, stars, still, moving, words }
+
+    /// A key for the still and the words layers: they are redrawn only when this changes.
     static func stillKey(_ s: TwoCitiesState, width w: CGFloat) -> String {
         let minute = Int(s.date.timeIntervalSince1970 / 60)
         let wx = s.weather.map { $0.map { "\($0.celsius),\($0.code)" } ?? "-" }.joined(separator: "/")
@@ -1026,101 +1640,336 @@ extension TwoCitiesArt {
     }
 
     /// The whole Two Cities bar, or some of its layers.
-    static func drawTwoCities(_ s: TwoCitiesState, in b: NSRect, layers: Set<Layer> = [.sky, .stars, .still, .moving]) {
+    static func drawTwoCities(_ s: TwoCitiesState, in b: NSRect, layers: Set<Layer> = [.sky, .stars, .still, .moving, .words]) {
         guard let g = NSGraphicsContext.current?.cgContext else { return }
         let L = Layout(width: b.width)
-        let cities = [beirut, montreal]
-        let lights = cities.map { CityLight.of($0, at: s.date) }
+        let lights = [beirut, montreal].map { CityLight.of($0, at: s.date) }
         g.saveGState()
         g.translateBy(x: b.minX, y: b.minY)
         NSBezierPath(rect: NSRect(x: 0, y: 0, width: b.width, height: height)).addClip()
-
-        // one sky: each city's own over its half, blended over the middle
         if layers.contains(.sky) {
-            drawSky(lights[0], lights[1], in: NSRect(x: 0, y: 0, width: b.width, height: height), blendFrom: L.centre.minX + 10, to: L.centre.maxX - 10)
+            drawSky(lights[0], lights[1], in: NSRect(x: 0, y: 0, width: b.width, height: height), blendFrom: L.coast + 20, to: L.shore - 20)
         }
         if layers.contains(.stars) {
-            drawStars(in: NSRect(x: 0, y: 0, width: b.width, height: height),
-                      dark: { x in x < L.centre.midX ? lights[0].dark : lights[1].dark }, t: s.t, seed: 3)
+            drawStars(in: NSRect(x: 0, y: 0, width: b.width, height: Row.base),
+                      dark: { x in x < L.mid ? lights[0].dark : lights[1].dark }, t: s.t, seed: 3)
         }
         if layers.contains(.still) { drawStill(s, L, lights) }
         if layers.contains(.moving) { drawMoving(s, L, lights) }
+        if layers.contains(.words) { drawWords(s, L, lights) }
         g.restoreGState()
     }
 
     private static func drawStill(_ s: TwoCitiesState, _ L: Layout, _ lights: [CityLight]) {
-        let cities = [beirut, montreal]
-        let w = L.width
-        // each sun or moon on its own arc, over its skyline (never behind the words)
-        for i in 0..<2 {
-            let r = L.skylines[i]
-            drawOrb(lights[i], at: orb(lights[i], from: r.minX + 8, to: r.maxX - 8, top: 5.5), scale: 1.1)
+        let B = lights[0], M = lights[1]
+        // each sun or moon on its own arc, over its city (never behind the words)
+        // (clear of the words at the ends and of the distance over the open water)
+        drawOrb(B, at: orb(B, from: L.blocks[0].maxX + 8, to: L.coast - 2, top: 5), scale: 1.1)
+        drawOrb(M, at: orb(M, from: L.shore + 2, to: L.blocks[1].minX - 8, top: 5), scale: 1.1)
+        drawMountLebanon(from: backWidth, to: L.coast + 34, n: B.night, date: s.date)
+        // the sea: the open water between them up to its horizon, the front water along the bottom
+        if let g = NSGraphicsContext.current?.cgContext {
+            g.saveGState()
+            g.clip(to: [NSRect(x: L.coast - 2, y: Row.horizon, width: L.shore - L.coast + 4, height: height - Row.horizon),
+                        NSRect(x: 0, y: Row.quay, width: L.width, height: height - Row.quay)])
+            g.drawLinearGradient(gradient([water(B.night), water(M.night)]), start: CGPoint(x: L.coast, y: 0), end: CGPoint(x: L.shore, y: 0),
+                                 options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+            NSColor.white.withAlphaComponent(0.18).setFill()
+            NSRect(x: L.coast, y: Row.horizon, width: L.shore - L.coast, height: 0.45).fill()
+            g.restoreGState()
         }
-        drawWater(from: 0, to: w, left: lights[0], right: lights[1], blendFrom: L.centre.minX, to: L.centre.maxX, t: 0, waves: false)
-        drawBeirut(in: L.skylines[0], light: lights[0], t: 0)
-        drawMontreal(in: L.skylines[1], light: lights[1], date: s.date, t: nil)
-
-        // the plane's dashed route over the middle
+        let mB = SkyMath.localMinutes(s.date, zone: beirut.zone), mM = SkyMath.localMinutes(s.date, zone: montreal.zone)
+        drawBeirutPanorama(L, B, minutes: mB, date: s.date)
+        drawMontrealPanorama(L, M, minutes: mM, date: s.date)
+        // the plane's dashed route over the open water
         let route = NSBezierPath()
         for k in 0...24 {
-            let p = routePoint(L.centre, CGFloat(k) / 24)
+            let p = L.routePoint(CGFloat(k) / 24)
             if k == 0 { route.move(to: p) } else { route.line(to: p) }
         }
         route.setLineDash([1.4, 2.6], count: 2, phase: 0)
         route.lineWidth = 0.6
-        NSColor.white.withAlphaComponent(0.3).setStroke()
+        NSColor.white.withAlphaComponent(0.28).setStroke()
         route.stroke()
+    }
 
-        // how far apart, under the route
-        let small = NSFont.systemFont(ofSize: 8.5, weight: .semibold)
-        let attrs: [NSAttributedString.Key: Any] = [.font: small, .foregroundColor: NSColor.white.withAlphaComponent(0.88)]
+    /// Small things on the move: everything here is a pure function of the seconds `s.t` (and the minute's light).
+    private static func drawMoving(_ s: TwoCitiesState, _ L: Layout, _ lights: [CityLight]) {
+        guard let g = NSGraphicsContext.current?.cgContext else { return }
+        let t = s.t, B = lights[0], M = lights[1]
+        let (_, winter) = season(s.date, montreal.zone)
+        func loop(_ x0: CGFloat, _ x1: CGFloat, _ start: CGFloat, _ v: CGFloat) -> CGFloat {
+            let span = x1 - x0
+            var x = (start + v * CGFloat(t)).truncatingRemainder(dividingBy: span)
+            if x < 0 { x += span }
+            return x0 + x
+        }
+        // waves on the open water and the front water
+        g.saveGState()
+        g.clip(to: [NSRect(x: L.coast, y: Row.horizon, width: L.shore - L.coast, height: height - Row.horizon),
+                    NSRect(x: 0, y: Row.quay, width: L.width, height: height - Row.quay)])
+        drawWater(from: 0, to: L.width, left: B, right: M, blendFrom: L.coast, to: L.shore, t: t, body: false)
+        g.restoreGState()
+
+        // the Manara's beam and Place Ville Marie's beacon, sweeping at night
+        if B.night > 0.3 { drawBeam(from: manaraLantern(L), angle: t * 0.9, length: 40, alpha: 0.2 * B.night) }
+        if M.night > 0.3, let p = pvmBeacon(L) { drawBeam(from: p, angle: t * 1.3 + 1, length: 30, alpha: 0.14 * M.night) }
+        // the bridge's lights, changing colour at night
+        if M.night > 0.3 {
+            let br = bridgeGeometry(L)
+            var x = br.x0 + 1, k = 0
+            while x < br.x1 - 10 {
+                let hue = (CGFloat(t) * 0.025 + CGFloat(k) * 0.012).truncatingRemainder(dividingBy: 1)
+                NSColor(hue: hue, saturation: 0.75, brightness: 1, alpha: 0.9 * M.night).setFill()
+                NSRect(x: x - 0.35, y: br.top(x) - 0.35, width: 0.7, height: 0.7).fill()
+                if k % 2 == 0 { NSRect(x: x - 0.3, y: br.deck - 0.3, width: 0.6, height: 0.6).fill() }
+                x += 2.4; k += 1
+            }
+        }
+        // the Grande Roue turning at the Old Port
+        drawWheel(at: CGPoint(x: L.montreal.wheel, y: Row.base - 7.4), radius: 6.2, angle: CGFloat(t) * 0.12, n: M.night)
+
+        // boats: Beirut's fishermen bobbing on the open water, now and then a boat on the St. Lawrence
+        let open = L.shore - L.coast
+        for k in 0..<3 {
+            let bx = L.coast + 46 + CGFloat(k) * (open - 90) / 2 + 3 * CGFloat(sin(t * 0.13 + Double(k)))
+            guard bx < L.bridgeStart - 6 else { continue }
+            let mixN = k == 0 ? B.night : (B.night + M.night) / 2
+            drawFishingBoat(at: CGPoint(x: bx, y: 24.4 + CGFloat(k % 2) * 2.2 + 0.4 * CGFloat(sin(t * 1.4 + Double(k) * 2))),
+                            tilt: 0.08 * CGFloat(sin(t * 1.1 + Double(k))), n: mixN)
+        }
+        let cycle = t.truncatingRemainder(dividingBy: 50)
+        if cycle < 30 {
+            let u = CGFloat(cycle / 30)
+            drawRiverBoat(at: CGPoint(x: L.shore - 4 - (L.shore - 4 - L.mid - 6) * u, y: 28.4), n: M.night)
+        }
+        // birds by day: gulls over Beirut's sea, a few over the river
+        if B.dayness > 0.3 {
+            for k in 0..<4 {
+                let a = t * 0.25 + Double(k) * 1.7
+                let c = CGPoint(x: L.coast + 10 + CGFloat(k) * 12 + 9 * CGFloat(cos(a)), y: 6.5 + CGFloat(k % 2) * 3 + 2 * CGFloat(sin(a * 1.3)))
+                drawBird(at: c, flap: CGFloat(sin(t * 7 + Double(k))), color: NSColor.white.withAlphaComponent(0.9 * CGFloat(B.dayness)))
+            }
+        }
+        if M.dayness > 0.3 {
+            for k in 0..<3 {
+                let x = loop(L.shore, L.width - 20, CGFloat(k) * 70, 5)
+                drawBird(at: CGPoint(x: x, y: 5 + CGFloat(k) * 2.4), flap: CGFloat(sin(t * 6 + Double(k))), color: rgb(40, 40, 60, 0.75 * M.dayness))
+            }
+        }
+
+        // traffic on both seaside roads, headlights at night; a scooter in Beirut
+        let palette = [rgb(230, 60, 60), rgb(250, 250, 250), rgb(60, 110, 200), rgb(250, 200, 60), rgb(40, 40, 46), rgb(120, 200, 180)]
+        for (city, x0, x1) in [(0, backWidth, L.coast), (1, L.shore, L.width)] {
+            let l = lights[city]
+            let count = max(2, Int((x1 - x0) / 40))
+            for k in 0..<count {
+                let near = k % 2 == 0
+                let v: CGFloat = (near ? 1 : -1) * (7 + noise(k, city * 13 + 1) * 5)
+                let x = loop(x0 - 6, x1 + 6, noise(k, city * 13 + 2) * (x1 - x0), v)
+                drawCar(x: x, lane: near ? Row.nearLane : Row.farLane, dir: near ? 1 : -1, color: palette[(k + city) % palette.count], n: l.night)
+            }
+        }
+        drawScooter(x: loop(backWidth - 6, L.coast + 6, 40, 10), n: B.night)
+
+        // people out walking on both promenades (tuques in a Montreal winter)
+        let shirts = [rgb(240, 100, 140), rgb(90, 160, 230), rgb(250, 220, 120), rgb(140, 220, 160), rgb(220, 120, 80), rgb(190, 150, 240)]
+        for (city, x0, x1) in [(0, backWidth + 2, L.coast - 2), (1, L.shore + 2, L.width - 2)] {
+            let l = lights[city]
+            let count = max(3, Int((x1 - x0) / 34))
+            for k in 0..<count {
+                let v: CGFloat = (k % 2 == 0 ? 1 : -1) * (1.1 + noise(k, city * 7 + 3) * 1.4)
+                let x = loop(x0, x1, noise(k, city * 7 + 4) * (x1 - x0), v)
+                let tq: NSColor? = city == 1 && winter ? [rgb(220, 40, 60), rgb(40, 120, 220), rgb(250, 200, 40)][k % 3] : nil
+                drawPerson(x: x, feet: Row.walk - 0.1, phase: t * 5 + Double(k), moving: true, shirt: shirts[(k + city * 2) % shirts.count],
+                           n: l.night, tuque: tq)
+            }
+        }
+
+        // rain or snow where the weather says so
+        for city in 0..<2 {
+            guard let w = s.weather[city] else { continue }
+            let x0: CGFloat = city == 0 ? backWidth : L.mid, x1: CGFloat = city == 0 ? L.mid : L.width
+            drawPrecipitation(code: w.code, from: x0, to: x1, t: t, seed: city)
+        }
+
+        // the plane over the open water, with a short trail
+        var trail: [CGPoint] = [], alpha: [CGFloat] = []
+        for k in 0..<14 {
+            trail.append(L.routePoint(planeS(t - Double(k) * 0.09)))
+            alpha.append(0.8 * (1 - CGFloat(k) / 14))
+        }
+        drawContrail(trail, alpha: alpha, width: 0.8)
+        let p = L.routePoint(planeS(t)), q = L.routePoint(planeS(t + 0.25))
+        let heading = hypot(q.x - p.x, q.y - p.y) < 0.01 ? (sin(Double.pi * t / crossing) >= 0 ? 0 : .pi) : atan2(q.y - p.y, q.x - p.x)
+        drawPlane(at: p, heading: heading, scale: 1.2)
+    }
+
+    private static func drawWords(_ s: TwoCitiesState, _ L: Layout, _ lights: [CityLight]) {
+        // how far apart: small, at the top over the open water
+        let small = NSFont.systemFont(ofSize: 8, weight: .semibold)
+        let attrs: [NSAttributedString.Key: Any] = [.font: small, .foregroundColor: NSColor.white.withAlphaComponent(0.9)]
         var label = NSAttributedString(string: "\(TwoCities.apartLabel(at: s.date))  ·  \(TwoCities.distanceLabel)", attributes: attrs)
-        // the plane turns at the route's ends: on a narrow bar the words must stay inside them
-        let ends = TwoCitiesArt.route(L.centre), span = ends.to.x - ends.from.x
-        if label.size().width > span - 30 {
+        if label.size().width > L.shore - L.coast - 10 {
             let h = TwoCities.apartLabel(at: s.date).replacingOccurrences(of: " apart", with: "")
             label = NSAttributedString(string: "\(h) · \(TwoCities.distanceLabel)", attributes: attrs)
         }
         let lw = label.size().width
-        drawText(label, at: CGPoint(x: (L.centre.midX - lw / 2).rounded(), y: 16.5))
-
-        // the clocks and the words, at the outer ends
-        let localDays = cities.map { TwoCities.day(s.date, in: $0.zone) }
+        drawText(label, at: CGPoint(x: ((L.coast + L.shore) / 2 - lw / 2).rounded(), y: 1.2))
+        // the clocks and the words, at the two ends
+        let localDays = [beirut, montreal].map { TwoCities.day(s.date, in: $0.zone) }
         let differ = localDays[0] != localDays[1]
         for i in 0..<2 {
-            // a narrow bar says just the weekday
-            let day = L.clockSize < 19 ? String(localDays[i].prefix(3)) : localDays[i]
+            let day = L.narrow ? String(localDays[i].prefix(3)) : localDays[i]
             drawBlock(city: i, in: L.blocks[i], clockSize: L.clockSize, date: s.date, light: lights[i],
                       day: differ ? day : nil, weather: s.weather[i], details: s.details[i])
         }
-
-        // the way back
         GameMenuArt.drawBack(in: NSRect(x: 0, y: 0, width: backWidth, height: height))
     }
 
-    private static func drawMoving(_ s: TwoCitiesState, _ L: Layout, _ lights: [CityLight]) {
-        guard let g = NSGraphicsContext.current?.cgContext else { return }
-        // the waves, on the open water only (not over the land)
-        let bl = beirutLand(L.skylines[0]), ml = montrealLand(L.skylines[1])
-        g.saveGState()
-        g.clip(to: [NSRect(x: 0, y: 0, width: bl.lowerBound, height: height),
-                    NSRect(x: bl.upperBound, y: 0, width: ml.lowerBound - bl.upperBound, height: height),
-                    NSRect(x: ml.upperBound, y: 0, width: max(0, L.width - ml.upperBound), height: height)])
-        drawWater(from: 0, to: L.width, left: lights[0], right: lights[1], blendFrom: L.centre.minX, to: L.centre.maxX, t: s.t, body: false)
-        g.restoreGState()
+    // MARK: Sprites
 
-        // the plane, back and forth over the middle, with a short trail
-        var trail: [CGPoint] = [], alpha: [CGFloat] = []
-        for k in 0..<14 {
-            let tt = s.t - Double(k) * 0.09
-            trail.append(routePoint(L.centre, planeS(tt)))
-            alpha.append(0.8 * (1 - CGFloat(k) / 14))
-        }
-        drawContrail(trail, alpha: alpha, width: 0.8)
-        let p = routePoint(L.centre, planeS(s.t)), q = routePoint(L.centre, planeS(s.t + 0.25))
-        let heading = hypot(q.x - p.x, q.y - p.y) < 0.01 ? (sin(Double.pi * s.t / crossing) >= 0 ? 0 : .pi) : atan2(q.y - p.y, q.x - p.x)
-        drawPlane(at: p, heading: heading, scale: 1.25)
+    /// A soft beam from `c` sweeping round: seen from the side it swings left and right, longest when it points at us.
+    static func drawBeam(from c: CGPoint, angle a: Double, length: CGFloat, alpha: CGFloat) {
+        let dir: CGFloat = cos(a) >= 0 ? 1 : -1
+        let len = length * CGFloat(abs(cos(a))) + 3
+        let beam = NSBezierPath()
+        beam.move(to: c)
+        beam.line(to: NSPoint(x: c.x + dir * len, y: c.y - 1.6))
+        beam.line(to: NSPoint(x: c.x + dir * len, y: c.y + 1.8))
+        beam.close()
+        NSColor(srgbRed: 1, green: 0.96, blue: 0.8, alpha: alpha * (0.5 + 0.5 * CGFloat(abs(sin(a))))).setFill()
+        beam.fill()
     }
+
+    static func drawWheel(at c: CGPoint, radius r: CGFloat, angle a: CGFloat, n: CGFloat) {
+        let frame = mix(rgb(244, 244, 248), rgb(150, 150, 190), n)
+        // the legs
+        let legs = NSBezierPath()
+        legs.move(to: NSPoint(x: c.x - 3.2, y: Row.base)); legs.line(to: c); legs.line(to: NSPoint(x: c.x + 3.2, y: Row.base))
+        legs.lineWidth = 0.6
+        frame.setStroke(); legs.stroke()
+        let rim = NSBezierPath(ovalIn: NSRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r))
+        rim.lineWidth = 0.55
+        frame.setStroke(); rim.stroke()
+        let spokes = NSBezierPath()
+        for k in 0..<10 {
+            let ang = a + CGFloat(k) * .pi / 5
+            spokes.move(to: c); spokes.line(to: NSPoint(x: c.x + r * cos(ang), y: c.y + r * sin(ang)))
+        }
+        spokes.lineWidth = 0.25
+        frame.withAlphaComponent(0.8).setStroke(); spokes.stroke()
+        // the gondolas: lit in colours at night
+        for k in 0..<10 {
+            let ang = a + CGFloat(k) * .pi / 5
+            let p = CGPoint(x: c.x + r * cos(ang), y: c.y + r * sin(ang) + 0.6)
+            (n > 0.3 ? NSColor(hue: CGFloat(k) / 10, saturation: 0.6, brightness: 1, alpha: 0.95) : mix(rgb(250, 250, 250), rgb(120, 120, 160), n)).setFill()
+            NSRect(x: p.x - 0.55, y: p.y - 0.5, width: 1.1, height: 1.0).fill()
+        }
+    }
+
+    static func drawFishingBoat(at c: CGPoint, tilt: CGFloat, n: CGFloat) {
+        guard let g = NSGraphicsContext.current?.cgContext else { return }
+        g.saveGState()
+        g.translateBy(x: c.x, y: c.y)
+        g.rotate(by: tilt)
+        let hull = NSBezierPath()
+        hull.move(to: NSPoint(x: -3.0, y: -0.4)); hull.line(to: NSPoint(x: 3.2, y: -0.8)); hull.line(to: NSPoint(x: 2.2, y: 0.9)); hull.line(to: NSPoint(x: -2.4, y: 0.9)); hull.close()
+        mix(rgb(40, 110, 190), rgb(30, 40, 80), n).setFill(); hull.fill()
+        mix(rgb(250, 250, 250), rgb(120, 120, 150), n).setFill()
+        NSRect(x: -2.8, y: -0.5, width: 5.8, height: 0.4).fill()
+        drawPerson(x: -0.6, feet: -0.3, phase: 0, moving: false, shirt: rgb(230, 150, 60), n: n, tuque: nil)
+        // a fishing rod and its line
+        let rod = NSBezierPath()
+        rod.move(to: NSPoint(x: 0, y: -2)); rod.line(to: NSPoint(x: 4.4, y: -4.4)); rod.line(to: NSPoint(x: 4.8, y: 0.6))
+        rod.lineWidth = 0.25
+        mix(rgb(60, 40, 30), rgb(150, 150, 170), n).setStroke(); rod.stroke()
+        g.restoreGState()
+    }
+
+    static func drawRiverBoat(at c: CGPoint, n: CGFloat) {
+        mix(rgb(250, 250, 250), rgb(110, 110, 140), n).setFill()
+        let hull = NSBezierPath()
+        hull.move(to: NSPoint(x: c.x - 4.4, y: c.y - 0.6)); hull.line(to: NSPoint(x: c.x + 4, y: c.y - 0.6)); hull.line(to: NSPoint(x: c.x + 3, y: c.y + 0.9)); hull.line(to: NSPoint(x: c.x - 3.6, y: c.y + 0.9)); hull.close()
+        hull.fill()
+        mix(rgb(200, 40, 50), rgb(80, 30, 50), n).setFill()
+        NSRect(x: c.x - 4.2, y: c.y - 0.3, width: 8, height: 0.35).fill()
+        mix(rgb(230, 230, 236), rgb(90, 90, 120), n).setFill()
+        NSRect(x: c.x - 2, y: c.y - 2, width: 4, height: 1.4).fill()
+        if n > 0.3 { rgb(255, 220, 140, Double(n)).setFill(); NSRect(x: c.x - 1.6, y: c.y - 1.6, width: 3.2, height: 0.5).fill() }
+    }
+
+    static func drawBird(at c: CGPoint, flap: CGFloat, color: NSColor) {
+        let p = NSBezierPath()
+        let lift = 0.9 * flap
+        p.move(to: NSPoint(x: c.x - 1.4, y: c.y - lift))
+        p.curve(to: NSPoint(x: c.x, y: c.y), controlPoint1: NSPoint(x: c.x - 0.9, y: c.y - 0.9 - lift), controlPoint2: NSPoint(x: c.x - 0.3, y: c.y - 0.6))
+        p.curve(to: NSPoint(x: c.x + 1.4, y: c.y - lift), controlPoint1: NSPoint(x: c.x + 0.3, y: c.y - 0.6), controlPoint2: NSPoint(x: c.x + 0.9, y: c.y - 0.9 - lift))
+        p.lineWidth = 0.45
+        p.lineCapStyle = .round
+        color.setStroke(); p.stroke()
+    }
+
+    static func drawCar(x: CGFloat, lane y: CGFloat, dir: CGFloat, color: NSColor, n: CGFloat) {
+        guard let g = NSGraphicsContext.current?.cgContext else { return }
+        let body = mix(color, rgb(30, 28, 44), n * 0.7)
+        body.setFill()
+        NSBezierPath(roundedRect: NSRect(x: x - 1.9, y: y - 0.6, width: 3.8, height: 1.1), xRadius: 0.4, yRadius: 0.4).fill()
+        NSRect(x: x - 1.0, y: y - 1.2, width: 2.0, height: 0.7).fill()
+        mix(rgb(160, 200, 230), rgb(40, 50, 80), n).setFill()
+        NSRect(x: x - 0.7 + dir * 0.2, y: y - 1.05, width: 1.4, height: 0.45).fill()
+        if n > 0.3 {
+            let head = CGPoint(x: x + dir * 1.9, y: y - 0.1)
+            g.drawRadialGradient(gradient([rgb(255, 240, 190, 0.6 * Double(n)), rgb(255, 240, 190, 0)]), startCenter: head, startRadius: 0,
+                                 endCenter: CGPoint(x: head.x + dir * 2.4, y: head.y), endRadius: 2.8, options: [])
+            rgb(255, 250, 220).setFill(); NSRect(x: head.x - 0.25, y: head.y - 0.25, width: 0.5, height: 0.5).fill()
+            rgb(255, 50, 50, Double(n)).setFill(); NSRect(x: x - dir * 1.9 - 0.25, y: y - 0.25, width: 0.5, height: 0.5).fill()
+        }
+    }
+
+    static func drawScooter(x: CGFloat, n: CGFloat) {
+        let y = Row.nearLane
+        mix(rgb(30, 30, 34), rgb(14, 12, 22), n).setFill()
+        NSBezierPath(ovalIn: NSRect(x: x - 1.5, y: y - 0.2, width: 0.9, height: 0.9)).fill()
+        NSBezierPath(ovalIn: NSRect(x: x + 0.7, y: y - 0.2, width: 0.9, height: 0.9)).fill()
+        mix(rgb(230, 70, 80), rgb(70, 30, 50), n).setFill()
+        NSRect(x: x - 1.2, y: y - 0.9, width: 2.4, height: 0.8).fill()
+        NSRect(x: x + 1.0, y: y - 2.0, width: 0.35, height: 1.4).fill()
+        drawPerson(x: x - 0.2, feet: y - 0.6, phase: 0, moving: false, shirt: rgb(250, 250, 250), n: n, tuque: nil)
+        if n > 0.3 { rgb(255, 250, 210, Double(n)).setFill(); NSRect(x: x + 1.3, y: y - 1.4, width: 0.5, height: 0.5).fill() }
+    }
+
+    /// Rain (drizzle, rain, showers, storms) or snow over one city's half, falling with `t`.
+    static func drawPrecipitation(code: Int, from x0: CGFloat, to x1: CGFloat, t: Double, seed: Int) {
+        let rain = (51...67).contains(code) || (80...82).contains(code) || (95...99).contains(code)
+        let snow = (71...77).contains(code) || code == 85 || code == 86
+        guard (rain || snow), x1 > x0 else { return }
+        let w = x1 - x0
+        let count = Int(w / (snow ? 9 : 7))
+        if rain {
+            let p = CGMutablePath()
+            for k in 0..<count {
+                let x = x0 + (noise(k, 211 + seed) * w - CGFloat(t) * 6).truncatingRemainder(dividingBy: w)
+                var y = (noise(k, 223 + seed) * 34 + CGFloat(t) * 38).truncatingRemainder(dividingBy: 34) - 2
+                if y < -2 { y += 34 }
+                let xx = x < x0 ? x + w : x
+                p.move(to: CGPoint(x: xx, y: y)); p.addLine(to: CGPoint(x: xx - 0.5, y: y + 2.2))
+            }
+            if let g = NSGraphicsContext.current?.cgContext {
+                g.addPath(p); g.setStrokeColor(NSColor(srgbRed: 0.75, green: 0.85, blue: 1, alpha: 0.55).cgColor); g.setLineWidth(0.4); g.strokePath()
+            }
+        } else {
+            NSColor.white.withAlphaComponent(0.85).setFill()
+            for k in 0..<count {
+                var y = (noise(k, 227 + seed) * 34 + CGFloat(t) * 5).truncatingRemainder(dividingBy: 34) - 2
+                if y < -2 { y += 34 }
+                let x = x0 + noise(k, 229 + seed) * w + 1.2 * CGFloat(sin(t * 1.3 + Double(k)))
+                NSBezierPath(ovalIn: NSRect(x: x - 0.45, y: y - 0.45, width: 0.9, height: 0.9)).fill()
+            }
+        }
+    }
+
+    // MARK: Caching
 
     /// A layer drawn once into an image at the bar's pixel scale (top-down inside), to be blitted every frame.
     static func layerImage(_ s: TwoCitiesState, width w: CGFloat, scale k: CGFloat, layers: Set<Layer>) -> CGImage? {
@@ -1233,7 +2082,7 @@ final class TwoCitiesView: NSButton, BarGame {
     private var timer: Timer?
     /// The sky and the minute's still layer as images (key, pixel scale), redrawn when the minute, a tap, the weather or
     /// the width changes.
-    private var cache: (key: String, scale: CGFloat, sky: CGImage, still: CGImage)?
+    private var cache: (key: String, scale: CGFloat, sky: CGImage, still: CGImage, words: CGImage)?
     /// Turn the images off (the preview compares a cached frame with a full drawing).
     var cachesLayers = true
     private(set) var layerRedraws = 0
@@ -1374,8 +2223,9 @@ final class TwoCitiesView: NSButton, BarGame {
         let key = TwoCitiesArt.stillKey(s, width: bounds.width)
         if cache?.key != key || cache?.scale != scale {
             if let sky = TwoCitiesArt.layerImage(s, width: bounds.width, scale: scale, layers: [.sky]),
-               let still = TwoCitiesArt.layerImage(s, width: bounds.width, scale: scale, layers: [.still]) {
-                cache = (key, scale, sky, still)
+               let still = TwoCitiesArt.layerImage(s, width: bounds.width, scale: scale, layers: [.still]),
+               let words = TwoCitiesArt.layerImage(s, width: bounds.width, scale: scale, layers: [.words]) {
+                cache = (key, scale, sky, still, words)
                 layerRedraws += 1
             } else {
                 cache = nil
@@ -1386,5 +2236,6 @@ final class TwoCitiesView: NSButton, BarGame {
         TwoCitiesArt.drawTwoCities(s, in: bounds, layers: [.stars])
         TwoCitiesArt.drawLayerImage(c.still, in: bounds)
         TwoCitiesArt.drawTwoCities(s, in: bounds, layers: [.moving])
+        TwoCitiesArt.drawLayerImage(c.words, in: bounds)
     }
 }
