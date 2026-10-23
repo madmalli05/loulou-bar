@@ -5,10 +5,11 @@ _ = NSApplication.shared
 
 // Memory Rounds, proved offscreen: the rules and the timeline in virtual time (the sequence grows by one and always
 // plays whole, every light on time and exactly once, taps during the playback ignored, right and wrong answers, the
-// time-out, game over, the best round), that the view keeps NO timer while she thinks or while it is paused, where a
-// tap's x lands at 988 and 572 pt, both hosts, a frame's cost, that nothing pokes out of the bar, every line of text
-// fits, stills of every state at real size at both widths, the organs drawn vs emoji, and a GIF of a bot that clears
-// 6 rounds and then gets one wrong.
+// time-out, game over, the best round), that the view's frames run at 60 fps and only while something moves (NO timer
+// while she thinks or while it is paused), where a tap's x lands at 988 and 572 pt, both hosts, a frame's cost at 60 fps
+// in a 2x bitmap and through a layer-backed window, that a faded organ's transparency layer (kept to the organ's box)
+// holds all of it, that nothing pokes out of the bar, every line of text fits, stills of every state at real size at
+// both widths, the organs drawn vs emoji, and a GIF of a bot that clears 6 rounds and then gets one wrong.
 //
 //   bash tools/preview.sh game_memory out.png    -> out.png (real 2x pixels), -zoom.png, -organs.png, -game.gif
 
@@ -60,8 +61,8 @@ func freshDefaults(best: Int = 0) -> UserDefaults {
     return d
 }
 
-/// A MemoryView on a virtual clock. run() moves time the way the run loop would: a frame every 1/30 s while the
-/// view's frame timer runs, its one-shot timer at its moment, and nothing at all otherwise.
+/// A MemoryView on a virtual clock. run() moves time the way the run loop would: a frame every period of the view's
+/// frame timer (1/60 s) while it runs, its one-shot timer at its moment, and nothing at all otherwise.
 final class Rig {
     var clock: Double = 100
     let view: MemoryView
@@ -85,8 +86,8 @@ final class Rig {
     func run(_ dt: Double, onFrame: (() -> Void)? = nil) {
         let end = clock + dt
         while clock < end - 1e-9 {
-            if view.isTicking {
-                clock = min(end, clock + 1.0 / 30)
+            if let frame = view.frameInterval {
+                clock = min(end, clock + frame)
                 view.tick(); ticks += 1
                 onFrame?()
             } else if let w = view.wakeAt, w + 0.01 <= end {
@@ -152,7 +153,7 @@ do {
 /// Plays a perfect game for `rounds` rounds with advance() at `fps` (+ jitter), answering 0.3 s apart; returns every
 /// light seen: the round, the step, the pad, how late after its time it fired, and per round the measured durations.
 struct Light { let round: Int; let step: Int; let pad: Int; let late: Double }
-func perfectGame(seed: UInt64, rounds: Int, fps: Double = 30, jitter: ((Int) -> Double)? = nil)
+func perfectGame(seed: UInt64, rounds: Int, fps: Double = MemoryView.fps, jitter: ((Int) -> Double)? = nil)
     -> (lights: [Light], sequences: [[Int]], measured: [(on: Double, gap: Double)], badPad: Bool) {
     let e = MemoryEngine(best: 0, random: seeded(seed))
     var t = 100.0
@@ -205,7 +206,7 @@ do {
     check("the sequence grows by one pad a round, the earlier pads unchanged", grows && g.sequences.count == 20,
           "(round 6: \(g.sequences[5].map { MemoryOrgan(rawValue: $0)!.name }.joined(separator: " ")))")
     let worst = g.lights.map { $0.late }.max() ?? 99, earliest = g.lights.map { $0.late }.min() ?? -99
-    check("every light fires within one frame of its time (never early)", earliest >= -1e-9 && worst < 1.0 / 30 + 1e-9, String(format: "(worst %.1f ms late)", worst * 1000))
+    check("every light fires within one frame (1/60 s) of its time (never early)", earliest >= -1e-9 && worst < 1.0 / MemoryView.fps + 1e-9, String(format: "(worst %.1f ms late)", worst * 1000))
     let onOK = g.measured.enumerated().allSatisfy { i, m in abs(m.on - MemoryEngine.onTime(round: i + 1)) < 0.003 }
     let gapOK = g.measured.enumerated().dropFirst().allSatisfy { i, m in abs(m.gap - MemoryEngine.gapTime(round: i + 1)) < 0.003 }
     check("measured: each pad is lit for its round's time, and dark between two for its gap", onOK && gapOK,
@@ -214,7 +215,7 @@ do {
     let j = perfectGame(seed: 11, rounds: 12, jitter: { n in n % 7 == 3 ? 0.21 : (n % 5 == 0 ? 0.04 : 0) })
     var jr: [Int: [Int]] = [:]
     for l in j.lights { jr[l.round, default: []].append(l.step) }
-    check("with late, uneven frames (up to 0.24 s): still every light once, in order", (1...12).allSatisfy { jr[$0] == Array(0..<$0) } && !j.badPad)
+    check("with late, uneven frames (up to 0.23 s): still every light once, in order", (1...12).allSatisfy { jr[$0] == Array(0..<$0) } && !j.badPad)
 }
 
 do {
@@ -324,12 +325,16 @@ do {
 // ============================================================ 2. the view's clock: frames only while something moves
 print("\nthe clock: frames only while something moves; nothing while she thinks or when paused:")
 do {
+    let built = MemoryView()
+    check("MemoryView() (the app's way) is wired to take her taps", tapViewWiringProblem(built) == nil && gameWiringProblem(built) == nil,
+          tapViewWiringProblem(built) ?? "")
     let r = Rig(best: 0, seed: 5)
     check("title: no timer at all", !r.view.isTicking && r.view.wakeAt == nil)
     r.run(30)
     check("30 s on the title: not a single frame", r.ticks == 0 && r.wakes == 0)
     r.tapPad(2)
-    check("a tap starts the game and its frames (30 fps)", r.view.isTicking)
+    check("a tap starts the game and its frames (60 fps)", r.view.isTicking && r.view.frameInterval.map { abs($0 - 1.0 / 60) < 1e-9 } == true,
+          "(\(r.view.frameInterval.map { String(format: "every %.4f s", $0) } ?? "no timer"))")
     r.waitTurn(); r.run(0.3)
     check("her turn: frames stop once \"Your turn\" has popped in; one wake-up is set, for the time-out",
           !r.view.isTicking && r.view.wakeAt != nil && abs(r.view.wakeAt! - (r.e.lastInputAt + 20)) < 1e-6)
@@ -344,8 +349,8 @@ do {
     before = r.ticks
     r.run(0.4)
     let flashFrames = r.ticks - before
-    check("a right tap mid-round: ~0.3 s of frames, then still again (a new wake-up 20 s on)",
-          !r.view.isTicking && flashFrames >= 8 && flashFrames <= 11 && abs((r.view.wakeAt ?? 0) - (r.e.lastInputAt + 20)) < 1e-6, "(\(flashFrames) frames)")
+    check("a right tap mid-round: ~0.3 s of frames (60 fps), then still again (a new wake-up 20 s on)",
+          !r.view.isTicking && flashFrames >= 17 && flashFrames <= 21 && abs((r.view.wakeAt ?? 0) - (r.e.lastInputAt + 20)) < 1e-6, "(\(flashFrames) frames)")
     r.tapPad((r.e.sequence[1] + 1) % 5)
     r.run(4)
     check("game over: the card settles, then no timer at all", r.e.phase == .over && !r.view.isTicking && r.view.wakeAt == nil)
@@ -564,26 +569,51 @@ do {
     check("identical pixels on a bottom-up and a top-down host (moments across a whole game)", worstMax == 0,
           String(format: "(worst: %d bytes differ, by at most %d; upside down would differ by %.1f / 255 on average)", worstCount, worstMax, apart))
 
-    // the frame's cost at the busiest moments (2x pixels, 988 pt)
-    var costs: [(String, Double)] = []
+    // the frame's cost at the busiest moments (988 pt, 60 fps): in a 2x bitmap (the stills' way), and through a
+    // layer-backed window (the bar's way: Core Animation draws the view, as in tools/preview/drawcost.swift)
+    var costs: [(String, Double)] = [], layered: [(String, Double)] = []
+    var layerScale: CGFloat = 0
     let r = Rig(width: 988, best: 2, seed: 52)
     r.tapPad(0); r.run(MemoryEngine.firstLeadIn + 0.1)
     func cost(_ name: String) {
         let (_, g) = newSheet(1976, 60)
         NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = g
+        for _ in 0..<10 { drawTopDown(g, origin: .zero, scale: 2, height: 30) { r.view.draw(r.view.bounds) } }
         let k = 200, t0 = CFAbsoluteTimeGetCurrent()
         for _ in 0..<k { drawTopDown(g, origin: .zero, scale: 2, height: 30) { r.view.draw(r.view.bounds) } }
         NSGraphicsContext.restoreGraphicsState()
         costs.append((name, (CFAbsoluteTimeGetCurrent() - t0) / Double(k) * 1000))
+        let win = NSWindow(contentRect: NSRect(x: -3000, y: -3000, width: 988, height: 30), styleMask: [.borderless], backing: .buffered, defer: false)
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 988, height: 30))
+        root.wantsLayer = true
+        win.contentView = root
+        root.addSubview(r.view)
+        win.orderFrontRegardless()
+        r.view.needsDisplay = true; r.view.displayIfNeeded(); CATransaction.flush()
+        var times: [Double] = []
+        for _ in 0..<60 {
+            r.view.needsDisplay = true
+            let t0 = CACurrentMediaTime()
+            r.view.displayIfNeeded()
+            CATransaction.flush()
+            times.append((CACurrentMediaTime() - t0) * 1000)
+        }
+        layerScale = win.backingScaleFactor
+        r.view.removeFromSuperview(); win.orderOut(nil)
+        times.sort()
+        layered.append((name, times[times.count / 2]))
     }
     cost("a pad lit")
     r.waitTurn(); r.run(0.4); r.tapPad(r.e.sequence[0]); r.run(0.45); cost("the cheer")
     r.waitTurn(); r.run(0.4); r.tapPad((r.e.sequence[0] + 1) % 5); r.run(0.9); cost("a mistake")
     r.run(1.3); cost("the result card")
-    let worst = costs.map { $0.1 }.max()!
-    print("  frame cost at 2x, 988 pt: " + costs.map { String(format: "%@ %.2f ms", $0.0, $0.1) }.joined(separator: ", ")
-          + String(format: " -> at most %.1f%% of a core at 30 fps, and only while something moves", worst * 30 / 10))
-    check("a frame costs under 4 ms (30 fps would be under 12% of a core, for seconds at a time)", worst < 4, String(format: "(%.2f ms)", worst))
+    let worst = costs.map { $0.1 }.max()!, worstLayer = layered.map { $0.1 }.max()!
+    print("  frame cost, 2x bitmap, 988 pt: " + costs.map { String(format: "%@ %.2f ms", $0.0, $0.1) }.joined(separator: ", ")
+          + String(format: " -> at most %.1f%% of a core at 60 fps", worst * 60 / 10))
+    print(String(format: "  through a layer-backed window (%.0fx): ", layerScale) + layered.map { String(format: "%@ %.2f ms", $0.0, $0.1) }.joined(separator: ", ")
+          + String(format: " -> at most %.1f%% of a core at 60 fps; frames run only while something moves", worstLayer * 60 / 10))
+    check("a frame costs under 4 ms (at 60 fps, under 24% of a core, for seconds at a time)", worst < 4, String(format: "(%.2f ms)", worst))
+    check("through a layer-backed window, a frame costs under 5 ms", worstLayer < 5, String(format: "(%.2f ms)", worstLayer))
 }
 
 do {
@@ -634,6 +664,78 @@ do {
     check("...and inside their pads at 572 pt", widest <= MemoryBoard(width: 572).padWidth - 8, String(format: "(widest %.1f pt in a %.1f pt pad)", widest, MemoryBoard(width: 572).padWidth))
     check("the attending (hop, wave, sparkles) stays inside the bar and off the pads", mugTop >= 0 && mugRight <= 0 && mugLeft >= 1,
           String(format: "(top %.1f pt, %.1f pt from the right edge, %.1f pt clear of the last pad)", mugTop, -mugRight, mugLeft))
+}
+
+do {
+    // a dim pad's organ goes through a transparency layer kept to MemoryArt.organBox (a whole-bar layer for each of four
+    // dim pads was most of a 60 fps frame): every organ, in every face and glance, at rest and bounced, drawn or emoji,
+    // painted unclipped, must lie inside that box, and the faded organ must look exactly as it did with the whole-bar layer
+    let sc: CGFloat = 2
+    var tightest: CGFloat = 99, tightWhat = ""
+    for style in [MemoryArt.IconStyle.drawn, .emoji] {
+        MemoryArt.iconStyle = style
+        for o in MemoryOrgan.allCases {
+            for f in [MemoryArt.Face.calm, .sing, .shocked] {
+                for look in [-1, 0, 1] as [CGFloat] {
+                    for size in [MemoryArt.iconSize, MemoryArt.iconSize * 1.2] {
+                        let c = CGPoint(x: 30, y: 30)
+                        let (rep, g) = newSheet(Int(60 * sc), Int(60 * sc))
+                        NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = g
+                        drawTopDown(g, origin: .zero, scale: sc, height: 60) { MemoryArt.drawOrgan(o, at: c, size: size, face: f, look: look) }
+                        NSGraphicsContext.restoreGraphicsState()
+                        let d = rep.bitmapData!
+                        var x0 = Int.max, x1 = -1, y0 = Int.max, y1 = -1
+                        for y in 0..<rep.pixelsHigh { for x in 0..<rep.pixelsWide where d[y * rep.bytesPerRow + x * 4 + 3] > 0 {
+                            x0 = min(x0, x); x1 = max(x1, x); y0 = min(y0, y); y1 = max(y1, y)
+                        } }
+                        guard x1 >= 0 else { continue }
+                        let box = MemoryArt.organBox(at: c, size: size)
+                        let spare = min(CGFloat(x0) / sc - box.minX, box.maxX - CGFloat(x1 + 1) / sc,
+                                        CGFloat(y0) / sc - box.minY, box.maxY - CGFloat(y1 + 1) / sc)
+                        if spare < tightest {
+                            tightest = spare
+                            tightWhat = "\(style == .emoji ? "emoji " : "")\(o.name), \(f), look \(Int(look)), \(String(format: "%.1f", size)) pt"
+                        }
+                    }
+                }
+            }
+        }
+    }
+    MemoryArt.iconStyle = .drawn
+    check("every organ (each face and glance, at rest and bounced, drawn or emoji) lies inside the box its fade layer keeps",
+          tightest >= 0, String(format: "(%.1f pt to spare at the tightest: %@)", tightest, tightWhat))
+    var worst = 0, differ = 0
+    for o in MemoryOrgan.allCases {
+        for f in [MemoryArt.Face.calm, .shocked] {
+            func paint(wholeLayer: Bool) -> NSBitmapImageRep {
+                let (rep, g) = newSheet(Int(200 * sc), Int(30 * sc))
+                NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = g
+                drawTopDown(g, origin: .zero, scale: sc, height: 30) {
+                    NSColor(srgbRed: 0.08, green: 0.02, blue: 0.14, alpha: 1).setFill(); NSRect(x: 0, y: 0, width: 200, height: 30).fill()
+                    o.color.withAlphaComponent(0.3).setFill(); NSRect(x: 60, y: 2, width: 80, height: 26).fill()
+                    let c = CGPoint(x: 100.4, y: 15.5)
+                    if wholeLayer {
+                        // the way it was: the alpha, then a layer as big as the whole drawing, the organ at full strength in it
+                        let cg = NSGraphicsContext.current!.cgContext
+                        cg.saveGState(); cg.setAlpha(0.65); cg.beginTransparencyLayer(auxiliaryInfo: nil)
+                        MemoryArt.drawOrgan(o, at: c, size: MemoryArt.iconSize, face: f, look: 1)
+                        cg.endTransparencyLayer(); cg.restoreGState()
+                    } else {
+                        MemoryArt.drawOrgan(o, at: c, size: MemoryArt.iconSize, face: f, look: 1, alpha: 0.65)
+                    }
+                }
+                NSGraphicsContext.restoreGraphicsState()
+                return rep
+            }
+            let a = paint(wholeLayer: true), b = paint(wholeLayer: false)
+            for k in 0..<(a.bytesPerRow * a.pixelsHigh) {
+                let dd = abs(Int(a.bitmapData![k]) - Int(b.bitmapData![k]))
+                if dd > 0 { differ += 1; worst = max(worst, dd) }
+            }
+        }
+    }
+    check("a faded organ looks exactly as it did through a whole-bar layer (every organ, calm and shocked)", differ == 0,
+          "(\(differ) bytes differ, by at most \(worst))")
 }
 
 do {

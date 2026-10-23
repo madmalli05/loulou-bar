@@ -1528,6 +1528,8 @@ final class LabSortView: NSButton {
 
     /// Her bar measured 1004 pt; the game gets about this much of it.
     static let preferredWidth: CGFloat = 988
+    /// The clock's rate while something moves.
+    static let fps: Double = 60
 
     let engine: LabSortEngine
     let motion = LabSortMotion()
@@ -1555,6 +1557,8 @@ final class LabSortView: NSButton {
 
     /// The clock is running (only ever while something moves).
     var isTicking: Bool { timer != nil }
+    /// The running clock's period (nil: none). For the preview.
+    var frameInterval: TimeInterval? { timer?.timeInterval }
     /// Frames really drawn, and clock ticks, since the view was made (the only way to know on the real bar that it
     /// was shown: an item too wide for the bar is silently left out and draws nothing).
     private(set) var framesDrawn = 0
@@ -1718,7 +1722,7 @@ final class LabSortView: NSButton {
         let busy = !paused && motion.busy(at: now())
         if busy, timer == nil {
             // .common modes: a default-mode timer freezes while a touch is being tracked
-            let tm = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.tick() }
+            let tm = Timer(timeInterval: 1.0 / Self.fps, repeats: true) { [weak self] _ in self?.tick() }
             RunLoop.main.add(tm, forMode: .common)
             timer = tm
         } else if !busy, let tm = timer {
