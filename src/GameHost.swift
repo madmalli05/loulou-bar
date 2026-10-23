@@ -28,13 +28,7 @@ typealias BarGameView = NSView & BarGame
 /// setup never ran; the preview built it with `defaults:` and never saw it. With the pill hidden at placement 1 she was
 /// stuck until she closed the lid. The app checks every game it builds; the preview checks them exactly as the app
 /// builds them (gamemenu.swift).
-func gameWiringProblem(_ v: BarGameView) -> String? {
-    guard let b = v as? NSButton else { return "not a button (a plain view never gets Touch Bar taps)" }
-    if b.action == nil { return "no action (its setup never ran)" }
-    if b.target !== b { return "its action goes elsewhere" }
-    if b.isBordered { return "still the system's bordered button (its setup never ran)" }
-    return nil
-}
+func gameWiringProblem(_ v: BarGameView) -> String? { tapViewWiringProblem(v) }
 
 extension GameKind {
     /// The games this build can play (the menu shows only these).
