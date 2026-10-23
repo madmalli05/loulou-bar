@@ -60,7 +60,7 @@ check("the countdown starts at 23:59:50 on 31 December", SpecialDay.countdownSta
 
 print("4. the queue's rules")
 check("a snap is dropped after a few seconds (it answers what she just did)", MomentRequest.snap.patience <= 5)
-check("the plane waits for her for hours", MomentRequest.plane(message: "x").patience >= 3600)
+check("the plane waits for her for hours", MomentRequest.plane(test: nil).patience >= 3600)
 check("a word waits 3 s at most", MomentRequest.word("dabke").patience <= 3)
 check("special days play once a day", MomentRequest.independence.cooldown >= 12 * 3600 && MomentRequest.independence.specialDay == .independence)
 check("the countdown is not 'New Year's Day'", MomentRequest.newYear(year: 2027, countdown: true).specialDay == nil)

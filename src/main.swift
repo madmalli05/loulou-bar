@@ -759,9 +759,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     /// A new note from Ahmad was fetched. Right after a greeting that went without it (the wake fetch lost the race),
     /// it plays at once; during one, as soon as it ends; otherwise the doctor's envelope and the next greeting carry it.
     private func noteArrived() {
-        if kMoments, momentAvailable(.plane(message: "")), kNotes, let note = notes.pending, notes.shownCount == 0 {
+        if kMoments, momentAvailable(.plane(test: nil)), kNotes, let note = notes.pending, notes.shownCount == 0 {
             Log.write("moments: a new note: the plane")
-            requestMoment(.plane(message: note))
+            _ = note
+            requestMoment(.plane(test: nil))
             return
         }
         guard kNotes, kGreetSeconds > 0 else { return }
@@ -776,6 +777,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
               gameView?.engine.phase != .running,
               CGDisplayIsAsleep(CGMainDisplayID()) == 0 else { return }
         Log.write("note: shown on its own")
+        momentQueue.removeAll { if case .plane(nil) = $0.request { return true }; return false }
         let reopen = thenOpen || (isPresented && fullBar?.isVisible == true && !showingIdle)
         greetTimer?.invalidate()
         showingIdle = false
@@ -912,6 +914,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     // MARK: - Moments (--moments)
 
     private func startMoments() {
+        currentNoteForPlane = { [weak self] in
+            guard let self, kNotes, let n = self.notes.pending, self.notes.shownCount == 0 else { return nil }
+            return n
+        }
         barTouches.start()
         callCamera.start()
         power.onChange = { [weak self] old, new in self?.powerChanged(old, new) }
@@ -932,7 +938,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         let year = Calendar.current.component(.year, from: Date())
         let r: MomentRequest?
         switch key {
-        case "plane": r = .plane(message: "a test note ✈️ (not a real one)")
+        case "plane": r = .plane(test: "a test note ✈️ (not a real one)")
         case "snap": r = .snap
         case "surge": r = .surge
         case "fullcharge": r = .fullCharge
@@ -1021,7 +1027,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         momentWidth = nil
         v?.stop()
         Log.write("moments: \(r.key) over (\(why); \(v?.framesDrawn ?? 0) frames at \(Int(v?.bounds.width ?? 0)) pt)")
-        if case .plane = r, kNotes { notes.markShown() }            // her note was on screen
+        // her note counts as read only if the real plane got to unroll it (the letter lands at 3.8 s) and drew it
+        if case .plane(nil) = r, kNotes, Date().timeIntervalSince(momentStartedAt) >= 4.5, (v?.framesDrawn ?? 0) > 30 {
+            notes.markShown()
+        }
         if case .snap = r { snapImage = nil }
         guard restore else { syncMascot(); return }
         guard fullBar?.isVisible == true else { isPresented = false; syncMascot(); return }

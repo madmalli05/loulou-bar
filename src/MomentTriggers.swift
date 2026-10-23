@@ -9,7 +9,7 @@ import IOKit.ps
 
 /// What a moment shows. The scene is made when it plays (MomentFactory), with its plain init().
 enum MomentRequest: Equatable {
-    case plane(message: String)        // Ahmad's note lands
+    case plane(test: String?)          // Ahmad's note lands (read when it plays); `test`: a test line, never his note
     case snap                          // she took a screenshot
     case surge                         // the charger went in
     case fullCharge                    // 100%
