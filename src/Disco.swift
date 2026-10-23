@@ -9,7 +9,7 @@ import Cocoa
 //   TapCombo    counts the taps (pure, no clock of its own)
 //   DiscoScene  the timeline: beats, confetti. Pure, driven by advance(to:)
 //   DiscoArt    pure drawing: a scene in, pixels out
-//   DiscoView   the NSButton on the bar: a 30 fps clock only while it plays
+//   DiscoView   the NSButton on the bar: a 60 fps clock only while it plays
 //
 // Everything is drawn TOP-DOWN (y grows downward), like every view on the bar.
 // ===========================================================================
@@ -102,10 +102,10 @@ final class DiscoScene {
                 confetti += MascotArt.burst(at: CGPoint(x: card.minX + card.width * f, y: card.minY), rand: random)
             }
         }
-        // small steps, so a late frame throws the confetti no further than on time
+        // steps no longer than a frame (60 fps), so a late frame throws the confetti no further than on time
         var left = newT - old
         while left > 1e-9 {
-            let dt = min(left, 1.0 / 30)
+            let dt = min(left, 1.0 / 60)
             MascotArt.step(&confetti, dt: CGFloat(dt))
             left -= dt
         }
@@ -141,6 +141,17 @@ enum DiscoArt {
     /// The note sits in the right half, clear of the ball; the mug dances in the left half.
     /// A longer text gets a smaller font rather than running off the bar.
     static func card(_ text: String, width w: CGFloat) -> (rect: NSRect, font: NSFont) {
+        // measured once per text and width (it is asked for every frame, twice during the dabke)
+        let memoKey = "\(w)|\(text)"
+        if let c = cardMemo[memoKey] { return c }
+        let c = layoutCard(text, width: w)
+        if cardMemo.count > 8 { cardMemo.removeAll() }
+        cardMemo[memoKey] = c
+        return c
+    }
+    private static var cardMemo: [String: (rect: NSRect, font: NSFont)] = [:]
+
+    private static func layoutCard(_ text: String, width w: CGFloat) -> (rect: NSRect, font: NSFont) {
         let left = w / 2 + ballRadius + 8, right = w - 8
         var size: CGFloat = 12.5
         var font = NSFont.systemFont(ofSize: size, weight: .semibold)
@@ -177,7 +188,8 @@ enum DiscoArt {
         NSColor(srgbRed: 1.00, green: 0.68, blue: 0.35, alpha: 1),
     ]
 
-    static func draw(_ s: DiscoScene, in b: NSRect) {
+    /// `backingScale`: the window's backingScaleFactor, when the view has a window.
+    static func draw(_ s: DiscoScene, in b: NSRect, backingScale: CGFloat? = nil) {
         guard let g = NSGraphicsContext.current?.cgContext else { return }
         let w = b.width, t = s.t
         let (beat, phase) = s.beat
@@ -186,13 +198,20 @@ enum DiscoArt {
         g.saveGState()
         g.translateBy(x: b.minX, y: b.minY)
         NSBezierPath(rect: NSRect(x: 0, y: 0, width: w, height: b.height)).addClip()
+        // the layers that stay put (the wall; the floor through a beat; the note once it has popped in) are pre-drawn
+        // at 2x or more and blitted, the same pixels for less work (60 fps on her 988 pt bar); a magnified preview
+        // (over 4x) draws them in full instead
+        let m = g.userSpaceToDeviceSpaceTransform
+        let scale = cacheScale(context: hypot(m.a, m.b), backing: backingScale)
+        let cache: CGFloat? = scale <= 4 && usesLayers ? scale : nil
 
         // the club: a deep purple wall
-        let wall = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
-                              colors: [NSColor(srgbRed: 0.05, green: 0.01, blue: 0.10, alpha: 1).cgColor,
-                                       NSColor(srgbRed: 0.13, green: 0.03, blue: 0.20, alpha: 1).cgColor] as CFArray,
-                              locations: [0, 1])!
-        g.drawLinearGradient(wall, start: .zero, end: CGPoint(x: 0, y: floorTop), options: [.drawsAfterEndLocation])
+        let all = CGRect(x: 0, y: 0, width: w, height: b.height)
+        if let c = cache, let img = layer("wall", "wall", in: all, scale: c, opaque: true, drawWall) {
+            drawLayer(img, in: all)
+        } else {
+            drawWall()
+        }
 
         // the ball drops in on its string, then the lights come on
         let drop = backOut(CGFloat(t / DiscoScene.firstBeat))
@@ -201,7 +220,7 @@ enum DiscoArt {
         let lights = smooth((t - 0.35) / 0.3)
         if lights > 0 { drawLights(t: t, ball: ball, width: w, alpha: lights, palette: palette) }
         if act == .disco || act == .finale { drawLasers(t: t, width: w, alpha: lights) }
-        drawFloor(beat: beat, phase: phase, width: w, height: b.height, palette: palette)
+        drawFloor(beat: beat, phase: phase, width: w, height: b.height, palette: palette, cache: cache)
         if beat >= 0 { drawEqualizers(beat: beat, phase: phase, width: w, palette: palette) }
         drawBall(at: ball, t: t, beat: beat)
         if beat >= 0 && beat % 2 == 0 {
@@ -224,9 +243,9 @@ enum DiscoArt {
         // confetti behind the note: it rains for ~2 s and must not hide what it says
         MascotArt.drawConfetti(s.confetti)
         if t >= DiscoScene.reveal && t < DiscoScene.revealOut + 0.3 {
-            drawCard(s.message, width: w, age: t - DiscoScene.reveal, fade: 1 - smooth((t - DiscoScene.revealOut) / 0.3))
+            drawCard(s.message, width: w, age: t - DiscoScene.reveal, fade: 1 - smooth((t - DiscoScene.revealOut) / 0.3), cache: cache)
         }
-        if t >= DiscoScene.encore { drawCard(s.message, width: w, age: t - DiscoScene.encore, fade: 1) }
+        if t >= DiscoScene.encore { drawCard(s.message, width: w, age: t - DiscoScene.encore, fade: 1, cache: cache) }
 
         // fade in from the bar's black, and back out to it at the end
         let shade = max(1 - smooth(t / 0.3), smooth((t - (DiscoScene.length - 0.6)) / 0.6))
@@ -273,22 +292,106 @@ enum DiscoArt {
 
     // MARK: Floor
 
-    /// Two rows of tiles; on every beat a new set lights up, then dims through the beat.
-    private static func drawFloor(beat: Int, phase: CGFloat, width w: CGFloat, height h: CGFloat, palette: [NSColor]) {
+    /// Two rows of tiles; on every beat a new set lights up, then dims through the beat. Within a beat only the lit
+    /// tiles' brightness changes, so each beat's tiles are pre-drawn once (the dim ones, and the lit ones at full
+    /// strength) and the lit layer is blitted at the moment's brightness: the same pixels as filling each tile.
+    private static func drawFloor(beat: Int, phase: CGFloat, width w: CGFloat, height h: CGFloat, palette: [NSColor], cache: CGFloat?) {
+        let litAlpha = 0.95 - 0.5 * phase
+        let key = "\(beat) \(palette == warm ? "warm" : "club")"
+        let strip = CGRect(x: 0, y: floorTop, width: w, height: h - floorTop)        // only the floor, not the wall above it
+        if let c = cache,
+           let dim = layer("floor dim", key, in: strip, scale: c, { drawTiles(beat: beat, width: w, height: h, palette: palette, lit: false, litAlpha: 1) }),
+           let lit = layer("floor lit", key, in: strip, scale: c, { drawTiles(beat: beat, width: w, height: h, palette: palette, lit: true, litAlpha: 1) }) {
+            drawLayer(dim, in: strip)
+            if beat >= 0 { drawLayer(lit, in: strip, alpha: litAlpha) }
+            return
+        }
+        drawTiles(beat: beat, width: w, height: h, palette: palette, lit: false, litAlpha: litAlpha)
+        drawTiles(beat: beat, width: w, height: h, palette: palette, lit: true, litAlpha: litAlpha)
+    }
+
+    /// The floor's dim tiles (lit: false) or this beat's lit ones at `litAlpha` (lit: true).
+    private static func drawTiles(beat: Int, width w: CGFloat, height h: CGFloat, palette: [NSColor], lit wantLit: Bool, litAlpha: CGFloat) {
         let tw: CGFloat = 13
         let rows: [(y: CGFloat, h: CGFloat)] = [(floorTop, 2.7), (floorTop + 3.2, h - floorTop - 3.2)]
         let cols = Int((w / (tw + 1)).rounded(.up))
         let x0 = (w - CGFloat(cols) * (tw + 1)) / 2
         for (r, row) in rows.enumerated() {
             for col in 0..<cols {
-                let c = palette[(col + r * 3 + max(beat, 0)) % palette.count]
                 let lit = beat >= 0 && hash(col, r, beat) < 380
-                let a: CGFloat = lit ? 0.95 - 0.5 * phase : 0.16
-                c.withAlphaComponent(a).setFill()
+                guard lit == wantLit else { continue }
+                let c = palette[(col + r * 3 + max(beat, 0)) % palette.count]
+                c.withAlphaComponent(lit ? litAlpha : 0.16).setFill()
                 NSBezierPath(roundedRect: NSRect(x: x0 + CGFloat(col) * (tw + 1), y: row.y, width: tw, height: row.h),
                              xRadius: 0.8, yRadius: 0.8).fill()
             }
         }
+    }
+
+    /// The club's deep purple wall, darker at the top.
+    private static func drawWall() {
+        guard let g = NSGraphicsContext.current?.cgContext else { return }
+        let wall = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                              colors: [NSColor(srgbRed: 0.05, green: 0.01, blue: 0.10, alpha: 1).cgColor,
+                                       NSColor(srgbRed: 0.13, green: 0.03, blue: 0.20, alpha: 1).cgColor] as CFArray,
+                              locations: [0, 1])!
+        g.drawLinearGradient(wall, start: .zero, end: CGPoint(x: 0, y: floorTop), options: [.drawsAfterEndLocation])
+    }
+
+    // MARK: Pre-drawn layers
+
+    /// Pixels per point for a pre-drawn layer: a FIXED MINIMUM of 2 (the Touch Bar is a 2x display, and on the real
+    /// bar the drawing context can report a 1x transform: v1.41.1's Two Cities came out pixelated that way), more
+    /// when the window or the context really is denser.
+    static func cacheScale(context: CGFloat, backing: CGFloat?) -> CGFloat {
+        max(2, backing ?? 0, context)
+    }
+
+    /// One pre-drawn layer per slot ("wall", "floor dim", "floor lit", "card"): what it shows (`key`: the beat, the
+    /// text...), where (`rect`, in points) and at how many pixels per point. A new key replaces the slot's image, so
+    /// the cache never holds more than four small images.
+    /// For previews: false draws every layer in full each frame, to prove the pre-drawn ones change no pixel.
+    static var usesLayers = true
+
+    private struct Layer { let key: String; let rect: CGRect; let scale: CGFloat; let image: CGImage }
+    private static var layers: [String: Layer] = [:]
+
+    /// For previews: the layers pre-drawn so far, as (slot, size in points, the image).
+    static var cachedLayers: [(slot: String, points: CGSize, image: CGImage)] {
+        layers.sorted { $0.key < $1.key }.map { ($0.key, $0.value.rect.size, $0.value.image) }
+    }
+
+    /// The `slot` layer showing `key` over `rect`: drawn once by `body` (in the bar's own top-down points; anything
+    /// outside `rect` is cut off) and kept. `opaque`: it covers every pixel (the wall), which blits faster.
+    private static func layer(_ slot: String, _ key: String, in rect: CGRect, scale: CGFloat, opaque: Bool = false, _ body: () -> Void) -> CGImage? {
+        if let l = layers[slot], l.key == key, l.rect == rect, abs(l.scale - scale) < 0.01 { return l.image }
+        let pw = Int((rect.width * scale).rounded(.up)), ph = Int((rect.height * scale).rounded(.up))
+        guard pw > 0, ph > 0, let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                  bitmapInfo: (opaque ? CGImageAlphaInfo.noneSkipLast : CGImageAlphaInfo.premultipliedLast).rawValue)
+        else { return nil }
+        ctx.scaleBy(x: CGFloat(pw) / rect.width, y: CGFloat(ph) / rect.height)
+        ctx.translateBy(x: 0, y: rect.height); ctx.scaleBy(x: 1, y: -1)          // top-down, like the bar
+        ctx.translateBy(x: -rect.minX, y: -rect.minY)                            // in the bar's own points
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
+        body()
+        NSGraphicsContext.restoreGraphicsState()
+        guard let img = ctx.makeImage() else { return nil }
+        layers[slot] = Layer(key: key, rect: rect, scale: scale, image: img)
+        return img
+    }
+
+    /// A pre-drawn layer back at its point size and place, smoothly resampled.
+    private static func drawLayer(_ img: CGImage, in r: CGRect, alpha: CGFloat = 1) {
+        guard let g = NSGraphicsContext.current?.cgContext else { return }
+        g.saveGState()
+        g.interpolationQuality = .high
+        if alpha < 1 { g.setAlpha(alpha) }
+        // an image drawn into a top-down space would come out upside down: flip about the rect
+        g.translateBy(x: 0, y: r.minY + r.maxY); g.scaleBy(x: 1, y: -1)
+        g.draw(img, in: r)
+        g.restoreGState()
     }
 
     // MARK: Ball
@@ -571,6 +674,11 @@ enum DiscoArt {
                 g.drawRadialGradient(flash, startCenter: CGPoint(x: x, y: top), startRadius: 0,
                                      endCenter: CGPoint(x: x, y: top), endRadius: 9, options: [])
             }
+            // one rocket's sparks share their colours: worked out once, not 24 times (each spark is still its own
+            // streak and dot, so where they cross they add up as before)
+            let streakColor = c.withAlphaComponent(0.85 * fade).cgColor
+            let sparkColor = c.blended(withFraction: 0.5, of: .white)!.withAlphaComponent(fade).cgColor
+            g.setLineCap(.round); g.setLineWidth(1.3)
             for j in 0..<24 {
                 let ang = Double(j) / 24 * 2 * .pi + Double(i) * 0.7
                 let v = 30 + 14 * CGFloat(hash(i, j, 7) % 100) / 100
@@ -579,12 +687,10 @@ enum DiscoArt {
                 let tail = 0.12
                 let qx = x + CGFloat(cos(ang)) * v * CGFloat(max(0, a - tail))
                 let qy = top + CGFloat(sin(ang)) * v * 0.45 * CGFloat(max(0, a - tail)) + 16 * CGFloat(pow(max(0, a - tail), 2))
-                let streak = NSBezierPath()
-                streak.move(to: NSPoint(x: qx, y: qy)); streak.line(to: NSPoint(x: px, y: py))
-                streak.lineCapStyle = .round
-                c.withAlphaComponent(0.85 * fade).setStroke(); streak.lineWidth = 1.3; streak.stroke()
-                c.blended(withFraction: 0.5, of: .white)!.withAlphaComponent(fade).setFill()
-                NSBezierPath(ovalIn: NSRect(x: px - 1.1, y: py - 1.1, width: 2.2, height: 2.2)).fill()
+                g.setStrokeColor(streakColor)
+                g.move(to: CGPoint(x: qx, y: qy)); g.addLine(to: CGPoint(x: px, y: py)); g.strokePath()
+                g.setFillColor(sparkColor)
+                g.fillEllipse(in: CGRect(x: px - 1.1, y: py - 1.1, width: 2.2, height: 2.2))
             }
         }
         g.restoreGState()
@@ -592,26 +698,36 @@ enum DiscoArt {
 
     // MARK: The note
 
-    private static func drawCard(_ text: String, width w: CGFloat, age: Double, fade: CGFloat) {
+    private static func drawCard(_ text: String, width w: CGFloat, age: Double, fade: CGFloat, cache: CGFloat?) {
         guard fade > 0.01 else { return }
         guard let g = NSGraphicsContext.current?.cgContext else { return }
         let (r, font) = card(text, width: w)
         let pop = CGFloat(min(age / 0.35, 1))
         let k = 0.6 + 0.4 * backOut(pop)
-        g.saveGState()
-        g.translateBy(x: r.midX, y: r.midY); g.scaleBy(x: k, y: k); g.translateBy(x: -r.midX, y: -r.midY)
-        g.setAlpha(min(1, pop * 1.5) * fade)
-        let box = NSBezierPath(roundedRect: r, xRadius: r.height / 2, yRadius: r.height / 2)
-        NSColor.black.withAlphaComponent(0.72).setFill(); box.fill()
-        colors[3].withAlphaComponent(0.9).setStroke(); box.lineWidth = 1; box.stroke()
-        // a text too long even at 9 pt ends in "…" inside the pill rather than running over the ball and off the bar
-        let para = NSMutableParagraphStyle()
-        para.alignment = .center
-        para.lineBreakMode = .byTruncatingTail
-        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.white, .paragraphStyle: para]
-        let lineH = (text as NSString).size(withAttributes: attrs).height
-        (text as NSString).draw(in: NSRect(x: r.minX + 6, y: r.midY - lineH / 2, width: r.width - 12, height: lineH), withAttributes: attrs)
-        g.restoreGState()
+        func pill() {
+            let box = NSBezierPath(roundedRect: r, xRadius: r.height / 2, yRadius: r.height / 2)
+            NSColor.black.withAlphaComponent(0.72).setFill(); box.fill()
+            colors[3].withAlphaComponent(0.9).setStroke(); box.lineWidth = 1; box.stroke()
+            // a text too long even at 9 pt ends in "…" inside the pill rather than running over the ball and off the bar
+            let para = NSMutableParagraphStyle()
+            para.alignment = .center
+            para.lineBreakMode = .byTruncatingTail
+            let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.white, .paragraphStyle: para]
+            let lineH = (text as NSString).size(withAttributes: attrs).height
+            (text as NSString).draw(in: NSRect(x: r.minX + 6, y: r.midY - lineH / 2, width: r.width - 12, height: lineH), withAttributes: attrs)
+        }
+        // once it has popped in and while it is fully opaque it stands still: pre-drawn, then blitted. (While it pops
+        // or fades, its parts are drawn each at the alpha, as always: a pre-drawn pill faded as one would differ.)
+        let outer = r.insetBy(dx: -1, dy: -1)                     // the rim's stroke reaches half a point outside
+        if pop >= 1 && fade >= 1, let c = cache, let img = layer("card", "\(w)|\(text)", in: outer, scale: c, pill) {
+            drawLayer(img, in: outer)
+        } else {
+            g.saveGState()
+            g.translateBy(x: r.midX, y: r.midY); g.scaleBy(x: k, y: k); g.translateBy(x: -r.midX, y: -r.midY)
+            g.setAlpha(min(1, pop * 1.5) * fade)
+            pill()
+            g.restoreGState()
+        }
         // sparkles keep popping at its corners
         for (i, x) in [r.minX + 4, r.maxX - 4].enumerated() where fade > 0.5 {
             let a = (age + Double(i) * 0.45).truncatingRemainder(dividingBy: 0.9)
@@ -668,12 +784,18 @@ final class DiscoView: NSButton {
         framesDrawn = 0
         startedAt = now()
         self.completion = completion
+        // 60 fps, and only while it plays. Everything on screen comes from the clock (scene.advance(to:)), never
+        // from counting frames, so a slow or late frame changes nothing but smoothness.
         // .common modes: a default-mode timer freezes while a touch is being tracked
-        let t = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.tick() }
+        let t = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.timerFires += 1; self?.tick() }
         RunLoop.main.add(t, forMode: .common)
         timer = t
         needsDisplay = true
     }
+
+    /// For previews: the running timer's interval (nil = no timer), and how many times it has fired.
+    var frameInterval: TimeInterval? { timer?.timeInterval }
+    private(set) var timerFires = 0
 
     /// Stops at once, without calling the completion (the bar is going away anyway).
     func stop() {
@@ -719,7 +841,7 @@ final class DiscoView: NSButton {
             NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: true)
         }
         if isPlaying { framesDrawn += 1 }
-        DiscoArt.draw(scene, in: bounds)
+        DiscoArt.draw(scene, in: bounds, backingScale: window?.backingScaleFactor)
     }
 
     /// Frames really drawn since play(): the only way to know on the real bar that it was shown (an item too wide for
