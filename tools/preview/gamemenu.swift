@@ -65,7 +65,7 @@ func magnify(_ rep: NSBitmapImageRep, _ k: Int) -> NSBitmapImageRep {
 let outPath = CommandLine.arguments[1]
 let outDir = (outPath as NSString).deletingLastPathComponent
 let widths: [CGFloat] = [374, 402]
-let n = GameKind.allCases.count
+let n = GameKind.games.count
 
 // ============================================================ 1. which tile a tap picks
 print("1. taps")
@@ -92,7 +92,7 @@ for W in widths {
 print("2. names")
 for W in widths {
     var ok = true, detail = ""
-    for (i, k) in GameKind.allCases.enumerated() {
+    for shelf in [GameKind.games, GameKind.explore] { let n = shelf.count; for (i, k) in shelf.enumerated() {
         let r = GameMenuArt.tileRect(i, width: W, count: n)
         let textX = r.minX + GameMenuArt.iconBox + 1
         let room = r.maxX - textX - 3
@@ -107,7 +107,7 @@ for W in widths {
         let bf = NSFont.systemFont(ofSize: 6.5, weight: .heavy)
         let pillRight = textX + ("NEW" as NSString).size(withAttributes: [.font: bf]).width + 7 + 4 + 2.6
         if pillRight > r.maxX - 1 { ok = false; detail += " NEW badge over" }
-    }
+    } }
     check("names, scores and the NEW badge fit their tiles at \(Int(W)) pt", ok, detail)
 }
 
@@ -115,7 +115,7 @@ for W in widths {
 print("2b. wiring")
 do {
     var ok = true, detail = ""
-    for k in GameKind.playable where k.fullBar {
+    for k in GameKind.allCases where k.isBuilt {
         guard let v = k.makeView() else { ok = false; detail += " \(k.key): no view"; continue }
         if let p = gameWiringProblem(v) { ok = false; detail += " \(k.key): \(p)" } else { detail += " \(k.key) ok" }
         if !v.wantsLayer { ok = false; detail += " (\(k.key) has no layer)" }
@@ -134,9 +134,9 @@ do {
 
 // ============================================================ 3. states
 func state(new: Bool, last: GameKind? = nil, pressed: Int? = nil, flash: CGFloat = 0) -> GameMenuState {
-    let progress: [GameKind: String] = [.mugRun: "best 23", .germs: "best 340",
+    let progress: [GameKind: String] = [.mugRun: "best 23", .germs: "best 340", .ambulance: "best 2410",
                                         .labSort: "level 6", .memory: "round 9"]
-    return GameMenuState(tiles: GameKind.allCases.map {
+    return GameMenuState(tiles: GameKind.games.map {
         GameMenuState.Tile(kind: $0, progress: (new && $0 != .mugRun) ? nil : progress[$0], isNew: new && $0 != .mugRun)
     }, last: last, pressed: pressed, flash: flash)
 }

@@ -32,9 +32,18 @@ final class BarTouchWatch {
     private var idleTimer: Timer?
     private var lastIdle: Double = 0
     private var mtDevices: [UnsafeMutableRawPointer] = []
+    /// The device list MultitouchSupport handed over: kept, so the devices the callbacks are registered on stay alive.
+    private var mtList: [AnyObject] = []
+
+    /// Started for good (not just probed): restarts after a wake keep trying until the bar's device is back.
+    private var wantsMT = false
+    private var retry: DispatchWorkItem?
+    private var probing = false
 
     func start(probe: Bool = false) {
         guard methods.isEmpty else { return }
+        wantsMT = true
+        probing = probe
         if probe { startHID() }
         startMultitouch()
         if probe || methods.isEmpty { startIdle() }
@@ -68,7 +77,39 @@ final class BarTouchWatch {
         if r == kIOReturnSuccess && n > 0 { manager = m; methods.append("hid") }
     }
 
+    /// After a wake the touch devices can come back as new objects: stop listening to the old ones and start again.
+    func restartAfterWake() { restart(attempt: 0) }
+
+    private func restart(attempt: Int) {
+        guard wantsMT else { return }
+        retry?.cancel()
+        if let lib = dlopen("/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport", RTLD_NOW),
+           let pStop = dlsym(lib, "MTDeviceStop") {
+            let stop = unsafeBitCast(pStop, to: Stop.self)
+            for dev in mtDevices { _ = stop(dev) }
+        }
+        mtDevices = []
+        mtList = []
+        methods.removeAll { $0 == "mt" }
+        startMultitouch()
+        if mtDevices.isEmpty {
+            if idleTimer == nil { startIdle() }            // hear what we can meanwhile
+            let delays: [Double] = [5, 15, 60]
+            if attempt < delays.count {
+                let w = DispatchWorkItem { [weak self] in self?.restart(attempt: attempt + 1) }
+                retry = w
+                DispatchQueue.main.asyncAfter(deadline: .now() + delays[attempt], execute: w)
+            }
+        } else if !probing, let t = idleTimer {
+            t.invalidate(); idleTimer = nil                 // mt is back: no need for the idle poll
+            methods.removeAll { $0 == "idle" }
+        }
+        Log.write("bar touches: listening again after a wake (\(methods.isEmpty ? "nothing yet" : methods.joined(separator: ", ")))")
+    }
+
     // MARK: mt (MultitouchSupport, private)
+
+    private typealias Stop = @convention(c) (UnsafeMutableRawPointer) -> Int32
 
     private typealias CreateList = @convention(c) () -> Unmanaged<CFArray>?
     private typealias Register = @convention(c) (UnsafeMutableRawPointer, ContactCallback) -> Void
@@ -85,6 +126,7 @@ final class BarTouchWatch {
         let startDevice = unsafeBitCast(pStart, to: Start.self)
         let dims = dlsym(lib, "MTDeviceGetSensorSurfaceDimensions").map { unsafeBitCast($0, to: Dimensions.self) }
         guard let list = createList()?.takeRetainedValue() as? [AnyObject] else { Log.write("bar touches: mt no devices"); return }
+        mtList = list
         var described: [String] = []
         for d in list {
             let dev = Unmanaged.passUnretained(d).toOpaque()

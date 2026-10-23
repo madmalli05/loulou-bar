@@ -32,6 +32,8 @@ let kGameMenuItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.gamemenu")
 let kGameBackItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.gameback")
 let kFullGameItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.fullgame")
 let kMomentItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.moment")
+let kExploreMenuItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.exploremenu")
+let kBreatheItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.breathe")
 
 let kPlacement: Int64 = {
     let a = CommandLine.arguments
@@ -173,6 +175,12 @@ let kGames = !CommandLine.arguments.contains("--no-games")
 /// menu (a log-only check on her bar: each game drawn at the bar's width, and its way back). It leaves the tiles' NEW
 /// badges and the last-played rim alone.
 let kGamesDemo = kGames && CommandLine.arguments.contains("--games-demo")
+/// --explore: a ✨ mode with things to explore on the whole bar (Anatomy's journeys through the body, a piano, a
+/// breathing coach, Two Cities). A tap on the globe bar's little sky opens Two Cities; during a pomodoro break a 🫁 on
+/// the pomodoro bar opens the breathing coach. Off by default until Ahmad has tried them on the real bar.
+let kExplore = CommandLine.arguments.contains("--explore")
+/// --ambulance: Ambulance Dash on the 🎮 menu. Off by default until Ahmad has tried it on the real bar.
+let kAmbulance = CommandLine.arguments.contains("--ambulance")
 
 /// --probe-touches: every 15 s for 3 minutes, log what each way of hearing touches on the Touch Bar has heard
 /// (BarTouchWatch: hid, mt, idle). Moments must never take the bar while anyone is touching it.
@@ -333,6 +341,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     private var lastModeSwitch = Date.distantPast
     /// The game menu (--games). Mug Run picked from it plays in the 🎮 bar itself until the ‹, a mode switch or ✕.
     private var gameMenu: GameMenuView?
+    /// The helix waits kIdleSeconds from here too (a pomodoro or a game just ended): not a touch of hers.
+    private var idleClockFrom = Date()
+    /// The display is asleep: nothing full-bar runs (a piano's audio engine included).
+    private var displayAsleep = false
+    /// The last tick a plane's bar was still on screen (how long her note was really there).
+    private var planeSeenUntil = Date.distantPast
+    /// A pomodoro break is on (--explore: the pomodoro bar then offers the breathing coach).
+    private var breakShown = false
     private var playingMugRun = false
     /// The game that has the whole bar (--games), its view, its width and when it came up.
     private var fullGame: GameKind?
@@ -378,7 +394,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     /// When she last touched anything on the bar: the idle screen waits for kIdleSeconds of nothing.
     private var lastInteraction = Date()
     private var idleHeldBackLogged = false
-    private var visibleModes: [Mode] { Mode.allCases.filter { (kGame || $0 != .game) && (kQuiz || $0 != .quiz) } }
+    private var visibleModes: [Mode] {
+        Mode.allCases.filter { (kGame || $0 != .game) && (kQuiz || $0 != .quiz) && (kExplore || $0 != .explore) }
+    }
     private var quizBar: QuizBar?
     private var greetField: NSTextField?
 
@@ -431,7 +449,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             }
             notes.onNew = { [weak self] _ in self?.noteArrived() }
         }
-        if kHeadphones || kBop {
+        if kHeadphones || kBop || kMoments {
             audio.onHeadphones = { [weak self] on, _ in self?.headphonesChanged(on) }
             audio.onSound = { [weak self] _ in self?.updateDoctor() }      // she starts or stops bopping at once
             audio.start()                                  // event-driven CoreAudio listeners: nothing runs while nothing changes
@@ -443,7 +461,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
                 fakeHeadphonesTimer = t
             }
         }
-        if kMoments { startMoments() }
+        if kAmbulance { GameKind.enabled.insert(.ambulance) }
+        if kExplore { GameKind.enabled.formUnion(GameKind.explore) }
+        if kMoments && !kProbeTouches { startMoments() }
         if kProbeTouches {
             barTouches.start(probe: true)
             var reports = 0
@@ -455,6 +475,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             }
             RunLoop.main.add(t, forMode: .common)
             probeTimer = t
+            if kMoments { startMoments() }
         }
         if kTransition { ModeTransitionView.duration *= kTransitionSlow }
         if kDisco && kDiscoNow {
@@ -655,6 +676,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         for (name, asleep) in [(NSWorkspace.screensDidSleepNotification, true), (NSWorkspace.screensDidWakeNotification, false)] {
             NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 self?.doctorPill?.director.paused = asleep
+                self?.displayAsleep = asleep
+                self?.syncMascot()
             }
         }
 
@@ -797,6 +820,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     private func items(for m: Mode) -> [NSTouchBarItem.Identifier] {
         switch m {
         case .study:
+            if kExplore && pomo.isRunning && pomo.phase == .rest {     // a break: the breathing coach is one tap away
+                return [kModeItem, .fixedSpaceSmall, kPomoBar, .fixedSpaceSmall, kBreatheItem, .flexibleSpace, kCloseItem]
+            }
             return [kModeItem, .fixedSpaceSmall, kPomoBar, .flexibleSpace, kCloseItem]
         case .horizon:
             return [kModeItem, .fixedSpaceSmall, kHorizonItem, .flexibleSpace, kCloseItem]
@@ -811,6 +837,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             guard kGames else { return [kModeItem, .fixedSpaceSmall, kGameItem, .flexibleSpace, kCloseItem] }
             return playingMugRun ? [kModeItem, .fixedSpaceSmall, kGameBackItem, kGameItem, .flexibleSpace, kCloseItem]
                                  : [kModeItem, .fixedSpaceSmall, kGameMenuItem, .flexibleSpace, kCloseItem]
+        case .explore:
+            return [kModeItem, .fixedSpaceSmall, kExploreMenuItem, .flexibleSpace, kCloseItem]
         case .quiz:
             return [kModeItem, .fixedSpaceSmall, kQuizItem, .flexibleSpace, kCloseItem]
         }
@@ -859,7 +887,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         // the game's clock runs only while its bar is what she is looking at (leaving abandons a run)
         gameView?.paused = !(live && mode == .game && (!kGames || playingMugRun))
         // a full-bar game ticks only while it has the bar
-        fullGameView?.paused = !(isPresented && fullGame != nil && !showingGreeting && !showingIdle && !showingDisco && showingMoment == nil)
+        fullGameView?.paused = !(isPresented && fullGame != nil && !showingGreeting && !showingIdle && !showingDisco && showingMoment == nil
+                                 && !displayAsleep)
         // the helix turns only while the idle screen is up
         helixView?.paused = !(isPresented && showingIdle)
     }
@@ -929,6 +958,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             forName: NSNotification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in self?.screenLocked = true }
         DistributedNotificationCenter.default().addObserver(
             forName: NSNotification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in self?.screenLocked = false }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self?.barTouches.restartAfterWake() }
+        }
         if let k = kMomentNow { DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in self?.momentNow(k) } }
         Log.write("moments: on (\(secretWords.words.count) secret words)")
     }
@@ -962,6 +994,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         guard momentAvailable(r) else { Log.write("moments: \(r.key) is not in this build"); return }
         if let last = momentLastPlayed[r.key], Date().timeIntervalSince(last) < r.cooldown {
             Log.write("moments: \(r.key) skipped (played \(Int(Date().timeIntervalSince(last))) s ago)")
+            if case .snap = r { snapImage = nil }
             return
         }
         if showingMoment?.key == r.key || momentQueue.contains(where: { $0.request.key == r.key }) { return }
@@ -975,35 +1008,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         let now = Date()
         momentQueue.removeAll { item in
             let late = now.timeIntervalSince(item.since) > item.request.patience
-            if late { Log.write("moments: \(item.request.key) dropped (waited too long)") }
+            if late {
+                Log.write("moments: \(item.request.key) dropped (waited too long)")
+                if case .snap = item.request { snapImage = nil }
+            }
             return late
         }
-        guard showingMoment == nil, let next = momentQueue.first else { return }
-        if let why = momentBlocker() {
-            let tag = next.request.key + why
-            if momentWaitLogged != tag { momentWaitLogged = tag; Log.write("moments: \(next.request.key) waits (\(why))") }
+        guard showingMoment == nil, !momentQueue.isEmpty else { return }
+        // her own actions first, then the order they came in; a waiting one never holds back one that may play
+        let order = momentQueue.indices.sorted {
+            (momentQueue[$0].request.isHerAction ? 0 : 1, $0) < (momentQueue[$1].request.isHerAction ? 0 : 1, $1)
+        }
+        guard let i = order.first(where: { momentBlocker(for: momentQueue[$0].request) == nil }) else {
+            let head = momentQueue[order[0]]
+            if let why = momentBlocker(for: head.request) {
+                let tag = head.request.key + why
+                if momentWaitLogged != tag { momentWaitLogged = tag; Log.write("moments: \(head.request.key) waits (\(why))") }
+            }
             return
         }
         momentWaitLogged = nil
-        momentQueue.removeFirst()
+        let next = momentQueue.remove(at: i)
         playMoment(next.request)
     }
 
     /// Why a moment must not take the bar right now (nil: it may). Her bar is hers first.
-    private func momentBlocker() -> String? {
+    private func momentBlocker(for r: MomentRequest) -> String? {
         if showingGreeting { return "the greeting" }
         if showingDisco { return "the disco" }
         if fullGame != nil { return "a game on the whole bar" }
         if gameView?.engine.phase == .running { return "a Mug Run" }
         if kTransition && transitionView.isPlaying { return "a mode switch" }
-        if CGDisplayIsAsleep(CGMainDisplayID()) != 0 { return "the screen is asleep" }
-        if screenLocked { return "the screen is locked" }
+        if !Self.builtInDisplayOn() { return "the lid is closed or the screen is asleep" }
+        // asked each time: a launch on the lock screen gets no lock notification
+        if screenLocked || Self.screenIsLocked() { return "the screen is locked" }
         if barTouches.secondsSinceTouch() < 4 { return "the bar is being touched" }
-        if isPresented && fullBar?.isVisible == true && !showingIdle && Date().timeIntervalSince(lastInteraction) < 10 {
+        // her bar, or the helix she just woke, in use
+        if isPresented && fullBar?.isVisible == true && Date().timeIntervalSince(lastInteraction) < 10 {
             return "she is using her bar"
         }
         if callCamera.cameraOn { return "a camera is on" }
+        guard !r.isHerAction else { return nil }       // a screenshot, a word, the charger: it answers her now
+        if case .codeBlue = r, let idle = BarTouchWatch.hidIdle(), idle > 120 { return "nobody is at the Mac" }
+        guard !r.isUrgent else { return nil }          // the battery's cable, the New Year countdown
+        if audio.soundPlaying { return "something is playing" }   // music, a video, a call
+        if Date().timeIntervalSince(lastKeyAt) < 3 { return "she is typing" }
+        if let idle = BarTouchWatch.hidIdle(), idle > 120 { return "nobody is at the Mac" }
         return nil
+    }
+
+    /// The Mac's own screen, on and awake (closed lid with an external screen: off, and so is the Touch Bar).
+    static func builtInDisplayOn() -> Bool {
+        var ids = [CGDirectDisplayID](repeating: 0, count: 8)
+        var n: UInt32 = 0
+        guard CGGetOnlineDisplayList(8, &ids, &n) == .success else { return CGDisplayIsAsleep(CGMainDisplayID()) == 0 }
+        for id in ids.prefix(Int(n)) where CGDisplayIsBuiltin(id) != 0 {
+            return CGDisplayIsAsleep(id) == 0 && (CGDisplayIsActive(id) != 0 || CGDisplayIsInMirrorSet(id) != 0)
+        }
+        return false
+    }
+
+    static func screenIsLocked() -> Bool {
+        guard let d = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+        return (d["CGSSessionScreenIsLocked"] as? Bool) ?? false
     }
 
     private func playMoment(_ r: MomentRequest) {
@@ -1011,6 +1078,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         showingIdle = false
         showingMoment = r
         momentStartedAt = Date()
+        planeSeenUntil = Date()
         momentLastPlayed[r.key] = Date()
         if let day = r.specialDay { UserDefaults.standard.set(Self.dayStamp(), forKey: "moments.celebrated.\(day.rawValue)") }
         Log.write("moments: \(r.key) plays (the bar was \(momentReturn.rawValue))")
@@ -1028,8 +1096,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         v?.stop()
         Log.write("moments: \(r.key) over (\(why); \(v?.framesDrawn ?? 0) frames at \(Int(v?.bounds.width ?? 0)) pt)")
         // her note counts as read only if the real plane got to unroll it (the letter lands at 3.8 s) and drew it
-        if case .plane(nil) = r, kNotes, Date().timeIntervalSince(momentStartedAt) >= 4.5, (v?.framesDrawn ?? 0) > 30 {
-            notes.markShown()
+        if case .plane(nil) = r, kNotes {
+            // on screen until now for a tap or its end, until the last tick that saw it for anything else (the system's X)
+            let seen = (why == "a tap" || why == "done" ? Date() : min(Date(), planeSeenUntil)).timeIntervalSince(momentStartedAt)
+            let flown = (v as? PlaneNoteScene)?.message
+            if seen >= 5.5, (v?.framesDrawn ?? 0) > 30, flown != nil, flown == notes.pending { notes.markShown() }
+            if kMoments, notes.pending != nil, notes.shownCount == 0, !momentQueue.contains(where: { $0.request.key == "plane" }) {
+                momentQueue.append((.plane(test: nil), Date()))           // a newer note, or the same one unread: its own plane
+            }
         }
         if case .snap = r { snapImage = nil }
         guard restore else { syncMascot(); return }
@@ -1053,6 +1127,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     /// On the tick: a moment whose bar the system took away is let go, none outstays 40 s, and the queue moves on.
     private func checkMoment() {
         guard showingMoment != nil else { tryMoments(); return }
+        if fullBar?.isVisible == true { planeSeenUntil = Date() }
         let age = Date().timeIntervalSince(momentStartedAt)
         if age > 2, fullBar?.isVisible != true {
             endMoment(why: "the bar was put away", restore: false)
@@ -1087,13 +1162,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             momentQueue.removeAll { if case .codeBlue = $0.request { return true }; return false }   // plugged in: no cable
         }
         for r in PowerWatch.moments(old: old, new: new, codeBlueArmed: codeBlueArmed) {
-            if case .codeBlue = r { codeBlueArmed = false }
             Log.write("moments: power: \(r.key) at \(new.percent)%")
             requestMoment(r)
         }
     }
 
     private func snapArrived(_ img: CGImage) {
+        let wanted = { if case .snap = self.showingMoment { return true }; return self.momentQueue.contains { $0.request.key == "snap" } }()
+        guard wanted else { return }
         snapImage = img
         if case .snap = showingMoment { (momentView as? ShowsImage)?.show(image: img) }
         Log.write("snap: the picture arrived")
@@ -1121,10 +1197,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     /// She picked a game on the menu: Mug Run plays right there, the others take over the whole bar.
     private func startGame(_ k: GameKind, demo: Bool = false) {
         touch()
-        guard isPresented, mode == .game, !showingGreeting, !showingIdle, !showingDisco, fullGame == nil else { return }
+        guard isPresented, !showingGreeting, !showingIdle, !showingDisco, fullGame == nil, showingMoment == nil else { return }
+        guard k.fullBar || mode == .game else { return }   // Mug Run plays in the 🎮 bar only
         if !demo {                                     // the self-test leaves her NEW badges and last game alone
             k.markOpened()
-            GameKind.last = k
+            if k.shelf == .games { GameKind.last = k }
         }
         NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
         if !k.fullBar {
@@ -1187,6 +1264,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         mode = demoReturnMode
     }
 
+    /// The 🫁 beside the pomodoro during a break: the breathing coach on the whole bar.
+    @objc private func breatheTapped() {
+        Log.write("breathe: opened from the break")
+        startGame(.breathe)
+    }
+
+    /// --explore: the pomodoro bar shows the 🫁 while a break is on (checked on the tick).
+    private func checkBreak() {
+        let now = pomo.isRunning && pomo.phase == .rest
+        guard now != breakShown else { return }
+        breakShown = now
+        guard isPresented, mode == .study, !showingGreeting, !showingIdle, !showingDisco, fullGame == nil, showingMoment == nil,
+              !(kTransition && transitionView.isPlaying) else { return }
+        fullBar?.defaultItemIdentifiers = items(for: .study)
+    }
+
     /// The ‹ beside Mug Run: back to the menu.
     private func backToGameMenu() {
         touch()
@@ -1214,6 +1307,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
 
     /// The system's X (where esc lives) closes a full-bar game behind our back: a game must not tick on, unseen.
     private func checkFullGame() {
+        if fullGame == .piano, Date().timeIntervalSince(lastInteraction) > 180 {
+            leaveFullGame(reopen: fullBar?.isVisible == true, why: "the piano sat idle for 3 minutes")   // its audio stops
+            return
+        }
         guard let k = fullGame, Date().timeIntervalSince(fullGameSince) > 3, fullBar?.isVisible != true else { return }
         Log.write("games: \(k.key) is not on screen any more")
         leaveFullGame(reopen: false, why: "the bar was put away")
@@ -1285,9 +1382,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             return
         }
         if kMoments {
-            if case .screenshot(let n, let clip) = e.kind { screenshots.shortcut(n, toClipboard: clip); return }
+            if case .screenshot(let n, let clip) = e.kind {
+                if momentAvailable(.snap) { screenshots.shortcut(n, toClipboard: clip) }
+                return
+            }
             // the word being typed lives only in the matcher, until it ends; nothing of it is logged
-            if !e.isRepeat, let w = secretWords.key(e.kind), let show = secretWordShow(for: w) { requestMoment(.word(show)) }
+            if !e.isRepeat || e.kind == .backspace, let w = secretWords.key(e.kind), let show = secretWordShow(for: w) {
+                requestMoment(.word(show))
+            }
         }
         let typed = e.printable || e.kind == .backspace || e.kind == .enter
         if typed {
@@ -1541,6 +1643,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             DispatchQueue.main.async { d.play { [weak self] in self?.endDisco() } }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.fitDisco(d) }
 
+        case kExploreMenuItem:
+            let v = GameMenuView()
+            v.shelf = .explore
+            v.translatesAutoresizingMaskIntoConstraints = false
+            let w = min(max(transitionRoom, GameMenuView.preferredWidth), 410)
+            v.widthAnchor.constraint(equalToConstant: w).isActive = true
+            v.heightAnchor.constraint(equalToConstant: 30).isActive = true
+            v.onTouch = { [weak self] in self?.touch() }
+            v.onPick = { [weak self] k in self?.startGame(k) }
+            item.view = v
+
+        case kBreatheItem:
+            let b = NSButton(title: "🫁", target: self, action: #selector(breatheTapped))
+            b.bezelColor = NSColor(srgbRed: 0.20, green: 0.55, blue: 0.52, alpha: 1)
+            b.font = .systemFont(ofSize: 15)
+            item.view = b
+
         case kGameMenuItem:
             let v = GameMenuView()
             v.translatesAutoresizingMaskIntoConstraints = false
@@ -1780,6 +1899,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             v.translatesAutoresizingMaskIntoConstraints = false
             v.widthAnchor.constraint(equalToConstant: SkyView.preferredWidth).isActive = true
             v.heightAnchor.constraint(equalToConstant: 30).isActive = true
+            if kExplore { v.onOpen = { [weak self] in self?.startGame(.twoCities) } }   // the whole bar: both cities live
             skyView = v
             item.view = v
 
@@ -1827,8 +1947,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     /// The bar has been open and untouched for a while, with nothing running: let it settle into the helix.
     private func checkIdle() {
         guard kIdleHelix, isPresented, !showingGreeting, !showingIdle, !showingDisco, showingMoment == nil else { return }
-        guard !pomo.isRunning, gameView?.engine.phase != .running, fullGame == nil else { touch(); return }
-        guard Date().timeIntervalSince(lastInteraction) >= kIdleSeconds else { return }
+        guard !pomo.isRunning, gameView?.engine.phase != .running, fullGame == nil else { idleClockFrom = Date(); return }
+        guard Date().timeIntervalSince(max(lastInteraction, idleClockFrom)) >= kIdleSeconds else { return }
         // isPresented goes stale when the SYSTEM closes the bar (its close box, another app...). The helix must
         // never pop a bar back up that she has put away, so it also needs the bar to really be on screen.
         guard fullBar?.isVisible == true else {
@@ -1851,7 +1971,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
 
     private func onTick() {
         checkIdle()
-        if kGames { checkFullGame() }
+        checkFullGame()
+        if kExplore { checkBreak() }
         if kMoments {
             checkMoment()
             if SpecialDay.countdownStarts(Date()) {

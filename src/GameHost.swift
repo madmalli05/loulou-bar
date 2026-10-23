@@ -31,23 +31,27 @@ typealias BarGameView = NSView & BarGame
 func gameWiringProblem(_ v: BarGameView) -> String? { tapViewWiringProblem(v) }
 
 extension GameKind {
-    /// The games this build can play (the menu shows only these).
-    static var playable: [GameKind] { allCases.filter { $0 == .mugRun || $0.isBuilt } }
-
-    /// A full-bar game whose view is in this build.
-    var isBuilt: Bool {
-        switch self {
-        case .germs, .labSort, .memory: return true
-        case .mugRun: return false
-        }
+    /// The games this build can play (the 🎮 menu shows only these).
+    static var playable: [GameKind] { playable(.games) }
+    /// A shelf's tiles: its kinds this run enables and this build has.
+    static func playable(_ shelf: GameShelf) -> [GameKind] {
+        (shelf == .games ? games : explore).filter { enabled.contains($0) && ($0 == .mugRun || $0.isBuilt) }
     }
 
-    /// A fresh view for a full-bar game (nil for Mug Run, which plays in the 🎮 bar itself).
+    /// A full-bar view this build has.
+    var isBuilt: Bool { self != .mugRun }
+
+    /// A fresh full-bar view (nil for Mug Run, which plays in the 🎮 bar itself), made with its plain init().
     func makeView() -> BarGameView? {
         switch self {
         case .germs: return GermSmashView()
         case .labSort: return LabSortView()
         case .memory: return MemoryView()
+        case .ambulance: return AmbulanceView()
+        case .anatomy: return AnatomyView()
+        case .piano: return PianoView()
+        case .breathe: return BreatheView()
+        case .twoCities: return TwoCitiesView()
         case .mugRun: return nil
         }
     }

@@ -33,6 +33,25 @@ enum MomentRequest: Equatable {
         }
     }
 
+    /// It answers something she just did (a screenshot, a word, the charger): it plays at once, even over music or
+    /// typing. The others (Ahmad's plane, 100%, 5%, special days) wait until she is not busy.
+    var isHerAction: Bool {
+        switch self {
+        case .snap, .word, .surge: return true
+        default: return false
+        }
+    }
+
+    /// It cannot wait for her to be less busy: the cable (the battery is about to die) and the New Year countdown (on
+    /// the clock). Only the hard rules hold these back (the bar touched, a call, the lock screen, the lid).
+    var isUrgent: Bool {
+        switch self {
+        case .codeBlue: return true
+        case .newYear(_, let countdown): return countdown
+        default: return false
+        }
+    }
+
     /// The special day it celebrates (played once that day).
     var specialDay: SpecialDay? {
         switch self {
@@ -50,7 +69,7 @@ enum MomentRequest: Equatable {
         case .snap: return 4                                   // it answers what she just did
         case .surge: return 8
         case .fullCharge: return 15 * 60
-        case .codeBlue: return 30 * 60
+        case .codeBlue: return 10 * 60                        // and asked again while she stays below 7%
         case .word: return 3
         case .independence, .birthday: return 4 * 3600
         case .newYear(_, let countdown): return countdown ? 2 : 4 * 3600
@@ -64,7 +83,7 @@ enum MomentRequest: Equatable {
         case .snap: return 20
         case .surge: return 60
         case .fullCharge: return 3600
-        case .codeBlue: return 30 * 60
+        case .codeBlue: return 10 * 60                        // and asked again while she stays below 7%
         case .word: return 10 * 60
         case .independence, .birthday, .newYear: return 12 * 3600
         }
@@ -104,7 +123,8 @@ final class PowerWatch {
         guard let old else { return out }
         if new.onAC && !old.onAC { out.append(.surge) }
         if new.onAC && new.percent >= 100 && old.percent < 100 { out.append(.fullCharge) }
-        if !new.onAC && new.percent <= 5 && codeBlueArmed { out.append(.codeBlue(percent: new.percent)) }
+        // below 7%, unplugged: the cable, on every change while it lasts (the 10-minute cooldown spaces them out)
+        if !new.onAC && new.percent < 7 && codeBlueArmed { out.append(.codeBlue(percent: new.percent)) }
         return out
     }
 }
@@ -122,9 +142,14 @@ final class ScreenshotWatch {
     private var shotSeen = false
     private var toClipboard = false
     private var pasteCount = 0
-    private var known: Set<String> = []
     private var poll: Timer?
-    private var folderErrorLogged = false
+    private var generation = 0
+    /// Folder listings and picture decoding happen here, never on the main thread: the first read of a protected
+    /// folder (the Desktop) blocks behind macOS's permission prompt, and the app must not freeze meanwhile.
+    private let io = DispatchQueue(label: "ca.loulou.touchbar.screenshots")
+    private var known: Set<String> = []          // io queue only
+    private var looking = false                  // a folder look is under way (main thread)
+    private var folderErrorLogged = false        // io queue only
 
     /// Where macOS saves screenshots (her choice in the screenshot toolbar; the Desktop by default).
     static var folder: URL {
@@ -136,11 +161,14 @@ final class ScreenshotWatch {
 
     /// A screenshot shortcut (⌘⇧3/4/5, ⌃ for the clipboard).
     func shortcut(_ n: Int, toClipboard clip: Bool) {
+        generation += 1
+        let gen = generation
         pendingSince = Date()
         shotSeen = false
         toClipboard = clip
         pasteCount = NSPasteboard.general.changeCount
-        known = Set(listing())
+        looking = false
+        if !clip { io.async { [weak self] in self?.known = Set(self?.listing() ?? []) ; _ = gen } }
         if n == 3 { shot() }                         // the whole screen is taken the moment the keys go down
         poll?.invalidate()
         let t = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in self?.check() }
@@ -154,7 +182,7 @@ final class ScreenshotWatch {
         onShot?()
     }
 
-    private func finish() { poll?.invalidate(); poll = nil; pendingSince = nil }
+    private func finish() { poll?.invalidate(); poll = nil; pendingSince = nil; generation += 1 }
 
     private func check() {
         guard let since = pendingSince else { finish(); return }
@@ -162,20 +190,41 @@ final class ScreenshotWatch {
         if Date().timeIntervalSince(since) > 60 { finish(); return }
         if toClipboard {
             let pb = NSPasteboard.general
-            if pb.changeCount != pasteCount {
-                pasteCount = pb.changeCount
-                if let img = NSImage(pasteboard: pb), let cg = Self.downscale(img) { shot(); onImage?(cg); finish() }
+            guard pb.changeCount != pasteCount else { return }
+            pasteCount = pb.changeCount
+            // the bytes here, the decoding off the main thread
+            guard let data = pb.data(forType: .png) ?? pb.data(forType: .tiff) else { return }
+            let gen = generation
+            io.async { [weak self] in
+                let cg = Self.downscale(data: data)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, gen == self.generation else { return }
+                    self.shot()
+                    if let cg { self.onImage?(cg) }
+                    self.finish()
+                }
             }
             return
         }
         if !shotSeen && Self.thumbnailShowing() { shot() }
-        // the file (after the thumbnail, ~5 s later, unless she clicked it or turned thumbnails off)
-        let now = listing()
-        if let new = now.first(where: { !known.contains($0) && Self.isImage($0) }) {
-            shot()
-            let url = Self.folder.appendingPathComponent(new)
-            if let cg = Self.downscale(url: url) { onImage?(cg) }
-            finish()
+        // the file (after the thumbnail, ~5 s later, unless she clicked it or turned thumbnails off), looked for off
+        // the main thread, one look at a time
+        guard !looking else { return }
+        looking = true
+        let gen = generation
+        io.async { [weak self] in
+            guard let self else { return }
+            let now = self.listing()
+            let new = now.first { !self.known.contains($0) && Self.isImage($0) }
+            let cg = new.flatMap { Self.downscale(url: Self.folder.appendingPathComponent($0)) }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.looking = false
+                guard gen == self.generation, new != nil else { return }
+                self.shot()
+                if let cg { self.onImage?(cg) }
+                self.finish()
+            }
         }
     }
 
@@ -210,8 +259,8 @@ final class ScreenshotWatch {
         return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
     }
 
-    static func downscale(_ img: NSImage) -> CGImage? {
-        guard let data = img.tiffRepresentation, let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+    static func downscale(data: Data) -> CGImage? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 2000]
         return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
     }

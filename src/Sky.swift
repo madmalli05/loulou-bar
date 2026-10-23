@@ -100,6 +100,8 @@ final class SkyView: NSButton {
     var now: () -> Date = { Date() }
     /// Tap to peek at both clock times for a few seconds.
     var showTimes = false
+    /// When set, a tap opens Two Cities on the whole bar instead (which shows the times, and much more).
+    var onOpen: (() -> Void)?
 
     private var peekWork: DispatchWorkItem?
     private var lastMinute = -1
@@ -121,6 +123,7 @@ final class SkyView: NSButton {
     }
 
     @objc private func peek() {
+        if let open = onOpen { open(); return }
         showTimes = true
         needsDisplay = true
         peekWork?.cancel()

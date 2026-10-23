@@ -12,9 +12,20 @@ import Cocoa
 // Everything is TOP-DOWN (y grows downward), like every view on the bar.
 // ===========================================================================
 
+/// The two tile menus: the games (🎮) and the things to explore (✨).
+enum GameShelf { case games, explore }
+
 enum GameKind: Int, CaseIterable {
     // fixed numbers: GameKind.last is saved as one (2 was Heartbeat, removed in v1.38.1)
-    case mugRun = 0, germs = 1, labSort = 3, memory = 4
+    case mugRun = 0, germs = 1, labSort = 3, memory = 4, ambulance = 5
+    case anatomy = 6, piano = 7, breathe = 8, twoCities = 9
+
+    static let games: [GameKind] = [.mugRun, .germs, .labSort, .memory, .ambulance]
+    static let explore: [GameKind] = [.anatomy, .piano, .breathe, .twoCities]
+    var shelf: GameShelf { GameKind.explore.contains(self) ? .explore : .games }
+
+    /// What this run shows (main.swift adds the ones its flags turn on); the tiles of a shelf are its kinds in here.
+    static var enabled: Set<GameKind> = [.mugRun, .germs, .labSort, .memory]
 
     var name: String {
         switch self {
@@ -22,11 +33,16 @@ enum GameKind: Int, CaseIterable {
         case .germs:     return "Germ Smash"
         case .labSort:   return "Lab Sort"
         case .memory:    return "Memory"
+        case .ambulance: return "Ambulance"
+        case .anatomy:   return "Anatomy"
+        case .piano:     return "Piano"
+        case .breathe:   return "Breathe"
+        case .twoCities: return "Two Cities"
         }
     }
 
     /// What its tile says when the full name does not fit at a readable size.
-    var tileName: String { self == .germs ? "Germs" : name }
+    var tileName: String { self == .germs ? "Germs" : self == .ambulance ? "Dash" : name }
 
     /// For the log and the UserDefaults keys.
     var key: String {
@@ -35,6 +51,11 @@ enum GameKind: Int, CaseIterable {
         case .germs:     return "germs"
         case .labSort:   return "labsort"
         case .memory:    return "memory"
+        case .ambulance: return "ambulance"
+        case .anatomy:   return "anatomy"
+        case .piano:     return "piano"
+        case .breathe:   return "breathe"
+        case .twoCities: return "twocities"
         }
     }
 
@@ -45,6 +66,11 @@ enum GameKind: Int, CaseIterable {
         case .germs:     return "🦠"
         case .labSort:   return "🧪"
         case .memory:    return "🧠"
+        case .ambulance: return "🚑"
+        case .anatomy:   return "🫀"
+        case .piano:     return "🎹"
+        case .breathe:   return "🫁"
+        case .twoCities: return "🌍"
         }
     }
 
@@ -55,6 +81,11 @@ enum GameKind: Int, CaseIterable {
         case .germs:     return NSColor(srgbRed: 0.42, green: 0.90, blue: 0.38, alpha: 1)
         case .labSort:   return NSColor(srgbRed: 0.30, green: 0.82, blue: 1.00, alpha: 1)
         case .memory:    return NSColor(srgbRed: 0.78, green: 0.50, blue: 1.00, alpha: 1)
+        case .ambulance: return NSColor(srgbRed: 1.00, green: 0.36, blue: 0.36, alpha: 1)
+        case .anatomy:   return NSColor(srgbRed: 1.00, green: 0.45, blue: 0.55, alpha: 1)
+        case .piano:     return NSColor(srgbRed: 1.00, green: 0.84, blue: 0.40, alpha: 1)
+        case .breathe:   return NSColor(srgbRed: 0.45, green: 0.90, blue: 0.85, alpha: 1)
+        case .twoCities: return NSColor(srgbRed: 0.45, green: 0.65, blue: 1.00, alpha: 1)
         }
     }
 
@@ -69,6 +100,11 @@ enum GameKind: Int, CaseIterable {
         case .germs:     let b = d.integer(forKey: "game.germs.best"); return b > 0 ? "best \(b)" : nil
         case .labSort:   let l = d.integer(forKey: "game.labsort.level"); return l > 1 ? "level \(l)" : nil
         case .memory:    let b = d.integer(forKey: "game.memory.best"); return b > 0 ? "round \(b)" : nil
+        case .ambulance: let b = d.integer(forKey: AmbulanceView.bestKey); return b > 0 ? "best \(b)" : nil
+        case .anatomy:
+            let n = (d.array(forKey: "anatomy.done") ?? []).count
+            return n > 0 ? "\(n) explored" : nil
+        case .piano, .breathe, .twoCities: return nil
         }
     }
 
@@ -96,8 +132,8 @@ struct GameMenuState: Equatable {
     var pressed: Int?
     var flash: CGFloat = 0
 
-    static func current() -> GameMenuState {
-        GameMenuState(tiles: GameKind.playable.map { Tile(kind: $0, progress: $0.progress, isNew: !$0.opened) },
+    static func current(_ shelf: GameShelf = .games) -> GameMenuState {
+        GameMenuState(tiles: GameKind.playable(shelf).map { Tile(kind: $0, progress: $0.progress, isNew: !$0.opened) },
                       last: GameKind.last, pressed: nil)
     }
 }
@@ -108,6 +144,8 @@ final class GameMenuView: NSButton {
     static let preferredWidth: CGFloat = 374
 
     var shown = GameMenuState.current() { didSet { needsDisplay = true } }
+    /// Which menu it is (the games, or the things to explore).
+    var shelf: GameShelf = .games { didSet { reload() } }
     /// She picked a game (after the tile's flash).
     var onPick: ((GameKind) -> Void)?
     /// Told about every tap (the bar's idle clock).
@@ -134,7 +172,7 @@ final class GameMenuView: NSButton {
     deinit { flashTimer?.invalidate() }
 
     /// Reads the tiles afresh (a best score from the game she just left).
-    func reload() { shown = GameMenuState.current() }
+    func reload() { shown = GameMenuState.current(shelf) }
 
     // MARK: Input (the action fires on RELEASE on the real bar; the position comes from the event)
 
@@ -351,7 +389,7 @@ enum GameMenuArt {
                                  withAttributes: [.font: NSFont.systemFont(ofSize: 7.5, weight: .medium),
                                                   .foregroundColor: tint.blended(withFraction: 0.45, of: .white) ?? tint])
         } else {
-            ("tap to play" as NSString).draw(at: NSPoint(x: textX, y: r.minY + 14.5),
+            ((t.kind.shelf == .explore ? "tap to open" : "tap to play") as NSString).draw(at: NSPoint(x: textX, y: r.minY + 14.5),
                                              withAttributes: [.font: NSFont.systemFont(ofSize: 7.5, weight: .medium),
                                                               .foregroundColor: Palette.textDim])
         }
