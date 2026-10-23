@@ -6,8 +6,11 @@ import Cocoa
 // squints at its own flash, and the photo shoots out of the camera and skids to the middle of the bar. There it
 // DEVELOPS like a real one: dark grey-blue, warming through sepia, and then HER screenshot fades in. macOS writes the
 // file ~5 s after the shot, so the host passes it to show(image:) whenever it has it (before play() or during it);
-// it is cut ONCE to the photo's real pixels. With no image by `developTime` it develops into the mug's own selfie
-// instead. The picture holds ~2 s, the photo slides off to the right, and her bar comes back.
+// it is cut ONCE, into two renditions: the photo's own small crop and a copy as wide as the bar at 2x. A second after
+// it has developed, the photo SCANS: it zooms out into the whole bar, her screenshot as wide as the bar (much taller
+// than it), and pans from its top to its bottom like a photocopier's light bar sweeping across it, then shrinks back
+// into the photo. With no image by `developTime` it develops into the mug's own selfie instead (no scan); the picture
+// holds, the photo slides off to the right, and her bar comes back.
 //
 //   SnapTimeline  the timeline: pure, driven by advance(to:), knows when (and whether) the image came
 //   SnapArt       pure drawing: a timeline in, pixels out
@@ -25,14 +28,23 @@ final class SnapTimeline {
     static let ejectAt: Double = 0.30         // the photo leaves the camera...
     static let landAt: Double = 1.40          // ...and comes to rest in the middle
     /// No screenshot by then: the photo develops into the mug's selfie instead (a later screenshot is not shown).
-    static let developTime: Double = 5.5
+    /// macOS writes the file ~5 s after the shot, and the host needs a moment to find it.
+    static let developTime: Double = 7.0
     /// A screenshot that is already there still develops this long after the photo lands (dark, then sepia).
     static let minDevelop: Double = 1.4
     static let revealLength: Double = 1.1     // the picture fades in through the sepia
-    static let holdLength: Double = 2.0       // the finished photo, held
+    static let holdLength: Double = 2.0       // the finished selfie, held
     static let exitLength: Double = 0.7       // it slides off and the bar fades out
-    /// The longest it can run (no screenshot: the selfie develops at developTime).
-    static let maxDuration: Double = developTime + revealLength + holdLength + exitLength
+    // Her screenshot is scanned instead of only held:
+    static let scanHold: Double = 1.0         // developed in the photo for a moment first
+    static let zoomLength: Double = 0.5       // the photo zooms out into the whole bar (and back in after)
+    static let scanLength: Double = 3.5       // the pan from the top of her screen to the bottom
+    static let afterScan: Double = 0.3        // back in the photo, before it slides off
+    /// After the picture has faded in: the selfie's hold, or her screenshot's scan.
+    static let selfieTail: Double = holdLength + exitLength
+    static let scanTail: Double = scanHold + 2 * zoomLength + scanLength + afterScan + exitLength
+    /// The longest it can run: her screenshot arriving just before developTime, then the scan.
+    static let maxDuration: Double = developTime + revealLength + scanTail
 
     enum Picture { case none, screenshot, selfie }
 
@@ -45,12 +57,43 @@ final class SnapTimeline {
     private(set) var imageReady = false
     /// Scene time it came (nil: before play()).
     private(set) var imageCameAt: Double?
+    /// Its full-width rendition exists, so it can be scanned.
+    private(set) var scannable = false
 
     var onHaptic: ((Bool) -> Void)?
     var log: ((String) -> Void)?
 
-    /// When the show ends: decided by when the picture develops.
-    var length: Double { (revealStart ?? Self.developTime) + Self.revealLength + Self.holdLength + Self.exitLength }
+    /// Her screenshot is the picture, and it will be scanned.
+    var scans: Bool { picture == .screenshot && scannable }
+
+    /// When the show ends: decided by when the picture develops, and which one it is.
+    var length: Double { (revealStart ?? Self.developTime) + Self.revealLength + (scans ? Self.scanTail : Self.selfieTail) }
+
+    /// When the scan starts (nil: no scan).
+    var scanStart: Double? {
+        guard scans, let r = revealStart else { return nil }
+        return r + Self.revealLength + Self.scanHold
+    }
+
+    /// The scan this frame, or nil outside it: `zoom` 0 (the size of the photo) ... 1 (the whole bar), `pan` 0 (the top
+    /// of her screen at the bar) ... 1 (its bottom); 0.5 is the middle, which is what the photo shows.
+    var scan: (zoom: CGFloat, pan: CGFloat)? {
+        guard let s0 = scanStart else { return nil }
+        let u = t - s0, z = Self.zoomLength, n = Self.scanLength
+        guard u >= 0, u < 2 * z + n else { return nil }
+        if u < z { let e = SnapArt.smooth(u / z); return (e, 0.5 * (1 - e)) }
+        if u < z + n { return (1, Self.pan((u - z) / n)) }
+        let e = 1 - SnapArt.smooth((u - z - n) / z)
+        return (e, 0.5 + 0.5 * e)
+    }
+
+    /// An even pan with soft ends (a trapezoid of speed, 15% ramps): 0 ... 1.
+    static func pan(_ u: Double) -> CGFloat {
+        let a = 0.15, v = 1 / (1 - a), x = min(max(u, 0), 1)
+        if x < a { return CGFloat(0.5 * v * x * x / a) }
+        if x < 1 - a { return CGFloat(v * (x - a / 2)) }
+        return CGFloat(1 - 0.5 * v * (1 - x) * (1 - x) / a)
+    }
     var exitStart: Double { length - Self.exitLength }
     var finished: Bool { t >= length }
 
@@ -72,11 +115,14 @@ final class SnapTimeline {
         onHaptic?(true)
     }
 
-    /// Her screenshot came. `playing`: during the show (at the current `t`), else before it. Returns false when it is
-    /// too late (the selfie is already developing) or a second one: the first picture stays.
+    /// Her screenshot came. `playing`: during the show (at the current `t`), else before it; `scannable`: its full-width
+    /// rendition exists. Returns false when it is too late (the selfie is already developing) or a second one: the first
+    /// picture stays.
     @discardableResult
-    func screenshotCame(playing: Bool) -> Bool {
+    func screenshotCame(playing: Bool, scannable canScan: Bool = true) -> Bool {
         guard !imageReady else { return false }
+        if playing { guard revealStart == nil, t < Self.developTime else { return false } }
+        scannable = canScan
         if playing {
             guard revealStart == nil, t < Self.developTime else { return false }
             imageReady = true
@@ -100,6 +146,7 @@ final class SnapTimeline {
             choose(.selfie, from: Self.developTime)
             log?("snap: no screenshot by \(Self.developTime) s, the mug's selfie develops instead")
         }
+        if let s0 = scanStart, t < s0 && newT >= s0 { log?("snap: scanning her screenshot across the bar") }
         t = newT
     }
 }
@@ -293,8 +340,12 @@ enum SnapArt {
 
     // MARK: The whole bar
 
-    static func draw(_ s: SnapTimeline, photo: CGImage?, caption: String, decor: SnapDecor, in b: NSRect) {
-        guard let g = NSGraphicsContext.current?.cgContext else { return }
+    /// Draws the bar. Returns the size (pixels) of the slice of the full-width rendition it drew, if it drew one (the
+    /// preview checks it never draws the whole image).
+    @discardableResult
+    static func draw(_ s: SnapTimeline, photo: CGImage?, full: CGImage? = nil, caption: String, decor: SnapDecor, in b: NSRect) -> CGSize? {
+        guard let g = NSGraphicsContext.current?.cgContext else { return nil }
+        var slice: CGSize?
         let w = b.width, h = b.height, t = s.t
         g.saveGState()
         g.translateBy(x: b.minX, y: b.minY)
@@ -326,9 +377,12 @@ enum SnapArt {
         MascotArt.draw(pose, feet: feet, height: mugHeight)
 
         // the photo, and sparkles once her picture is in
-        if let place = photoPlace(s, width: w) {
+        if let scan = s.scan, let full {
+            // her screenshot, zoomed out of the photo into the whole bar and scanned top to bottom
+            slice = drawScan(zoom: scan.zoom, pan: scan.pan, photo: photo, full: full, width: w, height: h)
+        } else if let place = photoPlace(s, width: w) {
             drawPolaroid(s, photo: photo, caption: caption, at: place.centre, scale: place.scale, angle: place.angle)
-            if let r = s.revealStart, t >= r + SnapTimeline.revealLength, t < s.exitStart {
+            if let r = s.revealStart, t >= r + SnapTimeline.revealLength, t < (s.scanStart ?? s.exitStart) {
                 let age = CGFloat((t - r - SnapTimeline.revealLength).truncatingRemainder(dividingBy: 1.15))
                 let fs = frameSize
                 MascotArt.drawSparkles(age: age, feet: CGPoint(x: place.centre.x - fs.width / 2 - 4, y: place.centre.y + 11), scale: 1.0)
@@ -348,6 +402,98 @@ enum SnapArt {
             NSRect(x: 0, y: 0, width: w, height: h).fill()
         }
         g.restoreGState()
+        return slice
+    }
+
+    // MARK: The scan
+
+    /// The photo's picture area at rest, on the bar (before its tilt).
+    static func restPhotoRect(width w: CGFloat) -> NSRect {
+        let c = restCentre(width: w), fs = frameSize
+        return NSRect(x: c.x - fs.width / 2 + border, y: c.y - fs.height / 2 + border, width: photoSize.width, height: photoSize.height)
+    }
+
+    /// Where the scan shows her screen: the window it shows through (the photo's picture area at `zoom` 0, the whole bar
+    /// at 1) and where the whole screenshot lies (aspect-filled to that window, `pan` choosing which slice is in it).
+    static func scanPlace(zoom e: CGFloat, pan p: CGFloat, aspect a: CGFloat, width w: CGFloat, height h: CGFloat) -> (window: NSRect, image: NSRect) {
+        let r0 = restPhotoRect(width: w)
+        let r = NSRect(x: r0.minX * (1 - e), y: r0.minY * (1 - e), width: r0.width + (w - r0.width) * e, height: r0.height + (h - r0.height) * e)
+        let dw = max(r.width, r.height * a), dh = dw / a
+        return (r, NSRect(x: r.midX - dw / 2, y: r.minY - p * (dh - r.height), width: dw, height: dh))
+    }
+
+    /// The scan: the photo's frame falls away as it zooms out into the whole bar; her screenshot as wide as the bar
+    /// pans past a scanner's light bar at the reading edge, with a soft vignette. Only the slice in view is drawn: a
+    /// cropped piece of the full-width rendition (or, in the first frame or two of the zoom, when the window still holds
+    /// most of her screen, the photo's small crop). Returns the pixels of the slice drawn from the full rendition.
+    @discardableResult
+    static func drawScan(zoom e: CGFloat, pan p: CGFloat, photo: CGImage?, full: CGImage, width w: CGFloat, height h: CGFloat) -> CGSize? {
+        guard let g = NSGraphicsContext.current?.cgContext else { return nil }
+        let fw = CGFloat(full.width), fh = CGFloat(full.height)
+        let (r, img) = scanPlace(zoom: e, pan: p, aspect: fw / fh, width: w, height: h)
+        var drawn: CGSize?
+        g.saveGState()
+        // the photo's tilt straightens out as it grows (about the photo's own centre at rest)
+        let c = restCentre(width: w)
+        g.translateBy(x: c.x, y: c.y); g.rotate(by: restAngle * (1 - e)); g.translateBy(x: -c.x, y: -c.y)
+        if e < 1 {
+            // the white frame round it, falling away
+            let k = 1 - e
+            NSColor(srgbRed: 1, green: 0.995, blue: 0.98, alpha: k).setFill()
+            NSBezierPath(rect: NSRect(x: r.minX - border * k, y: r.minY - border * k, width: r.width + 2 * border * k,
+                                      height: r.height + (border + chin) * k)).fill()
+        }
+        g.saveGState()
+        g.clip(to: r)
+        g.interpolationQuality = .high
+        let src = CGRect(x: (r.minX - img.minX) / img.width * fw, y: (r.minY - img.minY) / img.height * fh,
+                         width: r.width / img.width * fw, height: r.height / img.height * fh)
+            .insetBy(dx: -1, dy: -1).integral.intersection(CGRect(x: 0, y: 0, width: fw, height: fh))
+        func put(_ im: CGImage, in d: NSRect) {
+            g.saveGState()
+            g.translateBy(x: d.minX, y: d.maxY); g.scaleBy(x: 1, y: -1)        // CGImage rows run bottom-up
+            g.draw(im, in: CGRect(x: 0, y: 0, width: d.width, height: d.height))
+            g.restoreGState()
+        }
+        if src.height > 0.45 * fh, let small = photo {
+            // the window still shows most of her screen: the photo's own crop is that, at the pixels it needs
+            let pa = CGFloat(small.width) / CGFloat(small.height), a = fw / fh
+            let cr = a < pa ? CGRect(x: 0, y: (1 - a / pa) / 2, width: 1, height: a / pa) : CGRect(x: (1 - pa / a) / 2, y: 0, width: pa / a, height: 1)
+            put(small, in: NSRect(x: img.minX + cr.minX * img.width, y: img.minY + cr.minY * img.height, width: cr.width * img.width, height: cr.height * img.height))
+        } else if !src.isEmpty, let piece = full.cropping(to: src) {
+            put(piece, in: NSRect(x: img.minX + src.minX / fw * img.width, y: img.minY + src.minY / fh * img.height,
+                                  width: src.width / fw * img.width, height: src.height / fh * img.height))
+            drawn = src.size
+        }
+        // the vignette and the scanner's light bar come up as it fills the bar
+        let v = SnapArt.smooth(Double((e - 0.6) / 0.4))
+        if v > 0 {
+            let dark = NSColor.black
+            let ends = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [dark.withAlphaComponent(0.5 * v).cgColor,
+                                  dark.withAlphaComponent(0).cgColor] as CFArray, locations: [0, 1])!
+            let reach = min(70, w * 0.08)
+            g.drawLinearGradient(ends, start: CGPoint(x: r.minX, y: 0), end: CGPoint(x: r.minX + reach, y: 0), options: [])
+            g.drawLinearGradient(ends, start: CGPoint(x: r.maxX, y: 0), end: CGPoint(x: r.maxX - reach, y: 0), options: [])
+            g.drawLinearGradient(ends, start: CGPoint(x: 0, y: r.minY), end: CGPoint(x: 0, y: r.minY + 3.5), options: [])
+            // the reading edge near the bottom: what is below it has not been read yet
+            let edge = r.minY + r.height * 0.84
+            dark.withAlphaComponent(0.22 * v).setFill()
+            NSRect(x: r.minX, y: edge + 0.6, width: r.width, height: r.maxY - edge).fill()
+            g.saveGState()
+            g.setBlendMode(.plusLighter)
+            let lamp = NSColor(srgbRed: 0.62, green: 0.95, blue: 1.0, alpha: 1)
+            let glow = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [lamp.withAlphaComponent(0).cgColor,
+                                  lamp.withAlphaComponent(0.20 * v).cgColor] as CFArray, locations: [0, 1])!
+            g.drawLinearGradient(glow, start: CGPoint(x: 0, y: edge - 8), end: CGPoint(x: 0, y: edge), options: [])
+            NSColor.white.withAlphaComponent(0.85 * v).setFill()
+            NSRect(x: r.minX, y: edge - 0.3, width: r.width, height: 0.9).fill()
+            lamp.withAlphaComponent(0.45 * v).setFill()
+            NSRect(x: r.minX, y: edge + 0.6, width: r.width, height: 0.8).fill()
+            g.restoreGState()
+        }
+        g.restoreGState()
+        g.restoreGState()
+        return drawn
     }
 
     /// White over the whole bar, fading as a wave that runs left to right (from the camera) in ~0.4 s.
@@ -503,6 +649,21 @@ enum SnapArt {
         return scaled(src, w: pixels.w, h: pixels.h)
     }
 
+    /// Her screenshot as wide as the bar at 2x (`pixelsWide`, never wider than it is): the scan's rendition, made ONCE
+    /// when it comes, in plain decoded pixels, so a frame only ever crops a slice out of it.
+    static func fullWidth(_ image: CGImage, pixelsWide: Int) -> CGImage? {
+        let iw = image.width, ih = image.height
+        guard iw >= 1, ih >= 1, pixelsWide >= 1 else { return nil }
+        let fw = min(pixelsWide, iw)
+        let fh = max(1, min(12_000, Int((CGFloat(fw) * CGFloat(ih) / CGFloat(iw)).rounded())))
+        var src = image
+        while src.width > fw * 3 {
+            guard let third = scaled(src, w: max(fw, src.width / 3), h: max(fh, src.height / 3)) else { break }
+            src = third
+        }
+        return scaled(src, w: fw, h: fh)
+    }
+
     private static func scaled(_ img: CGImage, w: Int, h: Int) -> CGImage? {
         guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
                                   space: CGColorSpace(name: CGColorSpace.sRGB)!,
@@ -550,7 +711,8 @@ final class SnapScene: NSButton, MomentScene {
 
     /// No screenshot by then (seconds into the show): it develops into the mug's selfie instead.
     static let developTime = SnapTimeline.developTime
-    /// The longest the show can run (the selfie case). With her screenshot it ends ~3.8 s after it appears.
+    /// The longest the show can run (her screenshot arriving just before developTime, then the scan). With the selfie it
+    /// ends at developTime + 3.8 s; with her screenshot, 7.6 s after it starts to appear.
     static let maxDuration = SnapTimeline.maxDuration
 
     let timeline = SnapTimeline()
@@ -570,8 +732,11 @@ final class SnapScene: NSButton, MomentScene {
     private var timer: Timer?
     private var startedAt: CFTimeInterval = 0
     private var done: (() -> Void)?
-    /// Her screenshot, already cut to the photo's pixels.
+    /// Her screenshot, already cut to the photo's pixels, and as wide as the bar at 2x (for the scan).
     private(set) var photo: CGImage?
+    private(set) var fullPhoto: CGImage?
+    /// The slice of `fullPhoto` the last frame drew (pixels), nil if none: the preview's proof it never draws it all.
+    private(set) var lastScanSlice: CGSize?
     private var caption = ""
     private var decor = SnapDecor()
 
@@ -598,9 +763,10 @@ final class SnapScene: NSButton, MomentScene {
 
     deinit { timer?.invalidate() }
 
-    /// Her screenshot (any size; nil is ignored). Call it whenever the file is there, before play() or during it: it
-    /// is cut to the photo's pixels here, once, and fades in as the photo develops. After `developTime` (the selfie is
-    /// developing) or a second time, it is not used.
+    /// Her screenshot (any size; the host hands it over up to ~2000 px wide; nil is ignored). Call it whenever the file is
+    /// there, before play() or during it, on the main thread: it is cut here, once, into the photo's small crop and a
+    /// copy as wide as the bar at 2x (size the view first), fades in as the photo develops and is then scanned across the
+    /// whole bar. After `developTime` (the selfie is developing) or a second time, it is not used.
     func show(image: CGImage?) {
         guard let image else { return }
         if isPlaying { timeline.advance(to: now() - startedAt) }
@@ -611,7 +777,8 @@ final class SnapScene: NSButton, MomentScene {
         }
         guard let cut = SnapArt.cut(image) else { log("snap: screenshot could not be read"); return }
         photo = cut
-        timeline.screenshotCame(playing: isPlaying)
+        fullPhoto = SnapArt.fullWidth(image, pixelsWide: Int((max(bounds.width, 100) * 2).rounded()))
+        timeline.screenshotCame(playing: isPlaying, scannable: fullPhoto != nil)
         if let at = timeline.imageCameAt { log(String(format: "snap: screenshot came at %.1f s", at)) }
         else { log("snap: screenshot ready before the flash") }
         needsDisplay = true
@@ -669,6 +836,6 @@ final class SnapScene: NSButton, MomentScene {
             NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: true)
         }
         if isPlaying { framesDrawn += 1 }
-        SnapArt.draw(timeline, photo: photo, caption: caption, decor: decor, in: bounds)
+        lastScanSlice = SnapArt.draw(timeline, photo: photo, full: fullPhoto, caption: caption, decor: decor, in: bounds)
     }
 }
