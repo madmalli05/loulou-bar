@@ -114,6 +114,18 @@ final class Rig {
     }
 }
 
+/// A song's place in the chip's list, by its name.
+func song(_ name: String) -> Int {
+    guard let i = PianoSong.all.firstIndex(where: { $0.name == name }) else { fatalError("no song called \(name)") }
+    return i
+}
+/// A song's .wav name: "Ala Dal’ouna" -> "ala-dalouna", "Frère Jacques" -> "frere-jacques".
+func slug(_ name: String) -> String {
+    name.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil).lowercased()
+        .replacingOccurrences(of: "’", with: "").replacingOccurrences(of: "'", with: "")
+        .split(separator: " ").joined(separator: "-")
+}
+
 // ============================================================ 1. the view as the app builds it
 print("the view, built as the app builds it (PianoView()):")
 do {
@@ -246,10 +258,10 @@ do {
     r.view.release(atX: kb.mug.midX)
     check("a tap on the mug: a hop and sparkles, no note", r.view.notesPlayed == n0 && r.view.scene.mugTapAt == r.clock)
     r.view.release(atX: kb.chip.midX)
-    check("the chip starts the first demo (Twinkle)", r.view.scene.demo?.song == 0 && r.view.synth.notesPosted >= n0 + PianoSong.all[0].notes.count)
+    check("the chip starts the first demo (\(PianoSong.all[0].name))", r.view.scene.demo?.song == 0 && r.view.synth.notesPosted >= n0 + PianoSong.all[0].notes.count)
     r.run(1.0)
     r.view.release(atX: kb.chip.midX)
-    check("the chip again, mid-song: the next song (Ode to Joy)", r.view.scene.demo?.song == 1 && r.view.demosPlayed == 2)
+    check("the chip again, mid-song: the next song (\(PianoSong.all[1].name))", r.view.scene.demo?.song == 1 && r.view.demosPlayed == 2)
     r.run(0.7)
     r.tapKey(65)
     check("a key stops the demo (and plays)", r.view.scene.demo == nil && r.view.scene.glow(65, at: r.clock) == 1)
@@ -274,17 +286,97 @@ do {
 // ============================================================ 4. the demos
 print("\nthe demos:")
 do {
-    let narrow = PianoKeyboard(width: 572), wide = PianoKeyboard(width: 988)
+    // every keyboard the piano can be: her bar (C3-C6), the narrowest (572 pt: C4-C6), and between
+    let keyboards = [572, 700, 820, 988, 1000].map { PianoKeyboard(width: CGFloat($0)) }
+    print("  in the chip's order (\(PianoSong.all.count) songs; * reconstructed from memory: Ahmad's ear decides):")
     for s in PianoSong.all {
-        let inRange = s.notes.allSatisfy { narrow.contains($0.midi) && wide.contains($0.midi) }
+        print("    \(s.reconstructed ? "*" : " ") \(s.name)  (\(s.credit))")
+    }
+    check("every song is here: the eight Ahmad asked for and the first four", ["Ya Ana Ya Ana", "Zourouni", "Ala Dal’ouna", "Lamma Bada",
+          "Salma Ya Salama", "Ala Rozana", "Wa Habibi", "Koullouna lil Watan", "Dabke", "Twinkle", "Ode to Joy", "Frère Jacques"]
+          .allSatisfy { n in PianoSong.all.contains { $0.name == n } } && PianoSong.all.count == 12)
+    check("names and .wav names are all different; every song says who made it",
+          Set(PianoSong.all.map(\.name)).count == PianoSong.all.count && Set(PianoSong.all.map { slug($0.name) }).count == PianoSong.all.count
+          && PianoSong.all.allSatisfy { !$0.credit.isEmpty })
+    for s in PianoSong.all {
+        let inRange = s.notes.allSatisfy { n in keyboards.allSatisfy { $0.contains(n.midi) } }
         let ordered = zip(s.notes, s.notes.dropFirst()).allSatisfy { $0.t <= $1.t }
         let sane = s.notes.allSatisfy { $0.length > 0.05 && $0.velocity > 0.3 && $0.velocity <= 1 }
         let span = s.notes.map { $0.midi }
+        // the timing: the score adds up bar by bar; no note too quick to hear or held too long; a sensible tempo;
+        // never more keys at once than a hand plays; and all of it fits the synth's queue with room for her taps
+        let onsets = Array(Set(s.notes.map { $0.t })).sorted()
+        let gaps = zip(onsets, onsets.dropFirst()).map { $1 - $0 }
+        let quickest = gaps.min() ?? 1, longest = s.notes.map(\.length).max() ?? 0
+        let barSeconds = s.beat * s.bar
+        var most = 0
+        for n in s.notes { most = max(most, s.notes.filter { $0.t <= n.t + 1e-9 && $0.t + $0.length > n.t + 1e-9 }.count) }
         check("\(s.name): \(s.notes.count) notes, \(f1(s.length)) s, \(PianoKeyboard.name(span.min()!))-\(PianoKeyboard.name(span.max()!)), on every keyboard",
-              inRange && ordered && sane && s.length > 5 && s.length < 12 && s.notes.count >= 12)
+              inRange && ordered && sane && s.length > 5 && s.length < 32 && s.notes.count >= 12,
+              inRange ? "" : "(out of range: \(s.notes.filter { n in !keyboards.allSatisfy { $0.contains(n.midi) } }.map { PianoKeyboard.name($0.midi) }))")
+        check("\(s.name): the score reads and adds up (\(Int(s.bar)) beats a bar\(s.pickup > 0 ? ", a pickup of \(f1(s.pickup))" : ""), every bar line on a bar's end)",
+              s.problems.isEmpty && s.misplacedBars.isEmpty, s.problems.isEmpty && s.misplacedBars.isEmpty ? "" : "(unread \(s.problems), bar lines \(s.misplacedBars))")
+        check("\(s.name): sane timing: notes \(Int(quickest * 1000)) ms apart at the quickest, held \(f2(longest)) s at most, a bar is \(f2(barSeconds)) s, \(most) keys at once at most",
+              quickest >= 0.06 && longest <= 3 && barSeconds >= 0.5 && barSeconds <= 3 && most <= 4 && s.notes.count <= 200)
     }
-    check("the chip's names fit (it is sized to the longest)", PianoSong.all.allSatisfy {
-        ($0.name as NSString).size(withAttributes: [.font: PianoKeyboard.chipFont]).width <= PianoKeyboard.chipWidth - 19 })
+    // the anthem's notes, line by line as the published transcription has them (number notation in C: 5 is G4, 1* is
+    // C5), the verse and the refrain; the piano plays each line's top notes in exactly this order
+    let tab = """
+        5 5 1* 2* 2* 3* 5 5 6 7 7 1* 5 6 7 1*
+        5 5 1* 2* 2* 3* 5* 4* 3* 2* 2* 1* 5 6 7 1*
+        3* 4* 5* 5* 5* 5* 4* 3* 4* 5* 5* 5* 5*
+        4* 3* 2* 2* 2* 2* 1* 7 1* 2* 2* 2* 2*
+        5 5 3* 3* 3* 3* 1* 7 6 6 6 6
+        4* 2* 5* 7 7 1* 5 6 7 1*
+        """
+    let degree = [1: 0, 2: 2, 3: 4, 4: 5, 5: 7, 6: 9, 7: 11]
+    let tabMidi = tab.split(whereSeparator: { $0 == " " || $0 == "\n" }).map { tok -> Int in
+        let up = tok.hasSuffix("*"), d = Int(tok.prefix(1))!
+        return 60 + degree[d]! + (up ? 12 : 0)
+    }
+    let anthem = PianoSong.all[song("Koullouna lil Watan")]
+    var tops: [Int] = []
+    for t in Array(Set(anthem.notes.map(\.t))).sorted() { tops.append(anthem.notes.filter { $0.t == t }.map(\.midi).max()!) }
+    check("the anthem plays the published melody note for note (\(tabMidi.count) notes, verse and refrain)", tops == tabMidi,
+          tops == tabMidi ? "" : "(first difference at note \((zip(tops, tabMidi).enumerated().first { $0.element.0 != $0.element.1 }?.offset ?? min(tops.count, tabMidi.count)) + 1))")
+    // Mozart: the two phrases of the 40th's theme (bars 1-9), played twice
+    let mozart = PianoSong.all[song("Ya Ana Ya Ana")]
+    let theme = [75, 74, 74, 75, 74, 74, 75, 74, 74, 82, 82, 81, 79, 79, 77, 75, 75, 74, 72, 72, 74, 72,
+                 72, 74, 72, 72, 74, 72, 72, 81, 81, 79, 78, 78, 75, 74, 74, 72, 70, 70]
+    let heard = mozart.notes.filter { $0.midi >= 70 }.map(\.midi)
+    check("Ya Ana Ya Ana is Mozart's theme (Eb D D, Eb D D, Eb D D Bb...), twice, ending on a G minor chord",
+          heard.count == 2 * theme.count && Array(heard.prefix(theme.count)) == theme && Array(heard.dropFirst(theme.count)) == theme
+          && Set(mozart.notes.suffix(3).map(\.midi)) == [62, 67, 70])
+    // the chip: every name fits it, on one line or two, inside its rim and clear of the progress line; the chip keeps
+    // the width that leaves her bar's keys their 38 pt
+    var outside: [String] = []
+    for s in PianoSong.all {
+        let r = PianoKeyboard(width: 988).chip
+        let text = PianoArt.chipText(s.name, in: r)
+        for line in text.lines {
+            let f = line.frame
+            if f.minX < r.minX + 15 || f.maxX > r.maxX - 1.5 || f.minY < r.minY + 0.5 || f.maxY > r.maxY - 1.5 { outside.append("\(line.text) \(f)") }
+            if f.origin.x * 2 != (f.origin.x * 2).rounded() || f.origin.y * 2 != (f.origin.y * 2).rounded() { outside.append("\(line.text) off the pixel grid") }
+        }
+    }
+    let twoLines = PianoSong.all.filter { PianoKeyboard.chipLines($0.name).lines.count == 2 }.map { PianoKeyboard.chipLines($0.name).lines.joined(separator: " / ") }
+    check("the chip's names fit (\(Int(PianoKeyboard.chipWidth)) pt; two lines for \(twoLines.joined(separator: ", ")))",
+          outside.isEmpty && PianoKeyboard.chipWidth <= PianoKeyboard.chipWidthLimit && twoLines.count >= 2, outside.isEmpty ? "" : "\(outside)")
+    // the chip cycles through every song: each tap plays the next one (mid-song too), and after the last comes the first
+    do {
+        let r = Rig(); r.view.paused = false
+        var played: [Int] = []
+        for _ in 0..<(PianoSong.all.count + 2) {
+            r.view.release(atX: r.kb.chip.midX)
+            played.append(r.view.scene.demo?.song ?? -1)
+            r.run(0.4)
+        }
+        check("each tap on the chip plays the next song, through all \(PianoSong.all.count) and round again", played == (0..<(PianoSong.all.count + 2)).map { $0 % PianoSong.all.count },
+              "(\(played))")
+        r.run(40)
+        check("...a song that ends by itself leaves the chip offering the next one", r.view.scene.demo == nil && r.view.scene.nextSong == 2 && !r.view.isTicking)
+        r.view.paused = true
+    }
     // each demo plays whole in virtual time: every note lit once, in order, on time; then it ends by itself
     for (i, s) in PianoSong.all.enumerated() {
         let r = Rig(); r.view.paused = false
@@ -292,7 +384,7 @@ do {
         let t0 = r.view.scene.demo!.t0
         var lit: [(Int, Double)] = []
         var lastLit = Set<Double>()
-        while r.view.scene.demo != nil && r.clock < 1000 + 30 {
+        while r.view.scene.demo != nil && r.clock < 1000 + 40 {
             r.run(1.0 / 60)
             for n in s.notes where r.view.scene.lights[n.midi]?.at == t0 + n.t && !lastLit.contains(t0 + n.t + Double(n.midi) * 1e-6) {
                 lastLit.insert(t0 + n.t + Double(n.midi) * 1e-6); lit.append((n.midi, r.clock - (t0 + n.t)))
@@ -339,7 +431,7 @@ do {
         var seen = Set<String>()
         let note: () -> Void = { for (m, l) in r.view.scene.lights { seen.insert(String(format: "%.9f %d", l.at - t0, m)) } }
         r.tapKey(60); r.run(0.2, fps: fps, onFrame: note); r.tapKey(64)
-        r.view.startDemo(2, at: r.clock)
+        r.view.startDemo(song("Frère Jacques"), at: r.clock)
         r.run(2.4, fps: fps, onFrame: note)
         pics.append(r.pixels())
         while r.view.isTicking && r.clock < t0 + 30 { r.run(1.0 / fps, fps: fps, onFrame: note) }
@@ -660,7 +752,7 @@ do {
         return (times[times.count / 2], times.last!)
     }
     for (w, name, prep) in [(988.0, "idle", { (_: Rig) in }), (988.0, "demo + chord", { (r: Rig) in r.view.startDemo(0, at: r.clock); r.run(2.35); r.tapKey(72) }),
-                            (572.0, "demo + chord", { (r: Rig) in r.view.startDemo(3, at: r.clock); r.run(3.1); r.tapKey(74) })] as [(CGFloat, String, (Rig) -> Void)] {
+                            (572.0, "demo + chord", { (r: Rig) in r.view.startDemo(song("Dabke"), at: r.clock); r.run(3.1); r.tapKey(74) })] as [(CGFloat, String, (Rig) -> Void)] {
         let (med, worst) = measureWindow(w, prep)
         print(String(format: "  layer-backed window, %d pt, %@: median %.2f ms, worst %.2f ms -> %.1f%% of a core at 60 fps",
                      Int(w), name as NSString, med, worst, med * 60 / 10))
@@ -679,22 +771,37 @@ func stateRig(_ width: CGFloat, _ state: String) -> Rig {
     case "demo":
         r.view.release(atX: r.kb.chip.midX); r.run(2.6)
     case "dabke":
-        r.view.startDemo(3, at: r.clock); r.run(3.25)
+        r.view.startDemo(song("Dabke"), at: r.clock); r.run(3.25)
     case "mug":
         r.tapKey(61); r.run(0.05); r.view.release(atX: r.kb.mug.midX); r.run(0.22)
-    default: break
+    default:
+        // "play:<song>@<seconds in>": that song playing; "offer:<song>": at rest, the chip offering that song next
+        if state.hasPrefix("play:") {
+            let parts = state.dropFirst(5).split(separator: "@")
+            r.view.startDemo(song(String(parts[0])), at: r.clock); r.run(Double(parts[1])!)
+        } else if state.hasPrefix("offer:") {
+            let i = song(String(state.dropFirst(6)))
+            r.view.scene.startDemo((i + PianoSong.all.count - 1) % PianoSong.all.count, at: r.clock); r.view.scene.stopDemo()
+        }
     }
     return r
 }
 do {
+    let first = PianoSong.all[0].name
     let shots: [(String, CGFloat, String)] = [
-        ("988 pt  idle: C3-C6, the song chip offers Twinkle", 988, "idle"),
+        ("988 pt  idle: C3-C6, the song chip offers \(first)", 988, "idle"),
         ("988 pt  a chord (C E G) and a B-flat: warm glow, notes floating up, the mug bobbing", 988, "chord"),
-        ("988 pt  the demo playing (Twinkle), the chip shows its progress", 988, "demo"),
+        ("988 pt  the first demo playing (\(first): Mozart's 40th), the chip shows its name and progress", 988, "demo"),
+        ("988 pt  Zourouni playing", 988, "play:Zourouni@3.1"),
+        ("988 pt  Lamma Bada playing (10/8)", 988, "play:Lamma Bada@4.2"),
+        ("988 pt  the national anthem playing: a two-line name on the chip", 988, "play:Koullouna lil Watan@6.3"),
+        ("988 pt  at rest, the chip offering Salma Ya Salama next (two lines)", 988, "offer:Salma Ya Salama"),
         ("988 pt  the dabke in Hijaz", 988, "dabke"),
         ("572 pt  idle: C4-C6", 572, "idle"),
         ("572 pt  a chord", 572, "chord"),
         ("572 pt  the demo playing", 572, "demo"),
+        ("572 pt  Ala Dal’ouna playing", 572, "play:Ala Dal’ouna@2.2"),
+        ("572 pt  the anthem playing", 572, "play:Koullouna lil Watan@12.5"),
         ("572 pt  a tap on the mug: a hop and sparkles", 572, "mug"),
     ]
     // real 2x pixels, unmagnified
@@ -715,6 +822,9 @@ do {
     let crops: [(String, CGFloat, String, CGFloat, CGFloat)] = [
         ("988 pt, left end: the ‹, the chip, C3...", 988, "chord", 0, 330), ("988 pt, the chord lit (C4 E4 G4, B-flat 4)", 988, "chord", 420, 320),
         ("988 pt, the right end: C6 and the mug", 988, "chord", 988 - 250, 250), ("572 pt, the demo, left end", 572, "demo", 0, 330),
+        ("988 pt, the anthem playing: its name on two lines", 988, "play:Koullouna lil Watan@6.3", 0, 330),
+        ("988 pt, at rest offering Salma Ya Salama", 988, "offer:Salma Ya Salama", 0, 330),
+        ("572 pt, Ya Ana Ya Ana playing", 572, "play:Ya Ana Ya Ana@5.0", 0, 330),
         ("572 pt, the mug tapped", 572, "mug", 572 - 250, 250)]
     let zoom: CGFloat = 4
     let cw = crops.map { $0.4 }.max()! * 2 * zoom
@@ -732,8 +842,27 @@ do {
     NSGraphicsContext.restoreGraphicsState()
     save(zrep, path("zoom"))
 
+    // every song's chip: at rest offering it, and halfway through playing it; real 2x pixels magnified 3x
+    let chipCrop: CGFloat = 120, cz: CGFloat = 3
+    let cellW = chipCrop * 2 * cz + 30, cellH = 60 * cz + 30
+    let (crep, cg) = newSheet(Int(cellW * 2) + 20, Int(cellH * CGFloat(PianoSong.all.count)) + 10)
+    NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = cg
+    NSColor(white: 0.06, alpha: 1).setFill(); NSRect(x: 0, y: 0, width: crep.pixelsWide, height: crep.pixelsHigh).fill()
+    cg.cgContext.interpolationQuality = .none
+    for (i, sg) in PianoSong.all.enumerated() {
+        let y0 = CGFloat(crep.pixelsHigh) - CGFloat(i + 1) * cellH
+        for (k, st) in ["offer:\(sg.name)", "play:\(sg.name)@\(f2(sg.length / 2))"].enumerated() {
+            label("\(sg.name): \(k == 0 ? "offered" : "playing")", 10 + CGFloat(k) * cellW, y0 + 60 * cz + 4, size: 15)
+            let img = stateRig(988, st).pixels().cgImage!.cropping(to: CGRect(x: 0, y: 0, width: chipCrop * 2, height: 60))!
+            cg.cgContext.draw(img, in: CGRect(x: 10 + CGFloat(k) * cellW, y: y0, width: chipCrop * 2 * cz, height: 60 * cz))
+        }
+    }
+    NSGraphicsContext.restoreGraphicsState()
+    save(crep, path("chips"))
+
     // a GIF of the demo, real 2x pixels: the view ticks at its own 60 fps, the GIF keeps every second frame (30 fps:
-    // GIF delays are whole hundredths, and viewers slow anything faster): Twinkle from the chip tap to the mug at rest
+    // GIF delays are whole hundredths, and viewers slow anything faster): the first song from the chip tap (12 s of it),
+    // then she plays herself, which stops it, until the mug is at rest
     let r = Rig(); r.view.paused = false
     var frames: [CGImage] = [r.pixels().cgImage!]
     var tickCount = 0
@@ -769,7 +898,7 @@ do {
     var all: [Float] = []
     for s in PianoSong.all {
         let (wav, _) = renderOffline(s.notes.map { (midi: $0.midi, vel: $0.velocity, at: 0.15 + $0.t, length: $0.length) }, seconds: s.length + 1.6)
-        let file = path(s.name.lowercased().replacingOccurrences(of: " ", with: "-").replacingOccurrences(of: "è", with: "e"), "wav")
+        let file = path(slug(s.name), "wav")
         writeWAV(wav, to: file)
         all += wav
         check("\(s.name) as sound: \(f1(Double(wav.count) / SR)) s, peak \(f1(db(Double(peak(wav))))) dBFS, \(file.split(separator: "/").last!)",
@@ -778,5 +907,5 @@ do {
     writeWAV(all, to: path("all-demos", "wav"))
 }
 
-print("\n" + (failures == 0 ? "ALL CHECKS PASS" : "\(failures) CHECK(S) FAILED") + "\nwrote \(outPath), -zoom.png, -demo.gif and the demos as .wav")
+print("\n" + (failures == 0 ? "ALL CHECKS PASS" : "\(failures) CHECK(S) FAILED") + "\nwrote \(outPath), -zoom.png, -chips.png, -demo.gif and every song as .wav")
 if failures > 0 { exit(1) }
