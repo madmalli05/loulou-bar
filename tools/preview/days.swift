@@ -7,9 +7,11 @@ NSApp.setActivationPolicy(.accessory)
 // The special days, proved offscreen (src/MomentDays.swift): each view exactly as the app builds it (`IndependenceScene()`,
 // `BirthdayScene()`, `NewYearScene()`, wired for taps), each timeline on a simulated clock (done exactly once at its
 // end, every haptic once even with late frames, nothing after stop(), no timer before play() or after the end, the log
-// never carries Ahmad's note), the countdown's seconds and midnight, a real run on the main run loop, the flag's
-// proportions measured in pixels, nothing above the bar's top edge, the captions inside the bar at 572-1000 pt, both
-// hosts drawing the same pixels, the frame cost (bitmap and layer-backed window), stills at real size and a GIF of each.
+// never carries Ahmad's note), the countdown's seconds and midnight, a real run on the main run loop at ~60 fps, the
+// flag's proportions measured in pixels, nothing above the bar's top edge, the captions inside the bar at 572-1000 pt,
+// both hosts drawing the same pixels, the cached scenery at full resolution (never under 2x, even through a context that
+// reports 1x) and the same picture as painting it straight in, the frame cost at 60 fps (bitmap and layer-backed
+// window), stills at real size and a GIF of each.
 //   bash tools/preview.sh days /path/out.png
 
 var failures = 0
@@ -61,6 +63,20 @@ func meanDiff(_ a: NSBitmapImageRep, _ b: NSBitmapImageRep) -> Double {
     for k in 0..<n { total += abs(Double(a.bitmapData![k]) - Double(b.bitmapData![k])) }
     return total / Double(n)
 }
+/// The largest difference in any channel of any pixel, 0 ... 255.
+func maxDiff(_ a: NSBitmapImageRep, _ b: NSBitmapImageRep) -> Int {
+    var m = 0; let n = a.bytesPerRow * a.pixelsHigh
+    for k in 0..<n { m = max(m, abs(Int(a.bitmapData![k]) - Int(b.bitmapData![k]))) }
+    return m
+}
+/// The same picture moved `dx`, `dy` pixels (what a cache put back a pixel off would look like).
+func shifted(_ a: NSBitmapImageRep, _ dx: CGFloat, _ dy: CGFloat) -> NSBitmapImageRep {
+    let (s, g) = newSheet(a.pixelsWide, a.pixelsHigh)
+    NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = g
+    g.cgContext.draw(a.cgImage!, in: CGRect(x: dx, y: dy, width: CGFloat(a.pixelsWide), height: CGFloat(a.pixelsHigh)))
+    NSGraphicsContext.restoreGraphicsState()
+    return s
+}
 func upsideDown(_ a: NSBitmapImageRep) -> NSBitmapImageRep {
     let (fl, fg) = newSheet(a.pixelsWide, a.pixelsHigh)
     NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = fg
@@ -107,6 +123,7 @@ protocol Rigged: NSView, MomentScene {
     var log: (String) -> Void { get set }
     var isPlaying: Bool { get }
     var timeline: CelebrationTimeline { get }
+    var scenery: CelebrationScenery { get }
     var duration: Double { get }
     func tick()
 }
@@ -133,7 +150,7 @@ final class Rig {
     func play() { started = clock; view.play { [unowned self] in self.dones.append(self.clock - self.started) } }
     /// A rig left half-way must not leave its view's timer in the run loop (the real run below would fire it).
     deinit { view.log = { _ in }; view.onHaptic = nil; view.stop() }
-    func run(until t: Double, fps: Double = 30, jitter: ((Int) -> Double)? = nil) {
+    func run(until t: Double, fps: Double = 60, jitter: ((Int) -> Double)? = nil) {
         var n = 0
         while clock - started < t - 1e-9 {
             clock += 1 / fps + (jitter?(n) ?? 0)
@@ -161,6 +178,10 @@ let configs: [Config] = [
     Config(name: "new year") { let v = NewYearScene(); v.year = 2027; return v },
 ]
 func rig(_ c: Config, width: CGFloat = 988, seed: UInt64 = 7) -> Rig { Rig(c.make(), width: width, seed: seed) }
+/// The wall each day caches (the birthday also caches the bunting and the table, in front of the balloons).
+func sceneryKey(_ c: Config) -> String {
+    c.name.hasPrefix("independence") ? "independence" : c.name.hasPrefix("birthday") ? "birthday" : "new year"
+}
 
 // ============================================================ 1. built exactly as the app builds them
 print("1. the views the app gets from IndependenceScene(), BirthdayScene(), NewYearScene()")
@@ -184,6 +205,7 @@ do {
           IndependenceScene().duration == 8 && d0 == 9 && d1 == 9 && d2 > 9 && d2 <= 20 && c1 == 16 && c0 == 6,
           String(format: "(birthday %.1f / %.1f / %.1f with a long note; new year %.0f / %.0f)", d0, d1, d2, c1, c0))
     check("the new year's default year is the coming one", NewYearScene().year >= 2026)
+    check("the clock runs at 60 fps", CelebrationPlayer.fps == 60, "(\(CelebrationPlayer.fps))")
 }
 
 // ============================================================ 2. the timelines on a simulated clock
@@ -195,7 +217,7 @@ for c in configs {
     let plan = r.view.timeline.plan
     check("\(c.name): playing after play(), \(String(format: "%.1f", length)) s", r.view.isPlaying && abs(plan.length - length) < 1e-9)
     r.run(until: length + 1)
-    let frameLate = 1.0 / 30 + 1e-6
+    let frameLate = 1.0 / 60 + 1e-6
     check("\(c.name): done exactly once, within a frame of the end, no timer after", r.dones.count == 1 && r.dones[0] >= length - 1e-9 && r.dones[0] < length + frameLate && !r.view.isPlaying,
           String(format: "(%d call(s), at %.3f s)", r.dones.count, r.dones.first ?? -1))
     let want = plan.haptics.map { $0.firm }
@@ -267,8 +289,8 @@ do {
         mode += 1
     }
     let fps = Double(ticks) / v.duration
-    check("new year (6 s): done once by itself, timer gone, at most 30 fps (also in the event-tracking mode)",
-          done == 1 && !v.isPlaying && fps <= 31.5 && fps > 20, String(format: "(%d ticks, %.1f per second)", ticks, fps))
+    check("new year (6 s): done once by itself, timer gone, ~60 fps and no more (also in the event-tracking mode)",
+          done == 1 && !v.isPlaying && fps <= 63 && fps > 40, String(format: "(%d ticks, %.1f per second)", ticks, fps))
 }
 
 // ============================================================ 5. the flag, measured
@@ -392,6 +414,9 @@ for (c, t) in [(configs[0], 1.2), (configs[0], 4.6), (configs[2], 5.0), (configs
     let (_, g) = newSheet(Int(988 * 2), 60)
     NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = g
     g.cgContext.scaleBy(x: 2, y: 2)
+    let f0 = CFAbsoluteTimeGetCurrent()
+    v.draw(v.bounds)                                    // the first frame paints the scenery: timed apart
+    let first = (CFAbsoluteTimeGetCurrent() - f0) * 1000
     let n = 100, t0 = CFAbsoluteTimeGetCurrent()
     for _ in 0..<n { v.draw(v.bounds) }
     NSGraphicsContext.restoreGraphicsState()
@@ -409,10 +434,69 @@ for (c, t) in [(configs[0], 1.2), (configs[0], 4.6), (configs[2], 5.0), (configs
         times.append((CACurrentMediaTime() - t1) * 1000)
     }
     times.sort()
+    let layer = (v as! any Rigged).scenery.cached(sceneryKey(c))
+    let scale = v.window?.backingScaleFactor ?? 0
     win.orderOut(nil)
-    print(String(format: "  %@ at %.1f s: %.2f ms a frame at 2x (~%.0f%% of a core at 30 fps); layer-backed window median %.2f ms, worst %.2f ms",
-                 c.name as NSString, t, ms, ms * 3, times[20], times.last!))
+    print(String(format: "  %@ at %.1f s: %.2f ms a frame at 2x (~%.0f%% of a core at 60 fps; the first frame, painting the scenery, %.2f ms); layer-backed window median %.2f ms (~%.0f%% of a core at 60 fps), worst %.2f ms",
+                 c.name as NSString, t, ms, ms * 6, first, times[20], times[20] * 6, times.last!))
     check("\(c.name) at \(t) s: under 8 ms at 2x, layer-backed median under 12 ms", ms < 8 && times[20] < 12)
+    check("\(c.name) at \(t) s: within the ~5 ms a frame budget at 60 fps (bitmap and layer-backed)", ms < 5 && times[20] < 5,
+          String(format: "(%.2f / %.2f ms)", ms, times[20]))
+    check("\(c.name) at \(t) s: through the window the scenery is cached at 2x or more (window \(scale)x)",
+          layer.map { CGFloat($0.image.width) >= 2 * $0.points.width && CGFloat($0.image.height) >= 2 * $0.points.height } ?? false,
+          layer.map { "(\($0.image.width) x \($0.image.height) px for \(Int($0.points.width)) x \(Int($0.points.height)) pt)" } ?? "(nothing cached)")
+}
+
+// ============================================================ 8b. the cached scenery at full resolution
+print("\n8b. the scenery cache (full resolution)")
+for (i, c) in configs.enumerated() where [0, 2, 5].contains(i) {
+    let length = c.make().duration
+    let v = frameAt(c, length * 0.55) as! any Rigged
+    let keys = c.name.hasPrefix("birthday") ? ["birthday", "birthday.front"] : [sceneryKey(c)]
+    check("\(c.name): nothing cached before the first frame", keys.allSatisfy { v.scenery.cached($0) == nil } && v.scenery.builds == 0)
+    // built the app's way, drawn through a context that reports 1x (as the real bar's can): still 2x pixels
+    _ = renderView(v, flipped: true, scale: 1)
+    for k in keys {
+        let one = v.scenery.cached(k)
+        check("\(c.name): drawn through a 1x context, '\(k)' is cached at >= 2x its point size",
+              one.map { CGFloat($0.image.width) >= 2 * $0.points.width && CGFloat($0.image.height) >= 2 * $0.points.height && $0.points.width == 988 } ?? false,
+              one.map { "(\($0.image.width) x \($0.image.height) px for \(Int($0.points.width)) x \(Int($0.points.height)) pt)" } ?? "(nothing cached)")
+    }
+    for _ in 0..<3 { _ = renderView(v, flipped: false); _ = renderView(v, flipped: true) }
+    let twice = v.scenery.builds
+    _ = renderView(v, flipped: true, scale: 3)
+    let three = v.scenery.cached(keys[0])
+    check("\(c.name): painted once for every 2x frame, again only for a finer context (3x: \(three.map { $0.image.width } ?? 0) px)",
+          twice == keys.count && v.scenery.builds == 2 * keys.count && (three.map { CGFloat($0.image.width) >= 3 * $0.points.width } ?? false))
+    // cached or painted straight in: the same picture, at 2x and at 1x
+    for scale in [2, 1] as [CGFloat] {
+        let sc = CelebrationScenery()
+        func art(_ cache: CelebrationScenery?) -> NSBitmapImageRep {
+            let (rep, g) = newSheet(Int(988 * scale), Int(30 * scale))
+            NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = g
+            let cg = g.cgContext
+            cg.scaleBy(x: scale, y: scale); cg.translateBy(x: 0, y: 30); cg.scaleBy(x: 1, y: -1)
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: true)
+            let r = NSRect(x: 0, y: 0, width: 988, height: 30)
+            if let x = v as? IndependenceScene { IndependenceArt.draw(x.timeline, outfit: .none, headphones: false, in: r, scenery: cache) }
+            if let x = v as? BirthdayScene { BirthdayArt.draw(x.timeline, note: x.note, outfit: .none, headphones: false, in: r, scenery: cache) }
+            if let x = v as? NewYearScene {
+                NewYearArt.draw(x.timeline, countdown: x.countdown, year: x.year, outfit: .none, headphones: false, in: r, scenery: cache)
+            }
+            NSGraphicsContext.restoreGraphicsState()
+            return rep
+        }
+        _ = art(sc)
+        let cached = art(sc), direct = art(nil)
+        let d = meanDiff(cached, direct), m = maxDiff(cached, direct)
+        let off = min(meanDiff(cached, shifted(direct, 1, 0)), meanDiff(cached, shifted(direct, 0, 1)))
+        // at 2x: the same pixels. Through a 1x context the 2x bitmap is filtered down (high quality), which softens hard
+        // edges (a floor's top, the pennants) by a pixel where painting at 1x does not: so there, the proof is that it is
+        // the same picture in the same place, far closer than the picture one pixel off
+        check("\(c.name): at \(Int(scale))x the cached scenery is the same picture as painting it straight in",
+              scale == 2 ? (d < 0.02 && m <= 3) : (d < 2.5 && d < off / 2),
+              String(format: "(mean difference %.4f / 255, at most %d; one pixel off would be %.2f)", d, m, off))
+    }
 }
 
 // ============================================================ 9. stills at real size
@@ -453,16 +537,18 @@ do {
 
 // ============================================================ 10. GIFs
 print("\n10. GIFs")
+// the shows tick at 60 fps; a GIF cannot hold 60 (browsers slow delays under 2/100 s right down), so every other tick
 for (i, file, fps) in [(0, "independence", 30.0), (2, "birthday", 30.0), (5, "newyear-countdown", 15.0), (6, "newyear", 30.0)] {
     let r = rig(configs[i], seed: 11); r.play()
     var frames: [CGImage] = [renderView(r.view, flipped: true).cgImage!]
     var n = 0
+    let every = Int(60 / fps)
     while r.view.isPlaying {
-        r.clock += 1.0 / 30; r.view.tick(); n += 1
-        if fps >= 30 || n % 2 == 0 { frames.append(renderView(r.view, flipped: true).cgImage!) }
+        r.clock += 1.0 / 60; r.view.tick(); n += 1
+        if n % every == 0 { frames.append(renderView(r.view, flipped: true).cgImage!) }
     }
     writeGIF(frames, path(file, "gif"), fps: fps)
-    print("  \(file): \(frames.count) frames at \(Int(fps)) fps")
+    print("  \(file): \(n) ticks at 60 fps, \(frames.count) frames in the GIF at \(Int(fps)) fps")
 }
 
 print("\n" + (failures == 0 ? "ALL CHECKS PASS" : "\(failures) CHECK(S) FAILED") + "\nwrote \(path("sheet-988")), -sheet-572.png, -zoom-*.png, -flag-measured.png and GIFs")

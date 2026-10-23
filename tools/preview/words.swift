@@ -8,9 +8,10 @@ NSApp.setActivationPolicy(.accessory)
 // without its marks, no hits inside other words), the view exactly as the app builds it (`WordScene()`, wired for
 // taps), each show's timeline on a simulated clock (done exactly once at its end, every haptic once even with late
 // frames, nothing after stop(), no timer before play() or after the end, the log never names the word), a real run on
-// the main run loop (the timer fires in .common at <= 30 fps and stops by itself), the captions inside the bar and clear
-// of the characters at 572-1000 pt, both hosts drawing the same pixels, the frame cost (bitmap and layer-backed
-// window), stills at real size at 988 and 572 pt and a GIF of each show.
+// the main run loop (the timer fires in .common at ~60 fps and stops by itself), the captions inside the bar and clear
+// of the characters at 572-1000 pt, both hosts drawing the same pixels, the cached scenery at full resolution (never
+// under 2x, even through a context that reports 1x) and the same picture as painting it straight in, the frame cost at
+// 60 fps (bitmap and layer-backed window), stills at real size at 988 and 572 pt and a GIF of each show.
 //   bash tools/preview.sh words /path/out.png
 
 var failures = 0
@@ -43,6 +44,20 @@ func meanDiff(_ a: NSBitmapImageRep, _ b: NSBitmapImageRep) -> Double {
     var total = 0.0; let n = a.bytesPerRow * a.pixelsHigh
     for k in 0..<n { total += abs(Double(a.bitmapData![k]) - Double(b.bitmapData![k])) }
     return total / Double(n)
+}
+/// The largest difference in any channel of any pixel, 0 ... 255.
+func maxDiff(_ a: NSBitmapImageRep, _ b: NSBitmapImageRep) -> Int {
+    var m = 0; let n = a.bytesPerRow * a.pixelsHigh
+    for k in 0..<n { m = max(m, abs(Int(a.bitmapData![k]) - Int(b.bitmapData![k]))) }
+    return m
+}
+/// The same picture moved `dx`, `dy` pixels (what a cache put back a pixel off would look like).
+func shifted(_ a: NSBitmapImageRep, _ dx: CGFloat, _ dy: CGFloat) -> NSBitmapImageRep {
+    let (s, g) = newSheet(a.pixelsWide, a.pixelsHigh)
+    NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = g
+    g.cgContext.draw(a.cgImage!, in: CGRect(x: dx, y: dy, width: CGFloat(a.pixelsWide), height: CGFloat(a.pixelsHigh)))
+    NSGraphicsContext.restoreGraphicsState()
+    return s
 }
 func upsideDown(_ a: NSBitmapImageRep) -> NSBitmapImageRep {
     let (fl, fg) = newSheet(a.pixelsWide, a.pixelsHigh)
@@ -94,7 +109,7 @@ final class Rig {
     func play() { started = clock; view.play { [unowned self] in self.dones.append(self.clock - self.started) } }
     /// A rig left half-way must not leave its view's timer in the run loop (the real run below would fire it).
     deinit { view.log = { _ in }; view.onHaptic = nil; view.stop() }
-    func run(until t: Double, fps: Double = 30, jitter: ((Int) -> Double)? = nil) {
+    func run(until t: Double, fps: Double = 60, jitter: ((Int) -> Double)? = nil) {
         var n = 0
         while clock - started < t - 1e-9 {
             clock += 1 / fps + (jitter?(n) ?? 0)
@@ -150,6 +165,7 @@ do {
     _ = v.target?.perform(v.action, with: v)
     check("its action reaches onTap", taps == 1)
     check("no timer before play()", !v.isPlaying)
+    check("the clock runs at 60 fps", CelebrationPlayer.fps == 60, "(\(CelebrationPlayer.fps))")
     for s in WordShow.allCases {
         let v = WordScene(); v.show = s
         check("\(s.rawValue): duration \(s.length) s, about 3 s", v.duration == s.length && s.length >= 2.8 && s.length <= 3.6)
@@ -163,7 +179,7 @@ for s in WordShow.allCases {
     let r = Rig(s); r.play()
     check("\(s.rawValue): playing after play()", r.view.isPlaying)
     r.run(until: s.length + 1)
-    let frameLate = 1.0 / 30 + 1e-6
+    let frameLate = 1.0 / 60 + 1e-6
     check("\(s.rawValue): done exactly once, within a frame of \(s.length) s", r.dones.count == 1 && r.dones[0] >= s.length - 1e-9 && r.dones[0] < s.length + frameLate,
           String(format: "(%d call(s), at %.3f s)", r.dones.count, r.dones.first ?? -1))
     check("\(s.rawValue): no timer after the end", !r.view.isPlaying)
@@ -225,8 +241,8 @@ for s in WordShow.allCases {
         mode += 1
     }
     let fps = Double(ticks) / s.length
-    check("\(s.rawValue): done once by itself, timer gone, at most 30 fps (also in the event-tracking mode)",
-          done == 1 && !v.isPlaying && fps <= 31.5 && fps > 20, String(format: "(%d tick(s), %.1f per second)", ticks, fps))
+    check("\(s.rawValue): done once by itself, timer gone, ~60 fps and no more (also in the event-tracking mode)",
+          done == 1 && !v.isPlaying && fps <= 63 && fps > 40, String(format: "(%d tick(s), %.1f per second)", ticks, fps))
 }
 
 // ============================================================ 5. layout at the widths the bar can give
@@ -270,19 +286,23 @@ for s in WordShow.allCases {
           String(format: "(worst mean difference %.4f / 255; upside down would be %.1f)", worst, apart))
 }
 do {
-    // bitmap at 2x, the busiest moments
+    // bitmap at 2x, the busiest moments (the scenery is painted on the first frame, then put back: timed apart)
     for (s, t) in [(WordShow.dabke, 1.40), (.mabrouk, 0.9), (.ahweh, 1.6)] {
         let v = frame(s, at: t)
         let (_, g) = newSheet(Int(988 * 2), 60)
         NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = g
         g.cgContext.scaleBy(x: 2, y: 2)
+        let f0 = CFAbsoluteTimeGetCurrent()
+        v.draw(v.bounds)
+        let first = (CFAbsoluteTimeGetCurrent() - f0) * 1000
         let n = 120, t0 = CFAbsoluteTimeGetCurrent()
         for _ in 0..<n { v.draw(v.bounds) }
         NSGraphicsContext.restoreGraphicsState()
         let ms = (CFAbsoluteTimeGetCurrent() - t0) / Double(n) * 1000
-        print(String(format: "  %@: %.2f ms a frame at 2x (busiest) -> about %.0f%% of a core at 30 fps, for %.1f s, then nothing",
-                     s.rawValue as NSString, ms, ms * 30 / 10, s.length))
+        print(String(format: "  %@: %.2f ms a frame at 2x (busiest) -> about %.0f%% of a core at 60 fps, for %.1f s, then nothing (the first frame, painting the scenery: %.2f ms)",
+                     s.rawValue as NSString, ms, ms * 60 / 10, s.length, first))
         check("\(s.rawValue): a frame costs under 8 ms at 2x", ms < 8)
+        check("\(s.rawValue): within the ~5 ms a frame budget at 60 fps (bitmap, 2x)", ms < 5, String(format: "(%.2f ms)", ms))
     }
     // through a layer-backed window, the way the bar draws it (tools/preview/drawcost.swift)
     for (s, t) in [(WordShow.dabke, 1.40), (.mabrouk, 0.9), (.ahweh, 1.6)] {
@@ -300,9 +320,61 @@ do {
             times.append((CACurrentMediaTime() - t0) * 1000)
         }
         times.sort()
-        print(String(format: "  %@ through a layer-backed window: median %.2f ms, worst %.2f ms", s.rawValue as NSString, times[20], times.last!))
+        print(String(format: "  %@ through a layer-backed window: median %.2f ms (~%.0f%% of a core at 60 fps), worst %.2f ms",
+                     s.rawValue as NSString, times[20], times[20] * 6, times.last!))
         check("\(s.rawValue): layer-backed median under 12 ms", times[20] < 12)
+        check("\(s.rawValue): layer-backed median within the ~5 ms budget at 60 fps", times[20] < 5, String(format: "(%.2f ms)", times[20]))
+        let layer = v.scenery.cached(s.rawValue)
+        check("\(s.rawValue): through the window the scenery is cached at 2x or more (window \(v.window?.backingScaleFactor ?? 0)x)",
+              layer.map { CGFloat($0.image.width) >= 2 * $0.points.width && CGFloat($0.image.height) >= 2 * $0.points.height } ?? false,
+              layer.map { "(\($0.image.width) x \($0.image.height) px for \(Int($0.points.width)) x \(Int($0.points.height)) pt)" } ?? "(nothing cached)")
         win.orderOut(nil)
+    }
+}
+
+// ============================================================ 6b. the cached scenery at full resolution
+print("\n6b. the scenery cache (full resolution)")
+do {
+    for s in WordShow.allCases {
+        // built the app's way, drawn through a context that reports 1x (as the real bar's can): still 2x pixels
+        let v = frame(s, at: s.length * 0.4)
+        check("\(s.rawValue): nothing cached before the first frame", v.scenery.cached(s.rawValue) == nil && v.scenery.builds == 0)
+        _ = renderView(v, flipped: true, scale: 1)
+        let one = v.scenery.cached(s.rawValue)
+        check("\(s.rawValue): drawn through a 1x context, the scenery is cached at >= 2x its point size",
+              one.map { CGFloat($0.image.width) >= 2 * $0.points.width && CGFloat($0.image.height) >= 2 * $0.points.height && $0.points.width == 988 } ?? false,
+              one.map { "(\($0.image.width) x \($0.image.height) px for \(Int($0.points.width)) x \(Int($0.points.height)) pt)" } ?? "(nothing cached)")
+        // the same bitmap serves 2x frames; a 3x context gets a finer one; a narrower bar gets its own
+        for _ in 0..<3 { _ = renderView(v, flipped: false); _ = renderView(v, flipped: true) }
+        let twice = v.scenery.builds
+        _ = renderView(v, flipped: true, scale: 3)
+        let three = v.scenery.cached(s.rawValue)
+        check("\(s.rawValue): painted once for every 2x frame, again only for a finer context (3x: \(three.map { $0.image.width } ?? 0) px)",
+              twice == 1 && v.scenery.builds == 2 && (three.map { CGFloat($0.image.width) >= 3 * $0.points.width } ?? false))
+        // cached or painted straight in: the same picture, at 2x and at 1x
+        for scale in [2, 1] as [CGFloat] {
+            let sc = CelebrationScenery()
+            func art(_ cache: CelebrationScenery?) -> NSBitmapImageRep {
+                let (rep, g) = newSheet(Int(988 * scale), Int(30 * scale))
+                NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = g
+                let cg = g.cgContext
+                cg.scaleBy(x: scale, y: scale); cg.translateBy(x: 0, y: 30); cg.scaleBy(x: 1, y: -1)
+                NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: true)
+                WordArt.draw(s, v.timeline, outfit: .none, headphones: false, in: NSRect(x: 0, y: 0, width: 988, height: 30), scenery: cache)
+                NSGraphicsContext.restoreGraphicsState()
+                return rep
+            }
+            _ = art(sc)
+            let cached = art(sc), direct = art(nil)
+            let d = meanDiff(cached, direct), m = maxDiff(cached, direct)
+            let off = min(meanDiff(cached, shifted(direct, 1, 0)), meanDiff(cached, shifted(direct, 0, 1)))
+            // at 2x: the same pixels. Through a 1x context the 2x bitmap is filtered down (high quality), which softens hard
+            // edges (a floor's top, the pennants) by a pixel where painting at 1x does not: so there, the proof is that it is
+            // the same picture in the same place, far closer than the picture one pixel off
+            check("\(s.rawValue): at \(Int(scale))x the cached scenery is the same picture as painting it straight in",
+                  scale == 2 ? (d < 0.02 && m <= 3) : (d < 2.5 && d < off / 2),
+                  String(format: "(mean difference %.4f / 255, at most %d; one pixel off would be %.2f)", d, m, off))
+        }
     }
 }
 
@@ -353,16 +425,18 @@ do {
 
 // ============================================================ 8. GIFs
 print("\n8. GIFs")
+// the show ticks at 60 fps; a GIF cannot hold 60 (browsers slow delays under 2/100 s right down), so every other frame
 for s in WordShow.allCases {
     let r = Rig(s, seed: 11); r.play()
     var frames: [CGImage] = []
     frames.append(renderView(r.view, flipped: true).cgImage!)
+    var n = 0
     while r.view.isPlaying {
-        r.clock += 1.0 / 30; r.view.tick()
-        frames.append(renderView(r.view, flipped: true).cgImage!)
+        r.clock += 1.0 / 60; r.view.tick(); n += 1
+        if n % 2 == 0 || !r.view.isPlaying { frames.append(renderView(r.view, flipped: true).cgImage!) }
     }
     writeGIF(frames, path(s.rawValue, "gif"))
-    print("  \(s.rawValue): \(frames.count) frames")
+    print("  \(s.rawValue): \(n) ticks at 60 fps, \(frames.count) frames in the GIF at 30 fps")
 }
 
 print("\n" + (failures == 0 ? "ALL CHECKS PASS" : "\(failures) CHECK(S) FAILED") + "\nwrote \(path("sheet-988")), -sheet-572.png, -zoom-*.png, -dabke.gif, -mabrouk.gif, -ahweh.gif")

@@ -3,8 +3,9 @@ import Cocoa
 // ===========================================================================
 // Special days: the WHOLE bar celebrates (a moment, placement 1, like the disco). main.swift decides the day and the
 // time; these are the shows. Each is an NSButton conforming to MomentScene, built with its plain `Type()` and nothing
-// else; its script is a pure CelebrationPlan played by a CelebrationTimeline, its drawing a pure function of that
-// timeline (both in MomentWords.swift, with the fireworks, the captions and the flag).
+// else; its script is a pure CelebrationPlan played by a CelebrationTimeline at 60 fps, its drawing a pure function of
+// that timeline (both in MomentWords.swift, with the fireworks, the captions and the flag); what never moves (the wall,
+// the birthday's bunting and table) is painted once into the view's CelebrationScenery, at 2x or more.
 //
 //   IndependenceScene  22 November: the flag unfurls across the whole bar and the cedar grows in; then it flies on its
 //                      pole among red, white and green fireworks, the doctor and the mug cheering either side,
@@ -47,13 +48,19 @@ enum IndependenceArt {
                       right: NSRect(x: cx + 60, y: 0, width: w - 12 - cx - 60, height: 30))
     }
 
-    static func cards(width w: CGFloat) -> (left: (rect: NSRect, font: NSFont), right: (rect: NSRect, font: NSFont)) {
+    typealias Cards = (left: (rect: NSRect, font: NSFont), right: (rect: NSRect, font: NSFont))
+
+    static func cards(width w: CGFloat) -> Cards {
+        if let m = cardsMemo, m.width == w { return m.cards }          // fitting the fonts measures the lines: once a width
         let L = layout(width: w)
         let fl = CelebrationArt.font(for: english, room: L.left.width - 14, size: 12.5)
         let fr = CelebrationArt.font(for: arabic, room: L.right.width - 14, size: 13.5)
-        return ((CelebrationArt.pill(english, font: fl, centredIn: L.left), fl),
-                (CelebrationArt.pill(arabic, font: fr, centredIn: L.right), fr))
+        let c: Cards = ((CelebrationArt.pill(english, font: fl, centredIn: L.left), fl),
+                        (CelebrationArt.pill(arabic, font: fr, centredIn: L.right), fr))
+        cardsMemo = (w, c)
+        return c
     }
+    private static var cardsMemo: (width: CGFloat, cards: Cards)?
 
     static let colors: [NSColor] = [CelebrationArt.lebaneseRed, .white, CelebrationArt.lebaneseGreen]
 
@@ -82,12 +89,17 @@ enum IndependenceArt {
         }
     }
 
-    static func draw(_ tl: CelebrationTimeline, outfit: MugOutfit, headphones: Bool, in r: NSRect) {
+    /// A frame at the timeline's time. `scenery` caches the sky's wall (the view passes its own; without one it is
+    /// painted straight in, the same picture).
+    static func draw(_ tl: CelebrationTimeline, outfit: MugOutfit, headphones: Bool, in r: NSRect,
+                     scenery: CelebrationScenery? = nil) {
         let w = r.width, t = tl.t, ground = CelebrationArt.ground
         let L = layout(width: w)
         // a night sky; the flag first fills the whole bar, then comes down onto its pole
-        CelebrationArt.wall(NSColor(srgbRed: 0.02, green: 0.03, blue: 0.09, alpha: 1),
-                            NSColor(srgbRed: 0.05, green: 0.06, blue: 0.16, alpha: 1), in: r)
+        CelebrationArt.scenery(scenery, "independence", in: r) {
+            CelebrationArt.wall(NSColor(srgbRed: 0.02, green: 0.03, blue: 0.09, alpha: 1),
+                                NSColor(srgbRed: 0.05, green: 0.06, blue: 0.16, alpha: 1), in: r)
+        }
         CelebrationArt.stars(width: w, t: t)
         let k = CelebrationArt.smooth((t - shrinkFrom) / (shrinkTo - shrinkFrom))
         if k > 0 { CelebrationArt.drawFireworks(rockets(), t: t, width: w) }
@@ -178,9 +190,12 @@ enum BirthdayArt {
     }
 
     static func noteCard(_ note: String, width w: CGFloat) -> (rect: NSRect, font: NSFont) {
+        if let m = noteMemo, m.note == note, m.width == w { return m.card }    // a long note is measured a few times over
         let L = layout(width: w)
         let f = CelebrationArt.font(for: note, room: L.right.width - 14, size: 12, minSize: 10)
-        return (CelebrationArt.pill(note, font: f, centredIn: L.right), f)
+        let card = (CelebrationArt.pill(note, font: f, centredIn: L.right), f)
+        noteMemo = (note, w, card, nil)
+        return card
     }
 
     /// When a long note starts to slide, how fast, and how long the whole show then lasts (never more than 20 s).
@@ -188,13 +203,21 @@ enum BirthdayArt {
         let slideFrom = noteAt + 1.4
         guard let note, !note.isEmpty else { return (baseLength, slideFrom, slideSpeed) }
         let (r, f) = noteCard(note, width: w)
+        if let m = noteMemo, m.note == note, m.width == w, let known = m.timing { return known }
         let over = CelebrationArt.overflow(note, font: f, pill: r)
-        guard over > 0 else { return (baseLength, slideFrom, slideSpeed) }
+        let timing: (length: Double, slideFrom: Double, speed: CGFloat)
         let tail = 1.4 + 0.5                       // read its end, then the fade
         let natural = slideFrom + Double(over / slideSpeed) + tail
-        if natural <= 20 { return (max(baseLength, natural), slideFrom, slideSpeed) }
-        return (20, slideFrom, over / CGFloat(20 - tail - slideFrom))
+        if over <= 0 { timing = (baseLength, slideFrom, slideSpeed) }
+        else if natural <= 20 { timing = (max(baseLength, natural), slideFrom, slideSpeed) }
+        else { timing = (20, slideFrom, over / CGFloat(20 - tail - slideFrom)) }
+        noteMemo?.timing = timing
+        return timing
     }
+
+    /// The last note measured (it is drawn every frame, the same note at the same width).
+    private static var noteMemo: (note: String, width: CGFloat, card: (rect: NSRect, font: NSFont),
+                                  timing: (length: Double, slideFrom: Double, speed: CGFloat)?)?
 
     static func plan(note: String?, width w: CGFloat) -> CelebrationPlan {
         let has = !(note ?? "").isEmpty
@@ -219,18 +242,25 @@ enum BirthdayArt {
 
     // MARK: Drawing
 
-    static func draw(_ tl: CelebrationTimeline, note: String?, outfit: MugOutfit, headphones: Bool, in r: NSRect) {
+    /// A frame at the timeline's time. `scenery` caches the wall, and the bunting and the table the balloons rise
+    /// behind (the view passes its own; without one they are painted straight in, the same picture).
+    static func draw(_ tl: CelebrationTimeline, note: String?, outfit: MugOutfit, headphones: Bool, in r: NSRect,
+                     scenery: CelebrationScenery? = nil) {
         let w = r.width, t = tl.t, ground = CelebrationArt.ground
         let L = layout(width: w)
-        CelebrationArt.wall(NSColor(srgbRed: 0.12, green: 0.03, blue: 0.13, alpha: 1),
-                            NSColor(srgbRed: 0.21, green: 0.07, blue: 0.19, alpha: 1), in: r)
+        CelebrationArt.scenery(scenery, "birthday", in: r) {
+            CelebrationArt.wall(NSColor(srgbRed: 0.12, green: 0.03, blue: 0.13, alpha: 1),
+                                NSColor(srgbRed: 0.21, green: 0.07, blue: 0.19, alpha: 1), in: r)
+        }
         drawBalloons(width: w, t: t)
-        drawBunting(width: w)
-        // the table
-        NSColor(srgbRed: 0.38, green: 0.14, blue: 0.30, alpha: 1).setFill()
-        NSBezierPath(rect: NSRect(x: 0, y: ground - 0.6, width: w, height: r.height)).fill()
-        NSColor(srgbRed: 0.62, green: 0.30, blue: 0.52, alpha: 1).setFill()
-        NSBezierPath(rect: NSRect(x: 0, y: ground - 0.6, width: w, height: 0.8)).fill()
+        CelebrationArt.scenery(scenery, "birthday.front", in: r) {
+            drawBunting(width: w)
+            // the table
+            NSColor(srgbRed: 0.38, green: 0.14, blue: 0.30, alpha: 1).setFill()
+            NSBezierPath(rect: NSRect(x: 0, y: ground - 0.6, width: w, height: r.height)).fill()
+            NSColor(srgbRed: 0.62, green: 0.30, blue: 0.52, alpha: 1).setFill()
+            NSBezierPath(rect: NSRect(x: 0, y: ground - 0.6, width: w, height: 0.8)).fill()
+        }
 
         drawCake(at: L.cake, t: t)
 
@@ -524,12 +554,17 @@ enum NewYearArt {
         }
     }
 
-    static func draw(_ tl: CelebrationTimeline, countdown: Bool, year: Int, outfit: MugOutfit, headphones: Bool, in r: NSRect) {
+    /// A frame at the timeline's time. `scenery` caches the sky's wall (the view passes its own; without one it is
+    /// painted straight in, the same picture).
+    static func draw(_ tl: CelebrationTimeline, countdown: Bool, year: Int, outfit: MugOutfit, headphones: Bool, in r: NSRect,
+                     scenery: CelebrationScenery? = nil) {
         let w = r.width, t = tl.t, ground = CelebrationArt.ground
         let m = midnight(countdown: countdown)
         let L = layout(width: w, year: year)
-        CelebrationArt.wall(NSColor(srgbRed: 0.01, green: 0.02, blue: 0.08, alpha: 1),
-                            NSColor(srgbRed: 0.04, green: 0.05, blue: 0.16, alpha: 1), in: r)
+        CelebrationArt.scenery(scenery, "new year", in: r) {
+            CelebrationArt.wall(NSColor(srgbRed: 0.01, green: 0.02, blue: 0.08, alpha: 1),
+                                NSColor(srgbRed: 0.04, green: 0.05, blue: 0.16, alpha: 1), in: r)
+        }
         CelebrationArt.stars(width: w, t: t)
         if t >= m { CelebrationArt.drawFireworks(rockets(from: m), t: t, width: w) }
         drawBulbs(L, t: t, countdown: countdown)
@@ -681,6 +716,8 @@ final class IndependenceScene: NSButton, MomentScene {
     }
 
     let timeline = CelebrationTimeline()
+    /// The wall and whatever else never moves, painted once at 2x or more (the preview checks its resolution).
+    let scenery = CelebrationScenery()
     private let player = CelebrationPlayer()
     private(set) var outfit: MugOutfit = .none
     private(set) var headphones = false
@@ -743,7 +780,8 @@ final class IndependenceScene: NSButton, MomentScene {
         g.translateBy(x: bounds.minX, y: bounds.minY)
         let r = NSRect(x: 0, y: 0, width: bounds.width, height: bounds.height)
         NSBezierPath(rect: r).addClip()
-        IndependenceArt.draw(timeline, outfit: outfit, headphones: headphones, in: r)
+        scenery.windowScale = window?.backingScaleFactor ?? 0
+        IndependenceArt.draw(timeline, outfit: outfit, headphones: headphones, in: r, scenery: scenery)
         g.restoreGState()
     }
 }
@@ -779,6 +817,8 @@ final class BirthdayScene: NSButton, MomentScene {
     }
 
     let timeline = CelebrationTimeline()
+    /// The wall and whatever else never moves, painted once at 2x or more (the preview checks its resolution).
+    let scenery = CelebrationScenery()
     private let player = CelebrationPlayer()
     private var shownNote: String?
     private(set) var outfit: MugOutfit = .none
@@ -844,7 +884,9 @@ final class BirthdayScene: NSButton, MomentScene {
         g.translateBy(x: bounds.minX, y: bounds.minY)
         let r = NSRect(x: 0, y: 0, width: bounds.width, height: bounds.height)
         NSBezierPath(rect: r).addClip()
-        BirthdayArt.draw(timeline, note: isPlaying || timeline.t > 0 ? shownNote : note, outfit: outfit, headphones: headphones, in: r)
+        scenery.windowScale = window?.backingScaleFactor ?? 0
+        BirthdayArt.draw(timeline, note: isPlaying || timeline.t > 0 ? shownNote : note, outfit: outfit, headphones: headphones,
+                         in: r, scenery: scenery)
         g.restoreGState()
     }
 }
@@ -893,6 +935,8 @@ final class NewYearScene: NSButton, MomentScene {
     }
 
     let timeline = CelebrationTimeline()
+    /// The wall and whatever else never moves, painted once at 2x or more (the preview checks its resolution).
+    let scenery = CelebrationScenery()
     private let player = CelebrationPlayer()
     private var shown: (countdown: Bool, year: Int) = (false, 0)
     private(set) var outfit: MugOutfit = .none
@@ -960,7 +1004,9 @@ final class NewYearScene: NSButton, MomentScene {
         let r = NSRect(x: 0, y: 0, width: bounds.width, height: bounds.height)
         NSBezierPath(rect: r).addClip()
         let s: (countdown: Bool, year: Int) = isPlaying || timeline.t > 0 ? shown : (countdown, year)
-        NewYearArt.draw(timeline, countdown: s.countdown, year: s.year, outfit: outfit, headphones: headphones, in: r)
+        scenery.windowScale = window?.backingScaleFactor ?? 0
+        NewYearArt.draw(timeline, countdown: s.countdown, year: s.year, outfit: outfit, headphones: headphones, in: r,
+                        scenery: scenery)
         g.restoreGState()
     }
 }
