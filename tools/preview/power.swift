@@ -2,11 +2,49 @@ import Cocoa
 import ImageIO
 import UniformTypeIdentifiers
 _ = NSApplication.shared
+NSApp.setActivationPolicy(.accessory)
 
 // The battery monitor, rendered offscreen: every rhythm, the OFF GRID flash, the real globe bar around it,
 // an animated tour, CODE BLUE and its revive, and the typing heartbeat. Draws through a bottom-up AND a
-// top-down host and compares the pixels. FRAMES=<dir> also writes every tour frame as a PNG (GIF palettes
-// shift with the content, so before/after proofs compare these instead).
+// top-down host and compares the pixels. Its clock: 60 fps only while the globe bar is on screen (the
+// simulations below step it in 60 fps frames), and what a frame costs in a 2x bitmap and through a
+// layer-backed window. FRAMES=<dir> also writes every tour frame as a PNG (GIF palettes shift with the
+// content, so before/after proofs compare these instead).
+
+var failures = 0
+func check(_ name: String, _ ok: Bool, _ detail: String = "") {
+    print("  \(ok ? "ok   " : "FAIL ")\(name) \(detail)")
+    if !ok { failures += 1 }
+}
+/// One frame drawn the bar's way: the view in a layer-backed window, drawn by Core Animation (AppKit records the
+/// drawing and plays it into the layer), as tools/preview/drawcost.swift measures the games.
+func layerBackedCost(_ v: NSView, width: CGFloat, frames: Int = 120, prepare: (Int) -> Void) -> (median: Double, worst: Double, backing: CGFloat) {
+    let win = NSWindow(contentRect: NSRect(x: -3000, y: -3000, width: width, height: 30), styleMask: [.borderless], backing: .buffered, defer: false)
+    let root = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 30))
+    root.wantsLayer = true
+    win.contentView = root
+    v.frame = root.bounds
+    root.addSubview(v)
+    win.orderFrontRegardless()
+    v.needsDisplay = true; v.displayIfNeeded(); CATransaction.flush()
+    var times: [Double] = []
+    for i in 0..<frames {
+        prepare(i)
+        v.needsDisplay = true
+        let t0 = CACurrentMediaTime()
+        v.displayIfNeeded()
+        CATransaction.flush()
+        times.append((CACurrentMediaTime() - t0) * 1000)
+    }
+    let backing = win.backingScaleFactor
+    win.orderOut(nil); v.removeFromSuperview()
+    times.sort()
+    return (times[times.count / 2], times.last!, backing)
+}
+/// Percent of one core for a frame of `ms` at 60 fps.
+func core60(_ ms: Double) -> Double { ms * 60 / 10 }
+/// One frame of the monitor's clock.
+let frameDt = 1.0 / 60
 
 func newSheet(_ w: Int, _ h: Int) -> (NSBitmapImageRep, NSGraphicsContext) {
     let r = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h, bitsPerSample: 8, samplesPerPixel: 4,
@@ -43,6 +81,48 @@ for s in ["馃攱 62% 路 3h12m", "馃攱 100% 路 10h30m", "馃 12% 路 0h45m", "鈿★
 let typical = ("馃攱 62% 路 3h12m" as NSString).size(withAttributes: [.font: oldFont]).width
 print(String(format: "new tile width %.0f pt vs old text: typical %.0f pt, widest %.0f pt -> %@", W, typical, widest,
              W <= widest + 1 ? "NO WIDER THAN THE WIDEST TEXT IT REPLACES (the bar already coped with that)" : "WIDER THAN ANYTHING THE BAR HAS HELD: CHECK IT"))
+check("no wider than the widest text it replaces", W <= widest + 1, String(format: "(%.0f pt vs %.0f pt)", W, widest))
+
+// ---- the view and its clock
+print("the view and its clock:")
+do {
+    check("PowerMonitorView() is wired like every view on the bar", tapViewWiringProblem(PowerMonitorView()) == nil, tapViewWiringProblem(PowerMonitorView()) ?? "")
+    let v = PowerMonitorView()
+    check("paused (the globe bar is not on screen): no timer", v.frameInterval == nil)
+    v.paused = false
+    check("on screen: a 60 fps timer", v.frameInterval.map { abs($0 - 1.0 / 60) < 1e-9 } ?? false,
+          v.frameInterval.map { String(format: "(every %.2f ms)", $0 * 1000) } ?? "(none)")
+    let before = v.timerFires, t0 = v.time
+    RunLoop.main.run(until: Date().addingTimeInterval(1.0))
+    let fired = v.timerFires - before
+    check("a real second on the main run loop: ~60 frames, the sweep 1 s along (by the clock, not the frame count)",
+          (50...61).contains(fired) && abs(v.time - t0 - 1) < 0.1, String(format: "(%d frames, monitor clock +%.2f s)", fired, v.time - t0))
+    v.paused = true
+    let after = v.timerFires
+    RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+    check("paused again: the timer is gone and stays quiet", v.frameInterval == nil && v.timerFires == after)
+    // the same seconds in 30 fps or 60 fps frames: the same picture (the trace is written by time, not per frame)
+    func swept(_ fps: Double) -> PowerMonitorView {
+        let m = PowerMonitorView(); m.frame = NSRect(x: 0, y: 0, width: W, height: H)
+        m.power = PowerState(percent: 82, onAC: false, charging: false, minutesRemaining: 252)
+        for _ in 0..<Int(3.0 * fps) { m.step(1 / fps) }
+        return m
+    }
+    let a = swept(30), b = swept(60)
+    func px(_ m: PowerMonitorView) -> NSBitmapImageRep {
+        let (r, g) = newSheet(Int(W * 2), Int(H * 2))
+        NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = g
+        drawTopDown(g, origin: .zero, scale: 2, height: H) { NSColor.black.setFill(); NSRect(x: 0, y: 0, width: W, height: H).fill(); m.draw(m.bounds) }
+        NSGraphicsContext.restoreGraphicsState()
+        return r
+    }
+    let pa = px(a), pb = px(b)
+    var diff = 0.0
+    for k in 0..<(pa.bytesPerRow * pa.pixelsHigh) { diff += abs(Double(pa.bitmapData![k]) - Double(pb.bitmapData![k])) }
+    diff /= Double(pa.bytesPerRow * pa.pixelsHigh)
+    check("3 s in 30 fps or 60 fps frames: the same moment, the same trace (nothing speeds up)", abs(a.time - b.time) < 1e-6 && diff < 0.5,
+          String(format: "(clock %.3f s vs %.3f s, mean pixel difference %.4f / 255)", a.time, b.time, diff))
+}
 
 // ---- helpers
 func monitor(_ st: PowerState, warm: Double = 4.0) -> PowerMonitorView {
@@ -50,7 +130,7 @@ func monitor(_ st: PowerState, warm: Double = 4.0) -> PowerMonitorView {
     v.frame = NSRect(x: 0, y: 0, width: W, height: H)
     v.power = st
     var t = 0.0
-    while t < warm { v.step(1.0 / 30); t += 1.0 / 30 }
+    while t < warm { v.step(frameDt); t += frameDt }
     return v
 }
 func ps(_ pct: Int, ac: Bool = false, charging: Bool = false, mins: Int? = nil) -> PowerState {
@@ -108,6 +188,7 @@ do {
 }
 print(String(format: "orientation check, %d states: worst mean pixel difference %.4f / 255 -> %@", rows.count, worstDiff,
              worstDiff < 1.0 ? "SAME PICTURE ON BOTH HOSTS" : "HOSTS DISAGREE"))
+check("every rhythm: the same picture on both hosts", worstDiff < 1.0, String(format: "(%.4f / 255)", worstDiff))
 
 // ---- 2. the real globe bar around it: before (text) and after (monitor)
 func globeBar(_ g: NSGraphicsContext, origin: CGPoint, scale: CGFloat, power: PowerState, newLook: Bool, name: String) {
@@ -202,7 +283,7 @@ do {
         if b.event { v.offGrid() }
         let n = Int(b.seconds * fps)
         for _ in 0..<n {
-            for _ in 0..<2 { v.step(1.0 / 30) }                      // two 30fps ticks per 15fps GIF frame
+            for _ in 0..<4 { v.step(frameDt) }                       // four 60 fps ticks per 15 fps GIF frame
             let (rep, g) = newSheet(Int(W * sc) + 40, Int(H * sc) + 50)
             NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = g
             NSColor.black.setFill(); NSRect(x: 0, y: 0, width: rep.pixelsWide, height: rep.pixelsHigh).fill()
@@ -239,9 +320,9 @@ func meanDiff(_ a: NSBitmapImageRep, _ b: NSBitmapImageRep) -> Double {
 }
 var newWorst = 0.0
 func checkHosts(_ v: PowerMonitorView) { newWorst = max(newWorst, meanDiff(render(v, scale: 3, flipped: false), render(v, scale: 3, flipped: true))) }
-func run(_ v: PowerMonitorView, _ seconds: Double) { var t = 0.0; while t < seconds - 1e-9 { v.step(1.0 / 30); t += 1.0 / 30 } }
+func run(_ v: PowerMonitorView, _ seconds: Double) { var t = 0.0; while t < seconds - 1e-9 { v.step(frameDt); t += frameDt } }
 /// Step until the code blue breath (0.8 Hz) is at `phase` (0 = dim, 0.5 = bright).
-func runToBreath(_ v: PowerMonitorView, _ phase: Double) { while abs((v.time * 0.8 - phase).truncatingRemainder(dividingBy: 1)) > 0.03 { v.step(1.0 / 30) } }
+func runToBreath(_ v: PowerMonitorView, _ phase: Double) { while abs((v.time * 0.8 - phase).truncatingRemainder(dividingBy: 1)) > 0.03 { v.step(frameDt) } }
 
 /// A sheet of states at REAL size: drawn at 2x pixels, then magnified 4x with nearest-neighbour.
 func realSizeSheet(_ states: [(String, PowerMonitorView)], to file: String) {
@@ -325,12 +406,13 @@ do {
                                                   (2.5, ps(5, ac: true, charging: true), "charging")]
     for (secs, st, say) in script {
         v.power = st
-        for _ in 0..<Int(secs * fps) { v.step(1.0 / 30); v.step(1.0 / 30); gif.add(v, say) }
+        for _ in 0..<Int(secs * fps) { for _ in 0..<4 { v.step(frameDt) }; gif.add(v, say) }      // four 60 fps ticks a GIF frame
     }
     gif.finish()
 }
 let expected = ["code blue: 5%, unplugged", "code blue: mains back, revive: Clear!", "code blue: shock", "code blue: ROSC over, charging"]
 print("revive log: \(logs) -> \(logs == expected ? "AS DESIGNED" : "UNEXPECTED")")
+check("the revive logs exactly as designed", logs == expected)
 
 // a mains flip she never saw (the bar was closed) must not replay the defibrillator when the bar opens again
 do {
@@ -341,6 +423,7 @@ do {
     v.paused = false; run(v, 1); v.paused = true
     let ok = !l.contains { $0.contains("revive: Clear!") } && l.contains { $0.contains("no revive") }
     print("mains back while the bar was closed: \(l.last ?? "-") -> \(ok ? "NO STALE REVIVE" : "REVIVED LATE: CHECK IT")")
+    check("mains back while the bar was closed: no stale revive", ok)
 }
 // a loose plug: unplugged again during "Clear!" must stop the revive (no shock) and give the battery its own picture back
 do {
@@ -350,7 +433,9 @@ do {
     v.power = ps(4, mins: 8); v.offGrid(); run(v, 6)
     let clean = newMonitor(ps(4, mins: 8)); run(clean, 4)
     let ok = l.contains { $0.contains("revive stopped") } && !l.contains("code blue: shock")
-    print("unplugged again mid-revive: \(ok ? "REVIVE STOPPED, NO SHOCK" : "REVIVE KEPT GOING: CHECK IT"), then \(meanDiff(render(v, scale: 2), render(clean, scale: 2)) < 1 ? "CODE BLUE AGAIN" : "NOT CODE BLUE")")
+    let again = meanDiff(render(v, scale: 2), render(clean, scale: 2)) < 1
+    print("unplugged again mid-revive: \(ok ? "REVIVE STOPPED, NO SHOCK" : "REVIVE KEPT GOING: CHECK IT"), then \(again ? "CODE BLUE AGAIN" : "NOT CODE BLUE")")
+    check("unplugged again mid-revive: revive stopped, no shock, code blue again", ok && again)
 }
 
 // ---- 5. the typing heartbeat
@@ -370,11 +455,11 @@ func typist(from t0: Double) -> [(Double, PowerMonitorView.Keystroke)] {
     }
     return out
 }
-/// Advance one 30 fps frame, delivering the keys that fell inside it (several keys in one frame are coalesced).
+/// Advance one 60 fps frame, delivering the keys that fell inside it (several keys in one frame are coalesced).
 func frame(_ v: PowerMonitorView, _ keys: inout [(Double, PowerMonitorView.Keystroke)], _ clock: inout Double) {
-    clock += 1.0 / 30
+    clock += frameDt
     while let k = keys.first, k.0 <= clock { v.keystroke(k.1); keys.removeFirst() }
-    v.step(1.0 / 30)
+    v.step(frameDt)
 }
 do {
     // stills: blips over each rhythm, mid-sentence
@@ -407,7 +492,7 @@ do {
         var keys = typist(from: v.time + 0.3), clock = v.time
         let t0 = v.time
         while v.time < t0 + 9.0 {
-            frame(v, &keys, &clock); frame(v, &keys, &clock)
+            for _ in 0..<4 { frame(v, &keys, &clock) }               // four 60 fps frames a GIF frame
             let say = v.typingWPM.map { "typing, \(name): \($0) wpm" } ?? (keys.isEmpty ? "\(name): stopped, the runtime is back" : "\(name)")
             gif.add(v, say)
         }
@@ -428,46 +513,72 @@ do {
     }
     let late = readings.suffix(60)
     print("wpm readout for a ~66 wpm typist: first shows \(readings.first ?? 0) wpm, \(String(format: "%.1f", firstAt)) s after her first key, settles at \(late.min() ?? 0)-\(late.max() ?? 0) wpm")
+    check("a ~66 wpm typist reads ~66 wpm, from her first second", firstAt >= 0 && firstAt < 1.5 && (late.min() ?? 0) >= 60 && (late.max() ?? 999) <= 72,
+          "(first \(readings.first ?? 0) wpm at \(String(format: "%.1f", firstAt)) s, settles at \(late.min() ?? 0)-\(late.max() ?? 0))")
     run(v, 3.1)
     print("3.1 s after the last key: readout \(v.typingWPM.map(String.init) ?? "gone, runtime back")")
+    check("3.1 s after the last key: the runtime is back", v.typingWPM == nil)
 
     // one stray key (space to pause a video) is a blip, not typing: no rate replaces the runtime
     let stray = newMonitor(ps(82, mins: 252)); stray.paused = false; run(stray, 2)
     stray.keystroke(.space); var shown = false
-    for _ in 0..<120 { stray.step(1.0 / 30); if stray.typingWPM != nil { shown = true } }
+    for _ in 0..<240 { stray.step(frameDt); if stray.typingWPM != nil { shown = true } }
     print("one stray key: \(shown ? "A RATE WAS SHOWN: CHECK IT" : "no rate shown, the runtime stays")")
+    check("one stray key: no rate shown", !shown)
 
     // paused (bar not on screen): keys must change nothing at all
     let a = newMonitor(ps(82, mins: 252)), b = newMonitor(ps(82, mins: 252))
     run(a, 4); run(b, 4)
     for _ in 0..<200 { a.keystroke(.letter); a.keystroke(.enter) }
     run(a, 1); run(b, 1)
-    print("200 key pairs while paused: \(meanDiff(render(a, scale: 2), render(b, scale: 2)) == 0 ? "PIXEL-IDENTICAL TO NO TYPING (nothing queued, nothing drawn)" : "TYPING LEAKED THROUGH A PAUSE")")
+    let same = meanDiff(render(a, scale: 2), render(b, scale: 2)) == 0
+    print("200 key pairs while paused: \(same ? "PIXEL-IDENTICAL TO NO TYPING (nothing queued, nothing drawn)" : "TYPING LEAKED THROUGH A PAUSE")")
+    check("keys while paused change nothing", same)
 }
 
-// ---- 6. frame cost (drawing at 2x, as the real bar does)
+// ---- 6. frame cost at 60 fps: drawing at 2x, as the real bar does, and the bar's way (a layer-backed window)
+var costLine = ""
 do {
+    // 6 keys a second while typing (a key every 10th frame, every third key a space)
+    func press(_ v: PowerMonitorView, _ i: Int) { if i % 10 == 0 { v.keystroke(i % 30 == 0 ? .space : .letter) } }
     func cost(_ v: PowerMonitorView, keys: Bool = false) -> Double {
         let (_, g) = newSheet(Int(W * 2), Int(H * 2))
         var total = 0.0
         for i in 0..<300 {
-            if keys && i % 5 == 0 { v.keystroke(i % 15 == 0 ? .space : .letter) }
-            v.step(1.0 / 30)
+            if keys { press(v, i) }
+            v.step(frameDt)
             let t0 = CACurrentMediaTime()
             drawTopDown(g, origin: .zero, scale: 2, height: H) { v.draw(v.bounds) }
             total += CACurrentMediaTime() - t0
         }
         return total / 300 * 1000
     }
-    let normal = newMonitor(ps(82, mins: 252)); run(normal, 4)
-    let blue = newMonitor(ps(4, mins: 8)); run(blue, 4)
-    let typing = newMonitor(ps(82, mins: 252)); typing.paused = false; run(typing, 4)
-    let rev = newMonitor(ps(4, mins: 8)); run(rev, 4); rev.power = ps(4, ac: true, charging: true)
-    let (n, cb, ty, rv) = (cost(normal), cost(blue), cost(typing, keys: true), cost(rev))
-    print(String(format: "frame cost at 2x: normal %.2f ms, code blue %.2f ms, typing %.2f ms, revive %.2f ms (x 30 fps = %.1f%% of a core at worst), only while the globe bar is on screen",
-                 n, cb, ty, rv, max(n, cb, ty, rv) * 30 / 10))
+    func monitors() -> [PowerMonitorView] {
+        let normal = newMonitor(ps(82, mins: 252)); run(normal, 4)
+        let blue = newMonitor(ps(4, mins: 8)); run(blue, 4)
+        let typing = newMonitor(ps(82, mins: 252)); typing.paused = false; run(typing, 4)
+        let rev = newMonitor(ps(4, mins: 8)); run(rev, 4); rev.power = ps(4, ac: true, charging: true)
+        return [normal, blue, typing, rev]
+    }
+    let m = monitors()
+    let (n, cb, ty, rv) = (cost(m[0]), cost(m[1]), cost(m[2], keys: true), cost(m[3]))
+    print(String(format: "frame cost at 2x: normal %.2f ms, code blue %.2f ms, typing %.2f ms, revive %.2f ms (x 60 fps = %.1f%% of a core at worst), only while the globe bar is on screen",
+                 n, cb, ty, rv, core60(max(n, cb, ty, rv))))
+    let l = monitors()
+    let layered = l.enumerated().map { (k, v) in layerBackedCost(v, width: W) { i in if k == 2 { press(v, i) }; v.step(frameDt) } }
+    let lw = layered.map { $0.median }.max()!
+    print(String(format: "frame cost, layer-backed window (%.0fx, median): normal %.2f ms, code blue %.2f ms, typing %.2f ms, revive %.2f ms (x 60 fps = %.1f%% of a core at worst)",
+                 layered[0].backing, layered[0].median, layered[1].median, layered[2].median, layered[3].median, core60(lw)))
+    let worst = max(n, cb, ty, rv, lw)
+    costLine = String(format: "worst %.2f ms in a 2x bitmap, %.2f ms layer-backed -> %.1f%% of a core at 60 fps, only while the globe bar is on screen",
+                      max(n, cb, ty, rv), lw, core60(worst))
+    check("a frame costs well under 5 ms, both ways", worst < 5, String(format: "(%.2f ms)", worst))
 }
 
 print(String(format: "orientation check, code blue + typing stills: worst mean pixel difference %.4f / 255 -> %@", newWorst,
              newWorst < 1.0 ? "SAME PICTURE ON BOTH HOSTS" : "HOSTS DISAGREE"))
+check("code blue and typing stills: the same picture on both hosts", newWorst < 1.0, String(format: "(%.4f / 255)", newWorst))
+print("\nframe cost: " + costLine)
+print("\n" + (failures == 0 ? "ALL CHECKS PASS" : "\(failures) CHECK(S) FAILED"))
 print("wrote \(outPath), -bar.png, -tour.gif, -codeblue.png, -revive.gif, -typing.png, -typing.gif")
+if failures > 0 { exit(1) }

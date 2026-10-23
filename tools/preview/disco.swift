@@ -2,10 +2,12 @@ import Cocoa
 import ImageIO
 import UniformTypeIdentifiers
 _ = NSApplication.shared
+NSApp.setActivationPolicy(.accessory)
 
 // The secret disco, proved offscreen: the five-tap combo, the beat timeline in virtual time (every beat once, even
-// with late frames), that the clock stops by itself and calls back once, both hosts, a frame's cost, the mug and its
-// shades at real size, stills of the whole bar and an animated GIF of all 8 seconds.
+// with late frames), that the clock runs at 60 fps only while it plays, stops by itself and calls back once, both
+// hosts, a frame's cost (in a 2x bitmap and through a layer-backed window, at 572 pt and her bar's 988 pt), the mug
+// and its shades at real size, stills of the whole bar and an animated GIF of the whole show.
 
 func newSheet(_ w: Int, _ h: Int) -> (NSBitmapImageRep, NSGraphicsContext) {
     let r = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h, bitsPerSample: 8, samplesPerPixel: 4,
@@ -41,8 +43,36 @@ func check(_ name: String, _ ok: Bool, _ detail: String = "") {
     print("  \(ok ? "ok   " : "FAIL ")\(name) \(detail)")
     if !ok { failures += 1 }
 }
+/// One frame drawn the bar's way: the view in a layer-backed window, drawn by Core Animation (AppKit records the
+/// drawing and plays it into the layer), as tools/preview/drawcost.swift measures the games.
+func layerBackedCost(_ v: NSView, width: CGFloat, frames: Int = 120, prepare: (Int) -> Void) -> (median: Double, worst: Double, backing: CGFloat) {
+    let win = NSWindow(contentRect: NSRect(x: -3000, y: -3000, width: width, height: 30), styleMask: [.borderless], backing: .buffered, defer: false)
+    let root = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 30))
+    root.wantsLayer = true
+    win.contentView = root
+    v.frame = root.bounds
+    root.addSubview(v)
+    win.orderFrontRegardless()
+    v.needsDisplay = true; v.displayIfNeeded(); CATransaction.flush()
+    var times: [Double] = []
+    for i in 0..<frames {
+        prepare(i)
+        v.needsDisplay = true
+        let t0 = CACurrentMediaTime()
+        v.displayIfNeeded()
+        CATransaction.flush()
+        times.append((CACurrentMediaTime() - t0) * 1000)
+    }
+    let backing = win.backingScaleFactor
+    win.orderOut(nil); v.removeFromSuperview()
+    times.sort()
+    return (times[times.count / 2], times.last!, backing)
+}
+/// Percent of one core for a frame of `ms` at 60 fps.
+func core60(_ ms: Double) -> Double { ms * 60 / 10 }
 
 let W = DiscoView.preferredWidth, H: CGFloat = 30
+var costLine = ""
 let outPath = CommandLine.arguments[1]
 func path(_ suffix: String, _ ext: String = "png") -> String { outPath.replacingOccurrences(of: ".png", with: "-\(suffix).\(ext)") }
 
@@ -65,7 +95,7 @@ final class Rig {
         view.onBeat = { [unowned self] i in self.beats.append((i, self.clock - 100)) }
     }
     func play() { started = clock; view.play { [unowned self] in self.completions += 1 } }
-    func run(until t: Double, fps: Double = 30, jitter: ((Int) -> Double)? = nil) {
+    func run(until t: Double, fps: Double = 60, jitter: ((Int) -> Double)? = nil) {
         var n = 0
         while clock - started < t {
             clock += 1 / fps + (jitter?(n) ?? 0)
@@ -103,23 +133,47 @@ do {
     check("a pause forgets the taps before it", !afterPause && lone.streak == 1, "(streak \(lone.streak))")
 }
 
+// ============================================================ 1b. the view and its clock
+print("\nthe view and its clock:")
+do {
+    check("DiscoView() is wired for Touch Bar taps", tapViewWiringProblem(DiscoView()) == nil, tapViewWiringProblem(DiscoView()) ?? "")
+    let v = DiscoView()
+    check("before it plays: no timer", v.frameInterval == nil)
+    var done = 0
+    v.play { done += 1 }
+    check("playing: a 60 fps timer", v.frameInterval.map { abs($0 - 1.0 / 60) < 1e-9 } ?? false,
+          v.frameInterval.map { String(format: "(every %.2f ms)", $0 * 1000) } ?? "(none)")
+    let before = v.timerFires
+    RunLoop.main.run(until: Date().addingTimeInterval(1.0))
+    let fired = v.timerFires - before
+    check("a real second on the main run loop: ~60 frames, the show 1 s along", (50...61).contains(fired) && abs(v.scene.t - 1) < 0.1,
+          String(format: "(%d frames, scene at %.2f s)", fired, v.scene.t))
+    v.stop()
+    let after = v.timerFires
+    RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+    check("stopped: the timer is gone and stays quiet", v.frameInterval == nil && v.timerFires == after && done == 0)
+    // finished: the clock stops by itself (virtual time, so this does not take 13 s)
+    let r = Rig(); r.play(); r.run(until: DiscoScene.length + 0.5)
+    check("finished: no timer", r.view.frameInterval == nil && !r.view.isPlaying)
+}
+
 // ============================================================ 2. the timeline in virtual time
-print("\nthe timeline (virtual clock):")
+print("\nthe timeline (virtual clock, 60 fps):")
 do {
     let r = Rig(); r.play()
     var confettiAt: [Double: Int] = [:]
     var maxPieces = 0
     let reveal = DiscoScene.reveal, encore = DiscoScene.encore, end = DiscoScene.length
     while r.clock - 100 < end + 1 {
-        r.clock += 1.0 / 30; r.view.tick()
+        r.clock += 1.0 / 60; r.view.tick()
         let t = r.view.scene.t
-        for m in [0.45, 0.55, reveal - 0.05, reveal + 0.05, encore + 0.05, end - 0.01] where abs(t - m) < 1.0 / 60 { confettiAt[m] = r.view.scene.confetti.count }
+        for m in [0.45, 0.55, reveal - 0.05, reveal + 0.05, encore + 0.05, end - 0.01] where abs(t - m) < 1.0 / 120 { confettiAt[m] = r.view.scene.confetti.count }
         maxPieces = max(maxPieces, r.view.scene.confetti.count)
     }
     let idx = r.beats.map { $0.0 }
     check("\(DiscoScene.beats) beats, each once, in order", idx == Array(0..<DiscoScene.beats), "\(idx.count) beats")
     let late = r.beats.map { b in b.1 - (DiscoScene.firstBeat + Double(b.0) * DiscoScene.beatLength) }.max() ?? 99
-    check("each beat fires within one frame of its time", late >= 0 && late < 1.0 / 30 + 1e-9, String(format: "(worst %.1f ms late)", late * 1000))
+    check("each beat fires within one frame of its time", late >= 0 && late < 1.0 / 60 + 1e-9, String(format: "(worst %.1f ms late)", late * 1000))
     check("confetti from the ball on the first beat", (confettiAt[0.45] ?? -1) == 0 && (confettiAt[0.55] ?? 0) > 20,
           "(\(confettiAt[0.45] ?? -1) before, \(confettiAt[0.55] ?? -1) after)")
     check("confetti over the note when it appears", (confettiAt[reveal + 0.05] ?? 0) >= 50, "(\(confettiAt[reveal + 0.05] ?? -1) pieces)")
@@ -130,7 +184,7 @@ do {
 
     // late, uneven frames (a busy Mac): still every beat exactly once, and still one callback
     let j = Rig(); j.play()
-    j.run(until: DiscoScene.length + 1, fps: 30, jitter: { n in n % 7 == 3 ? 0.21 : (n % 5 == 0 ? 0.04 : 0) })
+    j.run(until: DiscoScene.length + 1, fps: 60, jitter: { n in n % 7 == 3 ? 0.21 : (n % 5 == 0 ? 0.04 : 0) })
     check("with late, uneven frames: still every beat once, one callback", j.beats.map { $0.0 } == Array(0..<DiscoScene.beats) && j.completions == 1)
 
     // ticks after the end change nothing; stop() cancels the callback
@@ -143,8 +197,16 @@ do {
     j.play(); j.run(until: DiscoScene.length + 1)
     check("it can play again from the start", j.completions == 2 && j.beats.count == 2 * DiscoScene.beats)
 
-    let frames = Int((DiscoScene.length * 30).rounded())
-    print(String(format: "  frames while it plays: ~%d (30 fps for %.0f s), then none", frames, DiscoScene.length))
+    // the timeline is the clock's, not the frame count's: at 30 fps or 60 the show is the same length, and
+    // every beat lands at the same moment (within a frame)
+    let half = Rig(); half.play(); half.run(until: DiscoScene.length + 1, fps: 30)
+    let full = Rig(); full.play(); full.run(until: DiscoScene.length + 1, fps: 60)
+    let beatGap = zip(half.beats, full.beats).map { abs($0.1 - $1.1) }.max() ?? 99
+    check("the same show at 30 fps and 60 fps: nothing speeds up", half.beats.count == full.beats.count && beatGap < 1.0 / 30 + 1e-9 && half.completions == 1 && full.completions == 1,
+          String(format: "(beats at most %.1f ms apart)", beatGap * 1000))
+
+    let frames = Int((DiscoScene.length * 60).rounded())
+    print(String(format: "  frames while it plays: ~%d (60 fps for %.0f s), then none", frames, DiscoScene.length))
 }
 
 // ============================================================ 3. the note fits, whatever the bar gives it
@@ -179,7 +241,7 @@ do {
     let (mr, _) = DiscoArt.card(DiscoScene().message, width: W)
     let s = DiscoScene()
     var mugRight: CGFloat = 0
-    for k in 0..<Int(DiscoScene.time(ofBeat: DiscoScene.dabkeBeat) * 30) { s.advance(to: Double(k) / 30); mugRight = max(mugRight, DiscoArt.dancer(s, width: W).feet.x + 14) }
+    for k in 0..<Int(DiscoScene.time(ofBeat: DiscoScene.dabkeBeat) * 60) { s.advance(to: Double(k) / 60); mugRight = max(mugRight, DiscoArt.dancer(s, width: W).feet.x + 14) }
     check("the dancing mug never reaches the ball or the note", mugRight < DiscoArt.ballCentre(width: W).x - DiscoArt.ballRadius && mugRight < mr.minX,
           String(format: "(mug's right edge at most %.0f pt)", mugRight))
 }
@@ -200,8 +262,8 @@ do {
     let s = DiscoScene()
     var top = CGFloat.infinity, when = 0.0
     let sc: CGFloat = 2, pad: CGFloat = 20
-    for k in 0..<Int(DiscoScene.time(ofBeat: DiscoScene.dabkeBeat) * 30) {
-        s.advance(to: Double(k) / 30)
+    for k in 0..<Int(DiscoScene.time(ofBeat: DiscoScene.dabkeBeat) * 60) {
+        s.advance(to: Double(k) / 60)
         let (pose, feet, drop) = DiscoArt.dancer(s, width: W)
         guard drop == 0 else { continue }                       // the shades dropping on start above the bar, on purpose
         let (rep, g) = newSheet(Int(60 * sc), Int((H + pad) * sc))
@@ -281,15 +343,74 @@ do {
     check("the same picture on a bottom-up and a top-down host", worst < 0.5,
           String(format: "(worst mean difference %.4f / 255; upside down would be %.1f)", worst, flippedApart))
 
-    // the busiest moment: note up, confetti flying, lights on
-    let r = Rig(seed: 3); r.play(); r.run(until: 4.3)
-    let (_, g) = newSheet(Int(W * 2), Int(H * 2))
-    NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = g
-    let n = 300, t0 = CFAbsoluteTimeGetCurrent()
-    for _ in 0..<n { drawTopDown(g, origin: .zero, scale: 2, height: H) { r.view.draw(r.view.bounds) } }
-    NSGraphicsContext.restoreGraphicsState()
-    let ms = (CFAbsoluteTimeGetCurrent() - t0) / Double(n) * 1000
-    print(String(format: "  frame cost: %.2f ms at 2x (the busiest moment) -> about %.1f%% of a core at 30 fps, for 8 s, then nothing", ms, ms * 30 / 10))
+    // the pre-drawn layers (the wall, the floor's tiles for the beat, the note once it has popped in) must give the
+    // same picture as drawing everything in full, at every stage of the show
+    var layerWorst = 0.0, layerFlip = 999.0
+    for t in [0.2, 1.37, 3.1, 4.6, 6.3, 7.3, 8.05, 9.9, 11.2, 12.7] {
+        let r = Rig(seed: 3); r.play(); r.run(until: t)
+        let cached = viewPixels(r.view, flipped: true)
+        DiscoArt.usesLayers = false
+        let full = viewPixels(r.view, flipped: true), fullUp = viewPixels(r.view, flipped: false)
+        DiscoArt.usesLayers = true
+        layerWorst = max(layerWorst, meanDiff(cached, full))
+        let (fl, fg) = newSheet(Int(W * 2), Int(H * 2))
+        NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = fg
+        fg.cgContext.translateBy(x: 0, y: H * 2); fg.cgContext.scaleBy(x: 1, y: -1)
+        fg.cgContext.draw(fullUp.cgImage!, in: CGRect(x: 0, y: 0, width: W * 2, height: H * 2))
+        NSGraphicsContext.restoreGraphicsState()
+        layerFlip = min(layerFlip, meanDiff(full, fl))
+    }
+    check("pre-drawn layers: the same picture as drawing it all in full", layerWorst < 0.5,
+          String(format: "(worst mean difference %.4f / 255; upside down would be %.1f)", layerWorst, layerFlip))
+    // full resolution: layers built through a context that reports 1x are still 2x (a width not drawn yet, so they
+    // are built here; at 4.0 s the beat is lit and the note has popped in, so every layer is in use)
+    do {
+        let lw: CGFloat = 700
+        let r = Rig(seed: 3); r.view.frame = NSRect(x: 0, y: 0, width: lw, height: H); r.play(); r.run(until: 4.0)
+        let (_, g1) = newSheet(Int(lw), Int(H))
+        NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = g1
+        drawTopDown(g1, origin: .zero, scale: 1, height: H) { r.view.draw(r.view.bounds) }
+        NSGraphicsContext.restoreGraphicsState()
+        let ls = DiscoArt.cachedLayers
+        let ok = ls.count == 4 && ls.allSatisfy { CGFloat($0.image.width) >= 2 * $0.points.width - 0.01 && CGFloat($0.image.height) >= 2 * $0.points.height - 0.01 }
+        check("built through a 1x context: every pre-drawn layer is at least 2x", ok,
+              "(" + ls.map { String(format: "%@ %.0fx%.0f pt -> %dx%d px", $0.slot, $0.points.width, $0.points.height, $0.image.width, $0.image.height) }.joined(separator: ", ") + ")")
+        check("the scale rule: max(2, the window's, the context's)",
+              DiscoArt.cacheScale(context: 1, backing: nil) == 2 && DiscoArt.cacheScale(context: 1, backing: 1) == 2 &&
+              DiscoArt.cacheScale(context: 1, backing: 3) == 3 && DiscoArt.cacheScale(context: 2.5, backing: 2) == 2.5)
+    }
+
+    // the busiest moments of each act: the note up over the disco with confetti flying, the dabke line stomping,
+    // the fireworks with the note back and its confetti; at the 572 pt it starts at and the 988 pt of her bar
+    let moments: [(String, Double)] = [("disco + note", 2.7), ("dabke stomp", 8.05), ("fireworks + note", 10.9)]
+    var worstBitmap = 0.0, worstLayer = 0.0, layerBacking: CGFloat = 0
+    for bw in [W, 988] as [CGFloat] {
+        var parts: [String] = []
+        for (name, at) in moments {
+            let r = Rig(seed: 3); r.view.frame = NSRect(x: 0, y: 0, width: bw, height: H); r.play(); r.run(until: at)
+            let (_, g) = newSheet(Int(bw * 2), Int(H * 2))
+            NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = g
+            let n = 120, t0 = CFAbsoluteTimeGetCurrent()
+            for _ in 0..<n { drawTopDown(g, origin: .zero, scale: 2, height: H) { r.view.draw(r.view.bounds) } }
+            NSGraphicsContext.restoreGraphicsState()
+            let ms = (CFAbsoluteTimeGetCurrent() - t0) / Double(n) * 1000
+            // the bar's way: the show running on (60 fps steps) in a layer-backed window. Three rounds from the same
+            // moment, keeping the lowest median: what the frame costs, not what a busy Mac (other builds, a virus
+            // scan) happened to steal from one round
+            let l = (0..<3).map { _ -> (median: Double, worst: Double, backing: CGFloat) in
+                let q = Rig(seed: 3); q.view.frame = NSRect(x: 0, y: 0, width: bw, height: H); q.play(); q.run(until: at)
+                return layerBackedCost(q.view, width: bw) { _ in q.clock += 1.0 / 60; q.view.tick() }
+            }.min { $0.median < $1.median }!
+            worstBitmap = max(worstBitmap, ms); worstLayer = max(worstLayer, l.median); layerBacking = l.backing
+            parts.append(String(format: "%@ %.2f / %.2f ms", name, ms, l.median))
+        }
+        print(String(format: "  at %.0f pt (2x bitmap / layer-backed %.0fx, median): ", bw, layerBacking) + parts.joined(separator: ", "))
+    }
+    costLine = String(format: "busiest frame %.2f ms in a 2x bitmap, %.2f ms layer-backed (median) -> %.1f%% of a core at 60 fps, for the 13 s show only",
+                      worstBitmap, worstLayer, core60(max(worstBitmap, worstLayer)))
+    print("  frame cost: " + costLine)
+    check("the busiest frame costs under 5 ms, both ways, even at 988 pt", max(worstBitmap, worstLayer) < 5,
+          String(format: "(%.2f ms)", max(worstBitmap, worstLayer)))
 }
 
 // ============================================================ 6. stills at real size (2x pixels, magnified 3x with nearest-neighbour)
@@ -353,13 +474,15 @@ do {
     save(close, path("mug"))
 }
 
-// ============================================================ 7. the whole scene as a GIF (30 fps, real 2x pixels)
+// ============================================================ 7. the whole scene as a GIF (real 2x pixels; the show runs at
+// 60 fps, the GIF keeps every other frame: a GIF cannot show 60)
 do {
     let r = Rig(seed: 11); r.play()
     var frames: [CGImage] = []
+    var n = 0
     while r.view.isPlaying {
-        r.clock += 1.0 / 30; r.view.tick()
-        frames.append(viewPixels(r.view, flipped: true).cgImage!)
+        r.clock += 1.0 / 60; r.view.tick(); n += 1
+        if n % 2 == 1 { frames.append(viewPixels(r.view, flipped: true).cgImage!) }
     }
     let dest = CGImageDestinationCreateWithURL(URL(fileURLWithPath: path("scene", "gif")) as CFURL, UTType.gif.identifier as CFString, frames.count, nil)!
     CGImageDestinationSetProperties(dest, [kCGImagePropertyGIFDictionary as String: [kCGImagePropertyGIFLoopCount as String: 0]] as CFDictionary)
@@ -368,5 +491,6 @@ do {
     print("\nGIF: \(frames.count) frames")
 }
 
+print("\nframe cost: " + costLine)
 print("\n" + (failures == 0 ? "ALL CHECKS PASS" : "\(failures) CHECK(S) FAILED") + "\nwrote \(outPath), -real.png, -mug.png and -scene.gif")
 if failures > 0 { exit(1) }

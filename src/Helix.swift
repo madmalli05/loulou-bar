@@ -49,39 +49,107 @@ enum HelixArt {
     static let period: CGFloat = 2 * wavelength
 
     /// t = seconds the helix has been on screen; replicate = seconds since the tap (nil = just turning).
+    /// `backingScale`: the window's backingScaleFactor, when the view has a window.
     ///
     /// A helix turning about its axis looks exactly like the same helix sliding along it. So while it only turns,
-    /// the molecule is drawn ONCE into an image and that image slides (a single blit a frame); the full drawing
-    /// runs only during the few seconds of a replication. (Drawing it every frame cost 3.6 ms.)
-    static func draw(t: Double, replicate: Double?, in box: NSRect) {
-        if replicate == nil, drawTurning(t: t, in: box) { return }
+    /// the molecule is drawn ONCE into an image and that image slides (a single blit a frame). A replication is the
+    /// same on each side of the fork: ahead of it the parent molecule slides, and from 30 pt behind it the two
+    /// finished daughters do (a second pre-drawn strip), so only the 30 pt where it is coming apart, and the fork's
+    /// knot, are drawn in full. (Drawing the whole molecule every frame cost 3.6 ms turning, ~10 ms replicating.)
+    static func draw(t: Double, replicate: Double?, in box: NSRect, backingScale: CGFloat? = nil) {
+        if drawCached(t: t, replicate: replicate, in: box, backingScale: backingScale) { return }
         drawVector(t: t, replicate: replicate, in: box, fades: true)
     }
 
-    private static var strip: (width: CGFloat, height: CGFloat, scale: CGFloat, image: CGImage)?
+    /// The pre-drawn strips: the parent molecule (turning) and the two daughters (behind the fork).
+    private enum Strip: Int { case parent = 0, daughters = 1 }
+    private static var strips: [Strip: (width: CGFloat, height: CGFloat, scale: CGFloat, image: CGImage)] = [:]
 
-    private static func drawTurning(t: Double, in box: NSRect) -> Bool {
+    /// For previews: the strips cached so far, as (width in points, the image).
+    static var cachedStrips: [(pointWidth: CGFloat, image: CGImage)] {
+        strips.sorted { $0.key.rawValue < $1.key.rawValue }.map { ($0.value.width + period, $0.value.image) }
+    }
+
+    /// Pixels per point for a cached strip: a FIXED MINIMUM of 2 (the Touch Bar is a 2x display, and on the real
+    /// bar the drawing context can report a 1x transform: v1.41.1's Two Cities came out pixelated that way), more
+    /// when the window or the context really is denser.
+    static func cacheScale(context: CGFloat, backing: CGFloat?) -> CGFloat {
+        max(2, backing ?? 0, context)
+    }
+
+    /// The fork's x at `replicate` seconds after the tap (nil = no fork yet): it runs in from 30 pt left of the box
+    /// to 30 pt past its right end.
+    private static func forkX(_ replicate: Double?, in box: NSRect) -> CGFloat? {
+        guard let r = replicate else { return nil }
+        let p = CGFloat(min(1, r / forkSeconds))
+        return box.minX - 30 + (box.width + 60) * (p * p * (3 - 2 * p))
+    }
+    /// A fork this far right leaves the whole stretch drawn as the two finished daughters.
+    private static let allSplit = CGFloat.infinity
+    /// How far behind the fork the molecule is still coming apart (split() reaches 1 there).
+    private static let unzipping: CGFloat = 30
+
+    private static func drawCached(t: Double, replicate: Double?, in box: NSRect, backingScale: CGFloat?) -> Bool {
         guard let g = NSGraphicsContext.current?.cgContext else { return false }
-        let scale = max(1, min(4, abs(g.userSpaceToDeviceSpaceTransform.a)))
+        let m = g.userSpaceToDeviceSpaceTransform
+        let scale = cacheScale(context: hypot(m.a, m.b), backing: backingScale)
+        guard scale <= 4 else { return false }         // a magnified preview: draw it exactly rather than stretch a strip
+        let fork = forkX(replicate, in: box)
         let W = box.width, H = box.height
-        if strip == nil || strip!.width != W || strip!.height != H || abs(strip!.scale - scale) > 0.01 {
-            guard let img = renderStrip(width: W, height: H, scale: scale) else { return false }
-            strip = (W, H, scale, img)
+        // which stretches show which strip; the boundaries sit on whole device pixels, so no pixel is shared
+        // between a strip and the full drawing (a shared, half-covered pixel would leave a faint seam)
+        func snap(_ x: CGFloat) -> CGFloat {
+            let d = g.convertToDeviceSpace(CGPoint(x: x, y: box.midY))
+            return g.convertToUserSpace(CGPoint(x: d.x.rounded(), y: d.y)).x
         }
-        let shift = (CGFloat(t) * wavelength * turnsPerSecond).truncatingRemainder(dividingBy: period)
-        let rect = CGRect(x: box.minX - period + shift, y: box.minY, width: W + period, height: H)
-        g.saveGState()
-        g.clip(to: box)
-        // an image drawn into a top-down space would come out upside down: flip about the rect
-        g.translateBy(x: 0, y: rect.minY + rect.maxY); g.scaleBy(x: 1, y: -1)
-        g.draw(strip!.image, in: rect)
-        g.restoreGState()
+        let front = fork.map { min(box.maxX, max(box.minX, snap($0))) } ?? box.minX            // the parent from here
+        let back = fork.map { min(box.maxX, max(box.minX, snap($0 - unzipping))) } ?? box.minX  // the daughters up to here
+        func ready(_ kind: Strip) -> Bool {
+            guard let s = strips[kind] else { return false }
+            return s.width == W && s.height == H && abs(s.scale - scale) < 0.01
+        }
+        let stretches = [(Strip.parent, front, box.maxX), (Strip.daughters, box.minX, back)].filter { $0.2 > $0.1 }
+        var built = false
+        for (kind, _, _) in stretches where !ready(kind) {      // every strip this frame needs, before anything is drawn
+            guard let img = renderStrip(kind, width: W, height: H, scale: scale) else { return false }
+            strips[kind] = (W, H, scale, img)
+            built = true
+        }
+        // the daughters' strip is drawn ahead, on a quiet frame of the turning helix (one that drew no other strip:
+        // the drift there is a third of a point a frame, so a slow frame cannot be seen), so the replication never
+        // waits for it once she has tapped
+        if fork == nil, !built, !ready(.daughters), let img = renderStrip(.daughters, width: W, height: H, scale: scale) {
+            strips[.daughters] = (W, H, scale, img)
+        }
+        for (kind, from, to) in stretches {
+            let shift = (CGFloat(t) * wavelength * turnsPerSecond).truncatingRemainder(dividingBy: period)
+            let rect = CGRect(x: box.minX - period + shift, y: box.minY, width: W + period, height: H)
+            g.saveGState()
+            g.clip(to: CGRect(x: from, y: box.minY, width: to - from, height: H))
+            g.interpolationQuality = .high
+            // an image drawn into a top-down space would come out upside down: flip about the rect
+            g.translateBy(x: 0, y: rect.minY + rect.maxY); g.scaleBy(x: 1, y: -1)
+            g.draw(strips[kind]!.image, in: rect)
+            g.restoreGState()
+        }
+        if let f = fork {
+            if front > back {                           // the stretch that is coming apart, drawn in full
+                g.saveGState()
+                g.clip(to: CGRect(x: back, y: box.minY, width: front - back, height: H))
+                drawMolecule(t: t, fork: f, in: NSRect(x: back - 8, y: box.minY, width: front - back + 16, height: H))
+                g.restoreGState()
+            }
+            g.saveGState(); g.clip(to: box)
+            drawKnot(at: f, in: box)
+            g.restoreGState()
+        }
         drawFades(g, box)
         return true
     }
 
-    /// The molecule at t = 0, from x = -period to the right edge, at the screen's pixel scale.
-    private static func renderStrip(width W: CGFloat, height H: CGFloat, scale: CGFloat) -> CGImage? {
+    /// The molecule at t = 0 (the parent, or the two finished daughters), from x = -period to the right edge, at
+    /// `scale` pixels per point.
+    private static func renderStrip(_ kind: Strip, width W: CGFloat, height H: CGFloat, scale: CGFloat) -> CGImage? {
         let pw = Int(((W + period) * scale).rounded(.up)), ph = Int((H * scale).rounded(.up))
         guard let ctx = CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: 0,
                                   space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
@@ -91,7 +159,7 @@ enum HelixArt {
         ctx.translateBy(x: period, y: 0)                             // the strip starts at x = -period
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
-        drawVector(t: 0, replicate: nil, in: NSRect(x: -period, y: 0, width: W + period, height: H), fades: false)
+        drawMolecule(t: 0, fork: kind == .parent ? nil : allSplit, in: NSRect(x: -period, y: 0, width: W + period, height: H))
         NSGraphicsContext.restoreGraphicsState()
         return ctx.makeImage()
     }
@@ -104,27 +172,31 @@ enum HelixArt {
         g.drawLinearGradient(ramp, start: CGPoint(x: box.maxX, y: 0), end: CGPoint(x: box.maxX - 40, y: 0), options: [])
     }
 
-    /// The full drawing, for any stretch of the molecule (box may start left of 0). Strand segments are batched into
-    /// a few dozen paths (by strand, depth band and, for the new strands, how far they have formed) and rungs into
-    /// one path per base colour.
-    static func drawVector(t: Double, replicate: Double?, in box: NSRect, fades: Bool) {          // internal: the preview compares it with the slid strip
+    /// The full drawing of a moment, for any stretch of the molecule (box may start left of 0).
+    static func drawVector(t: Double, replicate: Double?, in box: NSRect, fades: Bool) {          // internal: the preview compares it with the slid strips
+        guard let g = NSGraphicsContext.current?.cgContext else { return }
+        let fork = forkX(replicate, in: box)
+        drawMolecule(t: t, fork: fork, in: box)
+        if let f = fork { drawKnot(at: f, in: box) }
+        if fades { drawFades(g, box) }
+    }
+
+    /// The molecule with the fork at x = `fork` (nil = none yet; allSplit = all of it replicated). Strand segments
+    /// are batched into a few dozen paths (by strand, depth band and, for the new strands, how far they have formed)
+    /// and rungs into one path per base colour.
+    private static func drawMolecule(t: Double, fork: CGFloat?, in box: NSRect) {
         guard let g = NSGraphicsContext.current?.cgContext else { return }
         g.saveGState()
         defer { g.restoreGState() }
-        let W = box.width, mid = box.height / 2
+        let mid = box.height / 2
         let k = 2 * CGFloat.pi / wavelength
         let omega = 2 * CGFloat.pi * turnsPerSecond
         let tt = CGFloat(t)
 
-        // the replication fork (nil = none yet) and how far the molecule has come apart at x
-        var fork: CGFloat? = nil
-        if let r = replicate {
-            let p = CGFloat(min(1, r / forkSeconds))
-            fork = box.minX - 30 + (W + 60) * (p * p * (3 - 2 * p))
-        }
+        // how far the molecule has come apart at x
         func split(_ x: CGFloat) -> CGFloat {
             guard let f = fork else { return 0 }
-            return smooth((f - x) / 30)
+            return smooth((f - x) / unzipping)
         }
         func lerp(_ a: CGFloat, _ b: CGFloat, _ s: CGFloat) -> CGFloat { a + (b - a) * s }
         func amp(_ x: CGFloat) -> CGFloat { lerp(bigAmp, smallAmp, split(x)) }
@@ -213,16 +285,18 @@ enum HelixArt {
         strokeStrands(front: false)
         strokeRungs()
         strokeStrands(front: true)
+    }
 
-        // the replication fork: a small bright knot where the molecule is being opened
-        if let f = fork, f > box.minX - 10, f < box.maxX + 10 {
-            for (r, a) in [(9.0, 0.10), (5.5, 0.18), (3.0, 0.9)] as [(CGFloat, CGFloat)] {
-                g.setFillColor(NSColor.white.withAlphaComponent(a).cgColor)
-                g.fillEllipse(in: CGRect(x: f - r, y: mid - r, width: 2 * r, height: 2 * r))
-            }
+    /// The replication fork: a small bright knot where the molecule is being opened.
+    private static func drawKnot(at f: CGFloat, in box: NSRect) {
+        guard f > box.minX - 10, f < box.maxX + 10, let g = NSGraphicsContext.current?.cgContext else { return }
+        let mid = box.height / 2
+        g.saveGState()
+        for (r, a) in [(9.0, 0.10), (5.5, 0.18), (3.0, 0.9)] as [(CGFloat, CGFloat)] {
+            g.setFillColor(NSColor.white.withAlphaComponent(a).cgColor)
+            g.fillEllipse(in: CGRect(x: f - r, y: mid - r, width: 2 * r, height: 2 * r))
         }
-
-        if fades { drawFades(g, box) }
+        g.restoreGState()
     }
 }
 
@@ -280,15 +354,21 @@ final class HelixView: NSButton {
         if replicatingSince == nil { replicatingSince = CACurrentMediaTime(); restartTimer() } else { wake() }
     }
 
-    /// 30 fps throughout. The turn used to run at 15 to save power, but it looked a little laggy on the real bar and
-    /// a frame of the turning helix is a slid image (~0.2 ms), so 30 fps costs only about 0.6% of a core.
+    /// 60 fps throughout, only while the idle screen is up (paused = no timer at all). The turn ran at 15 fps, then 30
+    /// (15 looked a little laggy on the real bar); a frame of the turning helix is a slid image, and a replicating one
+    /// two slid images plus the 30 pt that is coming apart, so 60 fps stays cheap (tools/preview.sh helix measures it).
+    /// Everything on screen comes from the clock, never from counting frames.
     private func restartTimer() {
         timer?.invalidate(); timer = nil
         guard !paused else { return }
-        let t = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.tick() }
+        let t = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.timerFires += 1; self?.tick() }
         RunLoop.main.add(t, forMode: .common)            // keeps running while a touch is being tracked
         timer = t
     }
+
+    /// For previews: the running timer's interval (nil = no timer), and how many times it has fired.
+    var frameInterval: TimeInterval? { timer?.timeInterval }
+    private(set) var timerFires = 0
 
     private func wake() {
         guard !woke else { return }
@@ -312,8 +392,9 @@ final class HelixView: NSButton {
             cg.scaleBy(x: 1, y: -1)
             NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: true)
         }
-        if let f = frozen { HelixArt.draw(t: f.t, replicate: f.replicate, in: bounds); return }
+        let backing = window?.backingScaleFactor
+        if let f = frozen { HelixArt.draw(t: f.t, replicate: f.replicate, in: bounds, backingScale: backing); return }
         let now = CACurrentMediaTime()
-        HelixArt.draw(t: paused ? 0 : now - startedAt, replicate: replicatingSince.map { now - $0 }, in: bounds)
+        HelixArt.draw(t: paused ? 0 : now - startedAt, replicate: replicatingSince.map { now - $0 }, in: bounds, backingScale: backing)
     }
 }

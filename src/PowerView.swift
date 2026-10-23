@@ -30,7 +30,9 @@ import Cocoa
 // bar has overflowed before, so this is not allowed to be wider.
 //
 // Animation budget: it only runs while the bar is on screen (paused otherwise),
-// at 30 fps, drawing ~60 line segments. `step(dt)` is pure so the preview can
+// at 60 fps, drawing ~100 line segments (~0.3 ms a frame, a few % of a core).
+// Everything moves by the clock (step(dt) with the real time since the last
+// frame), never by counting frames. `step(dt)` is pure so the preview can
 // simulate any amount of time without a clock.
 //
 // NSButton subclass because custom NSViews never receive Touch Bar taps, and the
@@ -119,18 +121,26 @@ final class PowerMonitorView: NSButton {
         bezelStyle = .regularSquare
         title = ""
         wantsLayer = true
+        // it takes no taps of its own, but is wired like every view on the bar (tapViewWiringProblem in Moments.swift
+        // proves the setup ran): a tap is a no-op here, not an unwired system button press
+        target = self
+        action = #selector(tapped)
     }
+
+    @objc private func tapped() {}
 
     deinit { timer?.invalidate() }
 
     // MARK: - Clock
 
+    /// 60 fps while the globe bar is on screen; paused = no timer at all.
     private func updateTimer() {
         timer?.invalidate(); timer = nil
         guard !paused else { return }
         lastTick = CACurrentMediaTime()
-        let t = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+        let t = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
             guard let self else { return }
+            self.timerFires += 1
             let now = CACurrentMediaTime()
             self.step(min(now - self.lastTick, 0.25))        // a long stall must not fast-forward the sweep
             self.lastTick = now
@@ -138,6 +148,10 @@ final class PowerMonitorView: NSButton {
         RunLoop.main.add(t, forMode: .common)               // keeps sweeping while a touch is being tracked
         timer = t
     }
+
+    /// For previews: the running timer's interval (nil = no timer), and how many times it has fired.
+    var frameInterval: TimeInterval? { timer?.timeInterval }
+    private(set) var timerFires = 0
 
     /// Mains just dropped: flash OFF GRID for a few seconds, with the trace gone flat.
     func offGrid() { alarmUntil = time + Self.alarmLength; overlay.removeAll() }
