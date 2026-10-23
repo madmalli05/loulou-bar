@@ -13,14 +13,16 @@ import Cocoa
 //                        dragging the charging cable toward the wall socket at the left... until the cable runs out a
 //                        hand's width short. EXACTLY 5 s.
 //
-// Each is a pure timeline (advance(to:)) + pure drawing + the NSButton on the bar (PowerMomentView: a 30 fps clock only
-// between play() and the end). Everything is drawn TOP-DOWN (y grows downward), like every view on the bar.
+// Each is a pure timeline (advance(to:)) + pure drawing + the NSButton on the bar (PowerMomentView: a 60 fps clock only
+// between play() and the end). Everything is drawn TOP-DOWN (y grows downward), like every view on the bar, live as
+// vectors at whatever pixels the context has: nothing is cached as a bitmap, so nothing can come out at 1x.
 // ===========================================================================
 
 // MARK: - The clock and the button every power moment shares
 
-/// The part of a power moment that is the same for all three: the MomentScene plumbing, a 30 fps timer on the main run
-/// loop (.common modes) that exists only between play() and the end, and the top-down drawing. A subclass gives its
+/// The part of a power moment that is the same for all three: the MomentScene plumbing, a 60 fps timer on the main run
+/// loop (.common modes) that exists only between play() and the end, and the top-down drawing. Every position comes
+/// from the time since play(), so a late or dropped frame never slows the show down. A subclass gives its
 /// timeline (`length`, `begin`, `advance`) and its picture (`drawScene`).
 class PowerMomentView: NSButton, MomentScene {
 
@@ -71,7 +73,7 @@ class PowerMomentView: NSButton, MomentScene {
         startedAt = now()
         self.done = done
         // .common modes: a default-mode timer freezes while a touch is being tracked
-        let t = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.tick() }
+        let t = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.tick() }
         RunLoop.main.add(t, forMode: .common)
         timer = t
         sceneBegin()
@@ -649,9 +651,10 @@ final class FullChargeTimeline {
         if crossed(Self.labelIn) {
             confetti += MascotArt.burst(at: CGPoint(x: layout.labelX + layout.labelWidth / 2, y: 8), rand: random)
         }
+        // small steps (the clock's own), so a late frame throws the confetti no further than on time
         var left = newT - old
         while left > 1e-9 {
-            let dt = min(left, 1.0 / 30)
+            let dt = min(left, 1.0 / 60)
             MascotArt.step(&confetti, dt: CGFloat(dt))
             left -= dt
         }
@@ -1092,7 +1095,9 @@ enum CodeBlueCableArt {
                 l.lineWidth = 0.7; l.lineCapStyle = .round; l.stroke()
             }
             for (k, a) in [(14.0, 0.10), (7.0, 0.22)] as [(CGFloat, CGFloat)] {
-                g.saveGState(); g.setAlpha(a); g.beginTransparencyLayer(auxiliaryInfo: nil)
+                // the layer only as big as the figure (its clip and shadow), not the whole bar: the same pixels, cheaper at 60 fps
+                g.saveGState(); g.setAlpha(a)
+                g.beginTransparencyLayer(in: CGRect(x: x + k - 18, y: 0, width: 36, height: floorY + 2), auxiliaryInfo: nil)
                 figure(x: x + k, legT: legTime(t) - Double(k) / 200)
                 g.endTransparencyLayer(); g.restoreGState()
             }
