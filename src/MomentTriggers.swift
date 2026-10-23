@@ -205,14 +205,14 @@ final class ScreenshotWatch {
     static func downscale(url: URL) -> CGImage? {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                                     kCGImageSourceThumbnailMaxPixelSize: 480,
+                                     kCGImageSourceThumbnailMaxPixelSize: 2000,      // the scan shows it bar-wide
                                      kCGImageSourceCreateThumbnailWithTransform: true]
         return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
     }
 
     static func downscale(_ img: NSImage) -> CGImage? {
         guard let data = img.tiffRepresentation, let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 480]
+        let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 2000]
         return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
     }
 }

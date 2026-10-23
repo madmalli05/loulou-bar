@@ -839,3 +839,5 @@ final class SnapScene: NSButton, MomentScene {
         lastScanSlice = SnapArt.draw(timeline, photo: photo, full: fullPhoto, caption: caption, decor: decor, in: bounds)
     }
 }
+
+extension SnapScene: ShowsImage {}

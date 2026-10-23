@@ -45,15 +45,26 @@ protocol ShowsImage: AnyObject {
     func show(image: CGImage?)
 }
 
-/// The secret words, and which show a finished word starts (filled in from the words scene).
-func secretWordTriggers() -> [String] { [] }
-func secretWordShow(for word: String) -> String? { nil }
+/// The secret words (MomentWords.swift), in the matcher's own spelling (repeated letters once, digits as #), and which
+/// show a finished word starts.
+private let secretWordShows: [String: WordShow] = {
+    var d: [String: WordShow] = [:]
+    for show in WordShow.allCases {
+        for t in show.triggers {
+            let k = SecretWordMatcher.normal(String(WordShow.normalized(t).map { $0.isNumber ? "#" : $0 }))
+            d[k] = show
+        }
+    }
+    return d
+}()
+func secretWordTriggers() -> [String] { Array(secretWordShows.keys) }
+func secretWordShow(for word: String) -> String? { secretWordShows[word]?.rawValue }
 
 /// Whether this build has a scene for the moment (a moment without one is never queued: no empty bar, ever).
 func momentAvailable(_ r: MomentRequest) -> Bool {
     switch r {
-    case .plane: return true
-    case .snap, .surge, .fullCharge, .codeBlue, .word, .independence, .birthday, .newYear: return false
+    case .plane, .snap, .surge, .fullCharge, .codeBlue, .independence, .birthday, .newYear: return true
+    case .word(let w): return WordShow(rawValue: w) != nil
     }
 }
 
@@ -64,6 +75,33 @@ func makeMomentView(_ r: MomentRequest) -> MomentView? {
         let v = PlaneNoteScene()
         v.message = message
         return v
-    case .snap, .surge, .fullCharge, .codeBlue, .word, .independence, .birthday, .newYear: return nil
+    case .snap:
+        return SnapScene()
+    case .surge:
+        let v = PowerSurgeScene()
+        v.percent = PowerMonitor.read().percent
+        return v
+    case .fullCharge:
+        return FullChargeScene()
+    case .codeBlue(let percent):
+        let v = CodeBlueCableScene()
+        v.percent = percent
+        return v
+    case .word(let w):
+        guard let show = WordShow(rawValue: w) else { return nil }
+        let v = WordScene()
+        v.show = show
+        return v
+    case .independence:
+        return IndependenceScene()
+    case .birthday:
+        let v = BirthdayScene()
+        v.note = UserDefaults.standard.string(forKey: "birthdayNote")    // a line from Ahmad, if he left one
+        return v
+    case .newYear(let year, let countdown):
+        let v = NewYearScene()
+        v.year = year
+        v.countdown = countdown
+        return v
     }
 }
