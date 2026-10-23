@@ -5,8 +5,9 @@ _ = NSApplication.shared
 
 // Lab Sort, proved offscreen: the pour rule, the game (undo, restart, corks, the win, progress kept), that the
 // generator NEVER deals an unsolvable level (levels 1-20, many seeds, every solution replayed by the game's own rule),
-// what a tap at x hits at every width, that the clock runs only while something moves (nothing ticks while she
-// thinks), both hosts, a frame's cost, stills at real size and a GIF of the solver playing a level.
+// what a tap at x hits at every width, that the clock runs at 60 fps and only while something moves (nothing ticks
+// while she thinks), both hosts, a frame's cost at 60 fps in a 2x bitmap and through a layer-backed window, stills at
+// real size and a GIF of the solver playing a level.
 //
 //   bash tools/preview.sh game_labsort <out.png>
 
@@ -396,6 +397,9 @@ do {
 print("\nthe clock (60 fps only while something moves; nothing while she thinks):")
 var celebrationFrames = 0
 do {
+    let built = LabSortView()
+    check("LabSortView() (the app's way) is wired to take her taps", tapViewWiringProblem(built) == nil && gameWiringProblem(built) == nil,
+          tapViewWiringProblem(built) ?? "")
     let r = Rig(defaults: freshDefaults("clock"))
     check("title screen: no clock", !r.view.isTicking && r.run(60) == 0)
     r.engine.maxTubes = 12
@@ -405,6 +409,8 @@ do {
     let sol = LabSortSolver.solve(lv).moves!
     r.haptics.removeAll()
     r.tapTube(sol[0].from)
+    check("lifting a tube starts the clock at 60 fps", r.view.isTicking && r.view.frameInterval.map { abs($0 - 1.0 / 60) < 1e-9 } == true,
+          "(\(r.view.frameInterval.map { String(format: "every %.4f s", $0) } ?? "no clock"))")
     let liftTicks = r.runUntilIdle()
     check("lifting a tube: a few frames, then the clock stops", liftTicks > 3 && liftTicks < 12 && !r.view.isTicking, "(\(liftTicks) ticks)")
     check("...with a light haptic", r.haptics.count == 1 && r.haptics[0].firm == false)
@@ -554,22 +560,49 @@ do {
     check("the same picture on a bottom-up and a top-down host (title, play, pour, celebration)", worst < 0.5,
           String(format: "(worst mean difference %.4f / 255; upside down would be %.1f)", worst, apart))
 
-    func cost(_ v: LabSortView, _ what: String) -> Double {
+    /// A frame's cost in a 2x bitmap (the stills' way) and through a layer-backed window (the bar's way: Core Animation
+    /// draws the view, as in tools/preview/drawcost.swift), in ms.
+    func cost(_ v: LabSortView, _ what: String) -> (bitmap: Double, layer: Double) {
         let W = v.bounds.width
         let (_, g) = newSheet(Int(W * 2), Int(H * 2))
         NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = g
+        for _ in 0..<10 { drawTopDown(g, origin: .zero, scale: 2, height: H) { v.draw(v.bounds) } }
         let n = 200, t0 = CFAbsoluteTimeGetCurrent()
         for _ in 0..<n { drawTopDown(g, origin: .zero, scale: 2, height: H) { v.draw(v.bounds) } }
         NSGraphicsContext.restoreGraphicsState()
         let ms = (CFAbsoluteTimeGetCurrent() - t0) / Double(n) * 1000
-        print(String(format: "  frame cost, %@: %.2f ms at 2x -> %.1f%% of a core at 60 fps, only while it moves", what, ms, ms * 60 / 10))
-        return ms
+        let frame = v.frame
+        let win = NSWindow(contentRect: NSRect(x: -3000, y: -3000, width: W, height: H), styleMask: [.borderless], backing: .buffered, defer: false)
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: W, height: H))
+        root.wantsLayer = true
+        win.contentView = root
+        v.frame = root.bounds
+        root.addSubview(v)
+        win.orderFrontRegardless()
+        v.needsDisplay = true; v.displayIfNeeded(); CATransaction.flush()
+        var times: [Double] = []
+        for _ in 0..<60 {
+            v.needsDisplay = true
+            let t1 = CACurrentMediaTime()
+            v.displayIfNeeded()
+            CATransaction.flush()
+            times.append((CACurrentMediaTime() - t1) * 1000)
+        }
+        let scale = win.backingScaleFactor
+        v.removeFromSuperview(); win.orderOut(nil)
+        v.frame = frame
+        times.sort()
+        let layer = times[times.count / 2]
+        print(String(format: "  frame cost, %@: %.2f ms in a 2x bitmap (%.1f%% of a core at 60 fps), %.2f ms through a layer-backed window (%.0fx; %.1f%%), only while it moves",
+                     what, ms, ms * 60 / 10, layer, scale, layer * 60 / 10))
+        return (ms, layer)
     }
     let (p, prest) = rig(988, level: 19, moves: 4, name: "cost")
     p.tapTube(prest[0].from); p.runUntilIdle(); p.tapTube(prest[0].to); p.run(0.2)
     let c1 = cost(p.view, "a pour, 12 tubes at 988 pt")
     let c2 = cost(s.view, "the celebration (confetti, card, mug)")
-    check("a frame costs under 4 ms", max(c1, c2) < 4)
+    check("a frame costs under 4 ms", max(c1.bitmap, c2.bitmap) < 4)
+    check("through a layer-backed window, a frame costs under 5 ms", max(c1.layer, c2.layer) < 5, String(format: "(%.2f ms)", max(c1.layer, c2.layer)))
 }
 
 // ============================================================ 8. stills at real size

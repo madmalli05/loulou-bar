@@ -4,9 +4,11 @@ import UniformTypeIdentifiers
 _ = NSApplication.shared
 
 // Germ Smash, proved offscreen: the layout at every width, the rules on a virtual clock (spawning, a hit or a miss by
-// x, lives, the good bacterium, the sanitizer, the combo, the ramp, game over, the best score), the view's clock (no
-// frame timer on the title screen, none while paused), the log and the haptics, players with a ~200 ms reaction, both
-// hosts, a frame's cost, stills of every state at 988 and 572 pt, close-ups, and a GIF of a simulated game.
+// x, lives, the good bacterium, the sanitizer, the combo, the ramp, game over, the best score), the view's clock (60 fps
+// while a game moves, no frame timer on the title screen, none while paused), the log and the haptics, players with a
+// ~200 ms reaction, both hosts, the pre-drawn backdrop (the same picture, never under 2 pixels per point even through a
+// context that reports 1x), a frame's cost in a 2x bitmap and through a layer-backed window, stills of every state at
+// 988 and 572 pt, close-ups, and a GIF of a simulated game.
 
 func newSheet(_ w: Int, _ h: Int) -> (NSBitmapImageRep, NSGraphicsContext) {
     let r = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h, bitsPerSample: 8, samplesPerPixel: 4,
@@ -219,7 +221,7 @@ do {
     var clash = 0, messages = 0
     var t = 100.0
     while t < 260 && e3.phase == .playing {
-        t += 1.0 / 30
+        t += 1.0 / 60
         e3.advance(to: t)
         for c in e3.critters where c.fate == .live && t - c.born > 0.3 {
             if c.kind == .good { if messages < 2 { e3.tap(x: e3.layout.center(c.dish), at: t); messages += 1 } }
@@ -364,7 +366,7 @@ final class Rig {
         view.onTouch = { [unowned self] in self.touches += 1 }
         view.onExit = { [unowned self] in self.exits += 1 }
     }
-    func run(_ seconds: Double, fps: Double = 30, until stop: ((GermSmashView) -> Bool)? = nil, each: ((GermSmashView) -> Void)? = nil) {
+    func run(_ seconds: Double, fps: Double = GermSmashView.fps, until stop: ((GermSmashView) -> Bool)? = nil, each: ((GermSmashView) -> Void)? = nil) {
         let end = clock + seconds
         while clock < end {
             clock += 1 / fps; view.tick(); each?(view)
@@ -373,13 +375,16 @@ final class Rig {
     }
 }
 do {
+    let built = GermSmashView()
+    check("GermSmashView() (the app's way) is wired to take her taps", tapViewWiringProblem(built) == nil && gameWiringProblem(built) == nil,
+          tapViewWiringProblem(built) ?? "")
     let r = Rig()
     let v = r.view
     check("a new view is paused: no timer", v.paused && v.frameInterval == nil)
     v.paused = false
     check("on the title screen: no frame timer at all", v.engine.phase == .title && v.frameInterval == nil)
     v.handleTap(at: 400)
-    check("the first tap starts a game: 30 fps", v.engine.phase == .playing && v.frameInterval.map { abs($0 - 1.0 / 30) < 1e-9 } == true)
+    check("the first tap starts a game: 60 fps", v.engine.phase == .playing && v.frameInterval.map { abs($0 - 1.0 / 60) < 1e-9 } == true)
     // play: smash the germs (never the good guys) for 15 s
     var smashedLight = 0
     r.run(15) { v in
@@ -390,14 +395,14 @@ do {
         }
     }
     check("a smash is a light haptic", smashedLight > 5 && v.engine.phase == .playing, "(\(smashedLight) light taps)")
-    check("still 30 fps while a game is on", v.frameInterval.map { abs($0 - 1.0 / 30) < 1e-9 } == true)
+    check("still 60 fps while a game is on", v.frameInterval.map { abs($0 - 1.0 / 60) < 1e-9 } == true)
     // now stop playing: the germs escape and the game ends
     r.run(30, until: { $0.engine.phase == .over })
     check("a lost life is a firm haptic", r.haptics.filter { $0 }.count == 3, "(\(r.haptics.filter { $0 }.count) firm)")
     check("the game ended", v.engine.phase == .over)
     let overInterval = v.frameInterval
-    r.run(2.5)
-    check("game over: 30 fps for the burst, then a 2 Hz blink", overInterval.map { abs($0 - 1.0 / 30) < 1e-9 } == true && v.frameInterval == 0.5,
+    r.run(3.5)
+    check("game over: 60 fps while it animates, then a still screen with no timer", overInterval.map { abs($0 - 1.0 / 60) < 1e-9 } == true && v.frameInterval == nil,
           "(\(String(describing: overInterval)) then \(String(describing: v.frameInterval)))")
     check("the log: the start and the end of the game, nothing per frame", r.logs.count == 2 && r.logs[0].hasPrefix("germs: start at 988 pt, 9 dishes")
           && r.logs[1].hasPrefix("germs: game over at"), "\(r.logs)")
@@ -754,9 +759,8 @@ do {
           String(format: "(highest pixel %.1f pt from the top: the %@)", top, worst))
 }
 
-do {
-    // a frame's cost at the busiest: five critters, a whoosh, popups, the message, the HUD
-    let e = quiet(width: 988)
+/// The busiest frame: five critters, a whoosh, popups, the message, the HUD.
+func busiest(_ e: E) {
     for d in [0, 1, 6, 7, 8] { e.put(.germ, dish: d, variant: d % 2) }
     let g = e.put(.good, dish: 3)
     e.advance(to: e.now + 0.3)
@@ -765,24 +769,133 @@ do {
     e.advance(to: e.now + 0.3)
     e.tap(x: e.layout.center(5), at: e.now)
     e.advance(to: e.now + 0.15)
-    let (_, ctx) = newSheet(Int(988 * 2), Int(H * 2))
-    NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = ctx
-    let n = 300, t0 = CFAbsoluteTimeGetCurrent()
-    for _ in 0..<n { drawTopDown(ctx, origin: .zero, scale: 2, height: H) { GermSmashArt.draw(e, in: NSRect(x: 0, y: 0, width: 988, height: H)) } }
+}
+/// A typical frame: three germs up, nothing else.
+func typical(_ e: E) {
+    for d in [1, 4, 7] { e.put(.germ, dish: d, variant: d % 2) }
+    e.advance(to: e.now + 0.5)
+}
+/// A frame the way the bar draws it: the view in a layer-backed window, drawn by Core Animation (as in
+/// tools/preview/drawcost.swift). The median of 60 frames, in ms, and the window's backing scale.
+func layerBackedCost(_ v: NSView, frames: Int = 60) -> (ms: Double, scale: CGFloat) {
+    let w = v.frame.width
+    let win = NSWindow(contentRect: NSRect(x: -3000, y: -3000, width: w, height: H), styleMask: [.borderless], backing: .buffered, defer: false)
+    let root = NSView(frame: NSRect(x: 0, y: 0, width: w, height: H))
+    root.wantsLayer = true
+    win.contentView = root
+    v.frame = root.bounds
+    root.addSubview(v)
+    win.orderFrontRegardless()
+    v.needsDisplay = true; v.displayIfNeeded(); CATransaction.flush()
+    var times: [Double] = []
+    for _ in 0..<frames {
+        v.needsDisplay = true
+        let t0 = CACurrentMediaTime()
+        v.displayIfNeeded()
+        CATransaction.flush()
+        times.append((CACurrentMediaTime() - t0) * 1000)
+    }
+    let scale = win.backingScaleFactor
+    v.removeFromSuperview(); win.orderOut(nil)
+    times.sort()
+    return (times[times.count / 2], scale)
+}
+/// A view whose engine is in a scene (a game started, nothing coming up by itself).
+func viewIn(_ scene: (E) -> Void, width: CGFloat = 988) -> GermSmashView {
+    let v = GermSmashView(frame: NSRect(x: 0, y: 0, width: width, height: H), defaults: defaults)
+    v.log = { _ in }                         // never the app's own log
+    v.engine.random = seeded(1)
+    v.engine.autoSpawn = false
+    v.engine.tap(x: 500, at: 100)
+    scene(v.engine)
+    return v
+}
+
+do {
+    // the backdrop (the wall, the bench, the dishes) is drawn once into an image, never under 2 pixels per point
+    var worstBytes = 0, worstBy = 0, compared = 0
+    for w in [988, 572] as [CGFloat] {
+        for s in scenes {
+            let e = s.make(w)
+            guard e.phase != .title else { continue }
+            GermSmashArt.cachesBackdrop = false
+            let fresh = render(e, width: w)
+            GermSmashArt.cachesBackdrop = true
+            let cached = render(e, width: w)
+            let n = cached.bytesPerRow * cached.pixelsHigh
+            var bytes = 0, by = 0
+            for k in 0..<n { let d = abs(Int(cached.bitmapData![k]) - Int(fresh.bitmapData![k])); if d > 0 { bytes += 1; by = max(by, d) } }
+            worstBytes = max(worstBytes, bytes); worstBy = max(worstBy, by); compared += 1
+        }
+    }
+    check("the pre-drawn backdrop is the same picture as drawing it afresh (\(compared) scenes, both widths, 2x)", worstBytes == 0,
+          "(worst: \(worstBytes) bytes differ, by at most \(worstBy))")
+
+    // built through a context that reports 1x (the bar's can: v1.41.1's Two Cities cached at 1x and came out pixelated)
+    let e1 = quiet(width: 901)
+    typical(e1)
+    let renders = GermSmashArt.backdropRenders
+    let (_, one) = newSheet(901, Int(H))
+    NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = one
+    let reported = one.cgContext.userSpaceToDeviceSpaceTransform.a
+    drawTopDown(one, origin: .zero, scale: 1, height: H) { GermSmashArt.draw(e1, in: NSRect(x: 0, y: 0, width: 901, height: H)) }
     NSGraphicsContext.restoreGraphicsState()
-    let busy = (CFAbsoluteTimeGetCurrent() - t0) / Double(n) * 1000
-    // a typical frame: three germs up, nothing else
-    let q = quiet(width: 988)
-    for d in [1, 4, 7] { q.put(.germ, dish: d, variant: d % 2) }
-    q.advance(to: q.now + 0.5)
-    NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = ctx
-    let t1 = CFAbsoluteTimeGetCurrent()
-    for _ in 0..<n { drawTopDown(ctx, origin: .zero, scale: 2, height: H) { GermSmashArt.draw(q, in: NSRect(x: 0, y: 0, width: 988, height: H)) } }
+    let b1 = GermSmashArt.backdrops.last
+    let pxW = b1?.image.width ?? 0, pxH = b1?.image.height ?? 0
+    check("drawn through a context that reports 1x, the backdrop is cached at 2x: pixel width >= 2 x its point width",
+          reported == 1 && GermSmashArt.backdropRenders == renders + 1 && b1?.width == 901 && pxW >= 2 * 901 && pxH >= 2 * Int(H)
+          && (b1?.pointSize.width ?? 0) >= 901,
+          "(context reports \(reported)x; image \(pxW) x \(pxH) px for 901 x \(Int(H)) pt = \(String(format: "%.1f", Double(pxW) / 901)) px/pt)")
+    // a window finer than 2x gets its own scale; a magnified drawing is drawn afresh rather than stretch an image
+    let e3 = quiet(width: 901)
+    typical(e3)
+    let (_, two) = newSheet(901 * 2, Int(H * 2))
+    NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = two
+    drawTopDown(two, origin: .zero, scale: 2, height: H) { GermSmashArt.draw(e3, in: NSRect(x: 0, y: 0, width: 901, height: H), backing: 3) }
     NSGraphicsContext.restoreGraphicsState()
-    let typical = (CFAbsoluteTimeGetCurrent() - t1) / Double(n) * 1000
-    print(String(format: "  frame cost at 988 pt, 2x: %.2f ms typical (%.1f%% of a core at 30 fps), %.2f ms at the busiest (%.1f%%); only while a game is moving",
-                 typical, typical * 30 / 10, busy, busy * 30 / 10))
-    check("a typical frame costs under 1.5 ms", typical < 1.5, String(format: "(%.2f ms)", typical))
+    let b3 = GermSmashArt.backdrops.last
+    let L901 = GermSmashLayout(width: 901, count: e3.dishCount)
+    check("a 3x window gets a 3x backdrop; a 6x drawing gets none (it is drawn afresh, never a stretched image)",
+          b3?.scale == 3 && b3?.image.width == 3 * 901 && GermSmashArt.backdrop(L901, height: H, dishAlpha: 1, scale: 6) == nil)
+    // drawn once, not every frame: a minute of play at 60 fps
+    let r = Rig(seed: 9)
+    r.view.paused = false
+    r.view.handleTap(at: 500)
+    let before = GermSmashArt.backdropRenders
+    var drawn = 0
+    r.run(60, each: { v in
+        for c in v.engine.critters where c.fate == .live && r.clock - c.born > 0.4 && c.kind == .germ { v.handleTap(at: v.engine.layout.center(c.dish)) }
+        if Int((r.clock * 60).rounded()) % 6 == 0 { _ = viewPixels(v, flipped: true); drawn += 1 }
+    })
+    check("drawn into an image once, not every frame (a minute of play)", GermSmashArt.backdropRenders - before <= 1 && drawn > 100,
+          "(\(GermSmashArt.backdropRenders - before) image(s) for \(drawn) frames drawn)")
+}
+
+do {
+    // a frame's cost at 60 fps: in a 2x bitmap (the stills' way) and through a layer-backed window (the bar's way)
+    func bitmapCost(_ e: E) -> Double {
+        let (_, ctx) = newSheet(Int(988 * 2), Int(H * 2))
+        NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = ctx
+        for _ in 0..<10 { drawTopDown(ctx, origin: .zero, scale: 2, height: H) { GermSmashArt.draw(e, in: NSRect(x: 0, y: 0, width: 988, height: H)) } }
+        let n = 300, t0 = CFAbsoluteTimeGetCurrent()
+        for _ in 0..<n { drawTopDown(ctx, origin: .zero, scale: 2, height: H) { GermSmashArt.draw(e, in: NSRect(x: 0, y: 0, width: 988, height: H)) } }
+        NSGraphicsContext.restoreGraphicsState()
+        return (CFAbsoluteTimeGetCurrent() - t0) / Double(n) * 1000
+    }
+    let busyE = quiet(width: 988); busiest(busyE)
+    let typE = quiet(width: 988); typical(typE)
+    let busy = bitmapCost(busyE), typ = bitmapCost(typE)
+    GermSmashArt.cachesBackdrop = false
+    let typFresh = bitmapCost(typE)
+    GermSmashArt.cachesBackdrop = true
+    let layerTyp = layerBackedCost(viewIn(typical)), layerBusy = layerBackedCost(viewIn(busiest))
+    print(String(format: "  frame cost at 988 pt, 2x bitmap: %.2f ms typical (%.1f%% of a core at 60 fps; %.2f ms with the backdrop drawn afresh), %.2f ms at the busiest (%.1f%%)",
+                 typ, typ * 60 / 10, typFresh, busy, busy * 60 / 10))
+    print(String(format: "  through a layer-backed window (%.0fx): %.2f ms typical (%.1f%% of a core at 60 fps), %.2f ms at the busiest (%.1f%%); only while a game is moving",
+                 layerTyp.scale, layerTyp.ms, layerTyp.ms * 60 / 10, layerBusy.ms, layerBusy.ms * 60 / 10))
+    check("a typical frame costs under 1.5 ms", typ < 1.5, String(format: "(%.2f ms)", typ))
+    check("through a layer-backed window, even the busiest frame costs under 5 ms", max(layerTyp.ms, layerBusy.ms) < 5,
+          String(format: "(%.2f ms)", max(layerTyp.ms, layerBusy.ms)))
 }
 
 // ============================================================ 6. stills at real size

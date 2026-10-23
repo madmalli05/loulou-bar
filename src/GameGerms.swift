@@ -16,7 +16,7 @@ import Cocoa
 //   GermSmashEngine  pure game logic: time in (advance(to:)), taps in (tap(x:at:)),
 //                    an injectable random source. No drawing, no timers, no clock.
 //   GermSmashArt     pure drawing: an engine in, pixels out
-//   GermSmashView    the NSButton on the bar: the clock (30 fps only while a game is
+//   GermSmashView    the NSButton on the bar: the clock (60 fps only while a game is
 //                    moving), the taps (on RELEASE, x from the current event),
 //                    haptics, the log, the best score
 //
@@ -523,29 +523,107 @@ enum GermSmashArt {
 
     // MARK: The whole bar
 
-    static func draw(_ e: GermSmashEngine, in b: NSRect) {
+    /// `backing`: the window's backing scale, if the view is in one (a cached image is never finer than it needs, nor
+    /// coarser than the screen).
+    static func draw(_ e: GermSmashEngine, in b: NSRect, backing: CGFloat = 0) {
         guard let g = NSGraphicsContext.current?.cgContext else { return }
         let t = e.now
         let L = GermSmashLayout(width: b.width, count: e.dishCount)
         g.saveGState()
         g.translateBy(x: b.minX, y: b.minY)
         g.clip(to: CGRect(x: 0, y: 0, width: b.width, height: b.height))
-        drawRoom(L, height: b.height)
         switch e.phase {
         case .title:
+            drawRoom(L, height: b.height)
             drawTitle(e, L)
         case .playing:
-            drawDishes(L, alpha: 1)
+            drawBackdrop(L, height: b.height, dishAlpha: 1, still: true, backing: backing)
             drawField(e, L, t: t)
             drawHUD(e, L, t: t)
         case .over:
             let dim = 1 - 0.85 * smooth((t - e.overAt) / 0.35)
-            drawDishes(L, alpha: dim)
+            drawBackdrop(L, height: b.height, dishAlpha: dim, still: t - e.overAt >= 0.35, backing: backing)
             drawField(e, L, t: t)
             drawOver(e, L, t: t)
         }
         drawBack()
         g.restoreGState()
+    }
+
+    // MARK: The backdrop, drawn once
+
+    /// The room and its dishes, pre-drawn: the image, what it shows, and its pixels per point.
+    struct Backdrop {
+        let width: CGFloat, height: CGFloat, count: Int, dishAlpha: CGFloat, scale: CGFloat
+        let image: CGImage
+        var pointSize: CGSize { CGSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale) }
+    }
+
+    /// The wall, the bench and the dishes hold still while a game is played (and once the game-over screen has dimmed
+    /// them), so they are drawn once into an image that is put down every frame: drawn afresh they were 1.3 ms of a
+    /// 1.7 ms frame at 2x, and the clock runs at 60 fps. Newest last; the playing one and the dim one both stay.
+    private(set) static var backdrops: [Backdrop] = []
+    /// How often a backdrop has been drawn into an image (the harness checks it is not every frame).
+    private(set) static var backdropRenders = 0
+    /// Off: drawn afresh every frame (the harness compares the two pictures).
+    static var cachesBackdrop = true
+
+    /// Pixels per point for an image cached for this context: NEVER under 2 (the bar is a 2x display, and the context
+    /// it draws through can report 1x: v1.41.1's Two Cities cached at the 1x it was told and came out pixelated), nor
+    /// under the window's backing scale or what the context reports (its CTM or its device transform).
+    static func cacheScale(_ g: CGContext, backing: CGFloat) -> CGFloat {
+        let d = g.userSpaceToDeviceSpaceTransform, c = g.ctm
+        let reported = max(hypot(d.a, d.b), hypot(d.c, d.d), hypot(c.a, c.b), hypot(c.c, c.d))
+        return max(2, (max(backing, reported) - 0.01).rounded(.up))
+    }
+
+    /// The room and its dishes (at `dishAlpha`): from the image while they hold still, drawn afresh while they fade.
+    static func drawBackdrop(_ L: GermSmashLayout, height h: CGFloat, dishAlpha a: CGFloat, still: Bool, backing: CGFloat) {
+        guard let g = NSGraphicsContext.current?.cgContext else { return }
+        if cachesBackdrop, still, let b = backdrop(L, height: h, dishAlpha: a, scale: cacheScale(g, backing: backing), like: g) {
+            // put down at its point size, its top row at y = 0 (an image in this top-down space is flipped about its rect)
+            let r = CGRect(origin: .zero, size: b.pointSize)
+            g.saveGState()
+            g.interpolationQuality = .high
+            g.translateBy(x: 0, y: r.height); g.scaleBy(x: 1, y: -1)
+            g.draw(b.image, in: r)
+            g.restoreGState()
+            return
+        }
+        drawRoom(L, height: h)
+        drawDishes(L, alpha: a)
+    }
+
+    /// The backdrop for this layout at `scale` pixels per point, drawn now if it is not cached yet. nil: a scale over
+    /// 4 (a magnified drawing: drawn afresh rather than stretch an image), or no bitmap could be made.
+    static func backdrop(_ L: GermSmashLayout, height h: CGFloat, dishAlpha a: CGFloat, scale s: CGFloat, like g: CGContext? = nil) -> Backdrop? {
+        guard s >= 2, s <= 4 else { return nil }
+        if let b = backdrops.last(where: { $0.width == L.width && $0.height == h && $0.count == L.count && $0.dishAlpha == a && $0.scale == s }) {
+            return b
+        }
+        // the colour space of the drawing it stands in for, so the colours come out exactly the same (sRGB, the colours'
+        // own, when that one says nothing or will not do)
+        let pw = Int((L.width * s).rounded(.up)), ph = Int((h * s).rounded(.up))
+        func bitmap(_ space: CGColorSpace) -> CGContext? {
+            CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        }
+        let wanted = g?.colorSpace.flatMap { $0.model == .rgb ? $0 : nil }
+        guard pw > 0, ph > 0, let ctx = wanted.flatMap(bitmap) ?? CGColorSpace(name: CGColorSpace.sRGB).flatMap(bitmap) else { return nil }
+        ctx.scaleBy(x: s, y: s)
+        ctx.translateBy(x: 0, y: CGFloat(ph) / s); ctx.scaleBy(x: 1, y: -1)        // top-down, like the bar
+        ctx.clip(to: CGRect(x: 0, y: 0, width: L.width, height: h))
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
+        drawRoom(L, height: h)
+        drawDishes(L, alpha: a)
+        NSGraphicsContext.restoreGraphicsState()
+        guard let img = ctx.makeImage() else { return nil }
+        backdropRenders += 1
+        let b = Backdrop(width: L.width, height: h, count: L.count, dishAlpha: a, scale: s, image: img)
+        backdrops.append(b)
+        if backdrops.count > 4 { backdrops.removeFirst() }
+        return b
     }
 
     /// The wall and the bench the dishes stand on.
@@ -1286,7 +1364,7 @@ enum GermSmashArt {
         drawMug(at: CGPoint(x: x + 12, y: 27.5), mood: fresh ? .excited : (a < 1.2 ? .wince : .sleepy), lift: hop)
         x += mugW
         text(headline, font: bigFont, color: fresh ? gold : NSColor.white.withAlphaComponent(0.92), x: x, midY: 14.5)
-        if fresh {
+        if fresh && a < 2.7 {                               // three rounds of sparkles, then a still picture
             for (i, sx) in [x - 2, x + hw * 0.55, x + hw + 2].enumerated() {
                 let age = CGFloat((a + Double(i) * 0.3).truncatingRemainder(dividingBy: 0.9))
                 MascotArt.drawSparkles(age: age, feet: CGPoint(x: sx, y: 24), scale: 0.55)
@@ -1300,7 +1378,7 @@ enum GermSmashArt {
         if fresh { MascotArt.drawConfetti(confetti(from: CGPoint(x: L.playLeft + max(6, (room - used) / 2) + 12, y: 12), age: a, seed: e.score)) }
         // and once a tap would count: play again
         if e.canRestart {
-            let blink = 0.55 + 0.45 * CGFloat(cos((a - GermSmashEngine.restartDelay) * .pi))
+            let blink = 0.35 + 0.65 * CGFloat(min(1, max(0, (a - GermSmashEngine.restartDelay) / 0.6)))   // fades in, then stays
             text("tap to play again", font: smallFont, color: NSColor.white.withAlphaComponent(blink), x: L.width - 8, midY: 15, align: 1)
         }
     }
@@ -1332,7 +1410,7 @@ private extension GermSmashEngine.Popup.Kind {
 /// Germ Smash, the whole view: a back button at the left end (the first 28 pt; a tap there calls onExit at any time)
 /// and the game in the rest. Lay it out at any width from 572 to 1000 pt, 30 pt tall. It takes its own taps.
 ///
-/// Costs nothing unless a game is moving: a 30 fps clock while one is played (and for the game-over burst), a 2 Hz
+/// Costs nothing unless a game is moving: a 60 fps clock while one is played (and for the game-over burst), a 2 Hz
 /// blink once the game-over screen settles, nothing at all on the title screen, and nothing whatever while `paused`.
 final class GermSmashView: NSButton {
 
@@ -1340,7 +1418,7 @@ final class GermSmashView: NSButton {
     /// What the full bar gave the disco on her Mac (1004 pt less a margin). Anything from 572 works.
     static let preferredWidth: CGFloat = 988
     static let minimumWidth: CGFloat = 572
-    static let fps: Double = 30
+    static let fps: Double = 60
 
     let engine: GermSmashEngine
     private let defaults: UserDefaults
@@ -1468,16 +1546,20 @@ final class GermSmashView: NSButton {
 
     // MARK: Clock
 
-    /// 30 fps while a game is moving (and through the game-over burst), a 2 Hz blink once the game-over screen has
-    /// settled, nothing on the title screen, nothing at all while paused.
+    /// 60 fps while a game is moving and while the game-over screen animates (the burst, the sparkles, "tap to play
+    /// again" fading in); once it has settled into a still picture (overSettle), no timer at all; nothing on the title
+    /// screen; nothing while paused.
     private var wantedInterval: TimeInterval? {
         guard !paused else { return nil }
         switch engine.phase {
         case .title: return nil
         case .playing: return 1 / Self.fps
-        case .over: return engine.now - engine.overAt < 2.2 ? 1 / Self.fps : 0.5
+        case .over: return engine.now - engine.overAt < Self.overSettle ? 1 / Self.fps : nil
         }
     }
+    /// The game-over screen is still from here: the new-best sparkles have played three times and "tap to play again"
+    /// has faded in (it no longer pulses: a 2 Hz pulse looked jerky, and a still screen costs nothing).
+    static let overSettle: Double = 3.0
 
     private func updateTimer() {
         let want = wantedInterval
@@ -1512,6 +1594,6 @@ final class GermSmashView: NSButton {
             cg.scaleBy(x: 1, y: -1)
             NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: true)
         }
-        GermSmashArt.draw(engine, in: bounds)
+        GermSmashArt.draw(engine, in: bounds, backing: window?.backingScaleFactor ?? 0)
     }
 }

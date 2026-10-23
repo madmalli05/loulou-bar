@@ -18,7 +18,7 @@ import Cocoa
 //   MemoryArt     pure drawing: an engine and a moment in, pixels out.
 //   MemoryView    the NSButton on the bar (the whole bar: the host presents it with placement 1).
 //
-// It costs nothing while she thinks: frames (30 fps) run only while something moves (the playback, a pad's
+// It costs nothing while she thinks: frames (60 fps) run only while something moves (the playback, a pad's
 // flash, the round's cheer, a mistake, the result card coming in). Her turn keeps one one-shot timer (the
 // answer timeout) and nothing else; paused (off screen) keeps no timer at all.
 // Everything is drawn TOP-DOWN (y grows downward), like every view on the bar.
@@ -733,7 +733,10 @@ enum MemoryArt {
         g.saveGState()
         defer { g.restoreGState() }
         let layer = alpha < 0.999
-        if layer { g.setAlpha(alpha); g.beginTransparencyLayer(auxiliaryInfo: nil) }
+        // the faded organ goes through a transparency layer (its overlapping parts must not show through each other),
+        // kept to the organ's own box: an unbounded layer is the whole bar (~2000 x 60 pixels) for every dim pad, and
+        // four of those were most of a 60 fps frame
+        if layer { g.setAlpha(alpha); g.beginTransparencyLayer(in: organBox(at: c, size: size), auxiliaryInfo: nil) }
         defer { if layer { g.endTransparencyLayer() } }
         if iconStyle == .emoji {
             let font = NSFont(name: "Apple Color Emoji", size: size * 0.84) ?? NSFont.systemFont(ofSize: size * 0.84)
@@ -752,6 +755,13 @@ enum MemoryArt {
         case .bone:  bone(face, look: look)
         case .eye:   eye(face, look: look)
         }
+    }
+
+    /// Everything an organ paints at `size` (its 20-unit box, the strokes that go past it, the emoji's line) lies in
+    /// this square; the harness paints every organ in every face unclipped and checks it.
+    static func organBox(at c: CGPoint, size: CGFloat) -> CGRect {
+        let r = size * 0.75
+        return CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)
     }
 
     private static func rgb(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat = 1) -> NSColor {
@@ -1032,7 +1042,7 @@ final class MemoryView: NSButton {
     static let bestKey = "game.memory.best"
     /// Known to fit any bar (the greeting's and the disco's width); the host widens it to the whole bar (~988 pt).
     static let preferredWidth: CGFloat = 572
-    static let fps: Double = 30
+    static let fps: Double = 60
 
     let engine: MemoryEngine
     private let defaults: UserDefaults
@@ -1063,6 +1073,8 @@ final class MemoryView: NSButton {
     var isInGame: Bool { engine.inGame }
     /// A frame clock is running (only while something moves).
     var isTicking: Bool { frameTimer != nil }
+    /// The running frame clock's period (nil: none). For the preview, which steps its virtual clock by it.
+    var frameInterval: TimeInterval? { frameTimer?.timeInterval }
     /// When the one-shot timer (her answer's time-out) will fire, if one is set.
     private(set) var wakeAt: CFTimeInterval?
     /// Frames really drawn (the host can log it: an item too wide for the bar is silently left out and draws nothing).
