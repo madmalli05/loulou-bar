@@ -759,7 +759,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     /// A new note from Ahmad was fetched. Right after a greeting that went without it (the wake fetch lost the race),
     /// it plays at once; during one, as soon as it ends; otherwise the doctor's envelope and the next greeting carry it.
     private func noteArrived() {
-        if kMoments, kNotes, let note = notes.pending, notes.shownCount == 0 {
+        if kMoments, momentAvailable(.plane(message: "")), kNotes, let note = notes.pending, notes.shownCount == 0 {
             Log.write("moments: a new note: the plane")
             requestMoment(.plane(message: note))
             return
