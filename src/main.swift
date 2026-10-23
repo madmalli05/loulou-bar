@@ -953,6 +953,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     /// waited too long (MomentRequest.patience).
     private func requestMoment(_ r: MomentRequest) {
         guard kMoments else { return }
+        guard momentAvailable(r) else { Log.write("moments: \(r.key) is not in this build"); return }
         if let last = momentLastPlayed[r.key], Date().timeIntervalSince(last) < r.cooldown {
             Log.write("moments: \(r.key) skipped (played \(Int(Date().timeIntervalSince(last))) s ago)")
             return
