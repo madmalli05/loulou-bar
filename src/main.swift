@@ -1091,7 +1091,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
 
     /// After a greeting: Lebanon's Independence Day, her birthday, New Year's Day (once each, that day).
     private func specialDayAfterGreeting() {
-        guard let day = SpecialDay.on(Date(), birthday: UserDefaults.standard.string(forKey: "birthday")) else { return }
+        // her birthday is 1 August (Ahmad); `defaults write ca.loulou.touchbar birthday -string MM-dd` overrides it
+        guard let day = SpecialDay.on(Date(), birthday: UserDefaults.standard.string(forKey: "birthday") ?? "08-01") else { return }
         guard UserDefaults.standard.string(forKey: "moments.celebrated.\(day.rawValue)") != Self.dayStamp() else { return }
         switch day {
         case .independence: requestMoment(.independence)
