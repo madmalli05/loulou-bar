@@ -1507,6 +1507,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
               let strip = modeScrubber?.scrubber ?? fullBar?.item(forIdentifier: kModeItem)?.view,
               let w1 = strip.window, let w2 = close.window, w1 === w2 else { return }
         let room = close.convert(close.bounds, to: nil).minX - strip.convert(strip.bounds, to: nil).maxX
+        // a bar caught mid-layout measures nonsense (v1.41 logged -190 pt and squeezed the neuron to 200 pt): keep the
+        // last good width then, which a later opening will confirm
+        guard room >= 250, room <= 800 else {
+            Log.write("bar room: \(Int(room)) pt is not a real measurement (mid-layout); the transition stays \(Int(transitionRoom)) pt")
+            return
+        }
         // less the small fixed space after the slide and the gaps between items
         let width = max(200, min(ModeTransitionView.preferredWidth, room - 28))
         transitionRoom = width                             // the view may not exist yet: it is made at the first switch
