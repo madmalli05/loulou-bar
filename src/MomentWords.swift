@@ -8,7 +8,8 @@ import Cocoa
 //   WordShow             the shows and the words that start them (a whole word, any case, Arabic script too)
 //   CelebrationPlan      a show's script: how long it lasts, when the trackpad taps, when confetti flies. Pure data.
 //   CelebrationTimeline  the script on a clock it is handed (advance(to:)): each haptic once, the confetti. Pure.
-//   CelebrationPlayer    the 30 fps clock: a Timer on the main run loop (.common) only from play() to the end
+//   CelebrationPlayer    the 60 fps clock: a Timer on the main run loop (.common) only from play() to the end
+//   CelebrationScenery   a show's static scenery painted once into a bitmap (never under 2x) and put back every frame
 //   CelebrationArt       shared drawing: fireworks, confetti in any colours, captions drawn WHOLE (Arabic joins and
 //                        runs right to left), the mug's party hat, hands held, the Lebanese flag and its cedar
 //   WordArt              the three shows: a timeline in, pixels out
@@ -129,10 +130,10 @@ final class CelebrationTimeline {
         for b in plan.bursts where crossed(b.at) {
             confetti += CelebrationArt.confetti(at: b.origin(width), colors: b.colors, count: b.count, spread: b.spread, rand: random)
         }
-        // small steps, so a late frame throws the confetti no further than on time
+        // steps of at most a frame, so a late frame throws the confetti no further than frames on time would
         var left = min(newT, plan.length + 2) - old
         while left > 1e-9 {
-            let dt = min(left, 1.0 / 30)
+            let dt = min(left, 1.0 / CelebrationPlayer.fps)
             MascotArt.step(&confetti, dt: CGFloat(dt))
             left -= dt
         }
@@ -141,11 +142,12 @@ final class CelebrationTimeline {
     }
 }
 
-/// The clock of a celebration on the bar: a 30 fps Timer on the main run loop in the .common modes (a default-mode
+/// The clock of a celebration on the bar: a 60 fps Timer on the main run loop in the .common modes (a default-mode
 /// timer freezes while a touch is tracked), made by play() and gone at the end or on stop(). Nothing before, nothing
-/// after. The log gets the start, the end and a stop, never a frame.
+/// after. Every frame is drawn from the seconds since play(), never "one step per tick", so a slow or late frame never
+/// slows the show down. The log gets the start, the end and a stop, never a frame.
 final class CelebrationPlayer {
-    static let fps: Double = 30
+    static let fps: Double = 60
 
     var now: () -> CFTimeInterval = { CACurrentMediaTime() }
     var log: (String) -> Void = { Log.write($0) }
@@ -205,6 +207,73 @@ final class CelebrationPlayer {
     deinit { timer?.invalidate() }
 }
 
+/// A show's static scenery (its wall and whatever on it never moves) painted ONCE into a bitmap and put back on every
+/// frame: the wall's gradient alone costs ~0.5 ms a frame across the bar at 2x, putting the bitmap back ~0.03 ms.
+/// FULL RESOLUTION: the bitmap has at least 2 device pixels per point whatever the drawing context reports (the Touch
+/// Bar is a 2x display, but its context can report 1x: v1.41.1's Two Cities cached at that 1x and came out pixelated),
+/// and more when the window or the context has more: max(2, the window's backingScaleFactor, the context's scale). It
+/// goes back at its own point size with high-quality interpolation, never stretched up from a smaller bitmap.
+/// Each view owns one, so the bitmaps go with the view; the art draws straight in when it is handed none.
+final class CelebrationScenery {
+    /// The view's window's backingScaleFactor, 0 without a window (the view sets it before every frame).
+    var windowScale: CGFloat = 0
+    /// How many bitmaps have been painted (previews check that a show paints each of its layers once).
+    private(set) var builds = 0
+
+    private struct Layer { let image: CGImage; let rect: NSRect; let scale: CGFloat }
+    private var layers: [String: Layer] = [:]
+
+    /// Device pixels per point for a bitmap that will be drawn into `g`: max(2, the window's, the context's).
+    static func scale(window: CGFloat, context g: CGContext?) -> CGFloat {
+        var s = max(2, window)
+        if let m = g?.userSpaceToDeviceSpaceTransform { s = max(s, hypot(m.a, m.b), hypot(m.c, m.d)) }
+        return abs(s - s.rounded()) < 0.01 ? s.rounded() : s
+    }
+
+    /// Puts layer `key` (covering `r`, top-down) on the bar. It is painted first, with `paint` drawing in the bar's own
+    /// top-down coordinates, when it is missing, covers another rect, or is coarser than this context needs.
+    func draw(_ key: String, in r: NSRect, paint: () -> Void) {
+        guard let g = NSGraphicsContext.current?.cgContext, r.width >= 1, r.height >= 1 else { paint(); return }
+        let s = Self.scale(window: windowScale, context: g)
+        if layers[key].map({ $0.rect != r || $0.scale < s }) ?? true {
+            guard let image = Self.paint(r, scale: s, like: g, paint) else { layers[key] = nil; paint(); return }
+            layers[key] = Layer(image: image, rect: r, scale: s)
+            builds += 1
+        }
+        guard let l = layers[key] else { return }
+        let w = CGFloat(l.image.width) / l.scale, h = CGFloat(l.image.height) / l.scale     // its own point size
+        g.saveGState()
+        g.interpolationQuality = .high
+        g.translateBy(x: r.minX, y: r.minY + h)              // the bar is top-down; a CGImage is drawn bottom-up
+        g.scaleBy(x: 1, y: -1)
+        g.draw(l.image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        g.restoreGState()
+    }
+
+    /// What is cached under `key`: the bitmap and the rect it covers, in points (previews check its resolution).
+    func cached(_ key: String) -> (image: CGImage, points: NSRect)? { layers[key].map { ($0.image, $0.rect) } }
+
+    /// `r` painted into a bitmap at `s` pixels per point, in the bar's own colour space when it has an RGB one (so
+    /// nothing is converted when it goes back), sRGB otherwise.
+    private static func paint(_ r: NSRect, scale s: CGFloat, like g: CGContext, _ paint: () -> Void) -> CGImage? {
+        let pw = Int((r.width * s).rounded(.up)), ph = Int((r.height * s).rounded(.up))
+        let info = CGImageAlphaInfo.premultipliedLast.rawValue
+        func bitmap(_ space: CGColorSpace?) -> CGContext? {
+            guard let space, space.model == .rgb else { return nil }
+            return CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: info)
+        }
+        guard let c = bitmap(g.colorSpace) ?? bitmap(CGColorSpace(name: CGColorSpace.sRGB)) else { return nil }
+        c.translateBy(x: 0, y: CGFloat(ph))
+        c.scaleBy(x: s, y: -s)
+        c.translateBy(x: -r.minX, y: -r.minY)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: c, flipped: true)
+        paint()
+        NSGraphicsContext.restoreGraphicsState()
+        return c.makeImage()
+    }
+}
+
 // MARK: - Shared drawing
 
 enum CelebrationArt {
@@ -232,6 +301,11 @@ enum CelebrationArt {
     }
 
     static func unit(_ a: Int, _ b: Int, _ c: Int) -> CGFloat { CGFloat(hash(a, b, c)) / 1000 }
+
+    /// Scenery that never moves: from the view's cache when there is one, painted straight in when there is none.
+    static func scenery(_ cache: CelebrationScenery?, _ key: String, in r: NSRect, _ paint: () -> Void) {
+        if let cache { cache.draw(key, in: r, paint: paint) } else { paint() }
+    }
 
     /// A wall of colour, top to bottom.
     static func wall(_ top: NSColor, _ bottom: NSColor, in r: NSRect) {
@@ -318,6 +392,14 @@ enum CelebrationArt {
                                      endCenter: CGPoint(x: x, y: top), endRadius: 9, options: [])
             }
             let head = c.blended(withFraction: 0.5, of: .white) ?? c
+            // up to ~120 sparks a frame: straight into Core Graphics (an NSBezierPath and an NSColor per spark cost a
+            // third more), still one stroke and one dot per spark (they add up where they cross), at NSBezierPath's
+            // flatness so the round ends come out the same
+            g.setStrokeColor(c.withAlphaComponent(0.85 * fade).cgColor)
+            g.setFillColor(head.withAlphaComponent(fade).cgColor)
+            g.setLineWidth(1.3)
+            g.setLineCap(.round)
+            g.setFlatness(NSBezierPath.defaultFlatness)
             for j in 0..<r.sparks {
                 let ang = Double(j) / Double(r.sparks) * 2 * .pi + Double(i) * 0.7
                 let v = (30 + 14 * unit(i, j, 7)) * r.reach
@@ -327,12 +409,8 @@ enum CelebrationArt {
                                    y: top + CGFloat(sin(ang)) * v * 0.45 * CGFloat(s) + 16 * CGFloat(s * s))
                 }
                 let p = at(a), q = at(a - 0.12)
-                let streak = NSBezierPath()
-                streak.move(to: q); streak.line(to: p)
-                streak.lineCapStyle = .round
-                c.withAlphaComponent(0.85 * fade).setStroke(); streak.lineWidth = 1.3; streak.stroke()
-                head.withAlphaComponent(fade).setFill()
-                NSBezierPath(ovalIn: NSRect(x: p.x - 1.1, y: p.y - 1.1, width: 2.2, height: 2.2)).fill()
+                g.move(to: q); g.addLine(to: p); g.strokePath()
+                g.fillEllipse(in: CGRect(x: p.x - 1.1, y: p.y - 1.1, width: 2.2, height: 2.2))
             }
         }
         g.restoreGState()
@@ -507,16 +585,19 @@ enum CelebrationArt {
             let s = r.height * 0.5
             drawCedar(top: CGPoint(x: cx, y: r.minY + r.height * 0.25 + dy(cx)), size: s, grow: grow)
         }
-        // light and shade on the folds
+        // light and shade on the folds: a strip every few points (~330 across the whole bar), so straight into Core
+        // Graphics (an NSColor and an NSBezierPath per strip cost ~0.5 ms a frame more), the same colours and rects
         for i in 0..<(xs.count - 1) {
             let xm = (xs[i] + xs[i + 1]) / 2
             let l = CGFloat(cos(phase(xm))) * min(1, amp / 1.2)
-            let c = l > 0 ? NSColor.white.withAlphaComponent(0.10 * l) : NSColor.black.withAlphaComponent(0.11 * -l)
-            c.setFill()
-            NSBezierPath(rect: NSRect(x: xs[i], y: r.minY - amp - 1, width: xs[i + 1] - xs[i] + 0.05, height: r.height + 2 * amp + 2)).fill()
+            g.setFillColor(l > 0 ? foldLight : foldShade)
+            g.setAlpha(l > 0 ? 0.10 * l : 0.11 * -l)
+            g.fill(CGRect(x: xs[i], y: r.minY - amp - 1, width: xs[i + 1] - xs[i] + 0.05, height: r.height + 2 * amp + 2))
         }
         g.restoreGState()
     }
+
+    private static let foldLight = NSColor.white.cgColor, foldShade = NSColor.black.cgColor
 
     static let cedarGreen = NSColor(srgbRed: 0.00, green: 0.65, blue: 0.32, alpha: 1)
 
@@ -625,16 +706,19 @@ enum WordArt {
         }
     }
 
-    static func draw(_ show: WordShow, _ tl: CelebrationTimeline, outfit: MugOutfit, headphones: Bool, in b: NSRect) {
+    /// A frame of `show` at the timeline's time. `scenery` caches what never moves (the view passes its own; without
+    /// one everything is painted straight in, the same picture).
+    static func draw(_ show: WordShow, _ tl: CelebrationTimeline, outfit: MugOutfit, headphones: Bool, in b: NSRect,
+                     scenery: CelebrationScenery? = nil) {
         guard let g = NSGraphicsContext.current?.cgContext else { return }
         g.saveGState()
         g.translateBy(x: b.minX, y: b.minY)
         let r = NSRect(x: 0, y: 0, width: b.width, height: b.height)
         NSBezierPath(rect: r).addClip()
         switch show {
-        case .dabke:   drawDabke(tl, outfit: outfit, headphones: headphones, in: r)
-        case .mabrouk: drawMabrouk(tl, outfit: outfit, headphones: headphones, in: r)
-        case .ahweh:   drawAhweh(tl, outfit: outfit, headphones: headphones, in: r)
+        case .dabke:   drawDabke(tl, outfit: outfit, headphones: headphones, in: r, scenery: scenery)
+        case .mabrouk: drawMabrouk(tl, outfit: outfit, headphones: headphones, in: r, scenery: scenery)
+        case .ahweh:   drawAhweh(tl, outfit: outfit, headphones: headphones, in: r, scenery: scenery)
         }
         MascotArt.drawConfetti(tl.confetti)
         CelebrationArt.fade(t: tl.t, length: tl.length, in: r)
@@ -672,16 +756,21 @@ enum WordArt {
         return (CelebrationArt.pill(WordShow.dabke.title, font: f, centredIn: lane), f)
     }
 
-    private static func drawDabke(_ tl: CelebrationTimeline, outfit: MugOutfit, headphones: Bool, in r: NSRect) {
+    private static func drawDabke(_ tl: CelebrationTimeline, outfit: MugOutfit, headphones: Bool, in r: NSRect,
+                                  scenery: CelebrationScenery?) {
         let w = r.width, t = tl.t
         let (beat, u) = dabkeBeat(t)
         let step = beat < 0 ? -1 : beat % 4                      // 0 step, 1 step, 2 kick, 3 STOMP
         let ground = CelebrationArt.ground
-        // a wedding: a warm wall, a wooden floor, lights strung along the whole bar flashing on the beat
-        CelebrationArt.wall(NSColor(srgbRed: 0.17, green: 0.05, blue: 0.06, alpha: 1),
-                            NSColor(srgbRed: 0.09, green: 0.02, blue: 0.04, alpha: 1), in: r)
-        drawStringLights(width: w, beat: beat, phase: u, palette: DiscoArt.warm)
-        drawBoards(width: w, top: ground - 1.6, height: r.height)
+        // a wedding: a warm wall, a wooden floor, lights strung along the whole bar flashing on the beat (the wall, the
+        // wire and the floor never move; the bulbs hang well clear of the floor, so they go on after it)
+        CelebrationArt.scenery(scenery, "dabke", in: r) {
+            CelebrationArt.wall(NSColor(srgbRed: 0.17, green: 0.05, blue: 0.06, alpha: 1),
+                                NSColor(srgbRed: 0.09, green: 0.02, blue: 0.04, alpha: 1), in: r)
+            drawLightWire(width: w)
+            drawBoards(width: w, top: ground - 1.6, height: r.height)
+        }
+        drawBulbs(width: w, beat: beat, phase: u, palette: DiscoArt.warm)
 
         let head = dabkeHead(width: w, t: t)
         // the line: the doctor, the mug in its own outfit, two of her wardrobe holding on behind
@@ -744,26 +833,49 @@ enum WordArt {
 
     /// Bulbs on a wire scalloped across the whole bar; on every beat the other half of them light up.
     static func drawStringLights(width w: CGFloat, beat: Int, phase: CGFloat, palette: [NSColor]) {
-        let span: CGFloat = 96, gap: CGFloat = 16
-        func wireY(_ x: CGFloat) -> CGFloat { 1.2 + 2.6 * (0.5 - 0.5 * cos(2 * .pi * x / span)) }
+        drawLightWire(width: w)
+        drawBulbs(width: w, beat: beat, phase: phase, palette: palette)
+    }
+
+    static let lightSpan: CGFloat = 96, lightGap: CGFloat = 16
+
+    static func lightWireY(_ x: CGFloat) -> CGFloat { 1.2 + 2.6 * (0.5 - 0.5 * cos(2 * .pi * x / lightSpan)) }
+
+    /// The string lights' wire (it never moves).
+    static func drawLightWire(width w: CGFloat) {
         let wire = NSBezierPath()
         var x: CGFloat = 0
-        wire.move(to: NSPoint(x: 0, y: wireY(0)))
-        while x < w { x += 3; wire.line(to: NSPoint(x: x, y: wireY(x))) }
+        wire.move(to: NSPoint(x: 0, y: lightWireY(0)))
+        while x < w { x += 3; wire.line(to: NSPoint(x: x, y: lightWireY(x))) }
         NSColor(white: 0.05, alpha: 0.9).setStroke(); wire.lineWidth = 0.7; wire.stroke()
+    }
+
+    /// The bulbs on the wire, lit by the beat: ~60 of them in a few colours and two states, so one path per colour and
+    /// state (each glow is 8 pt wide and they hang 16 pt apart: nothing overlaps, the picture is the same as drawing them
+    /// one by one, at a fraction of the cost).
+    static func drawBulbs(width w: CGFloat, beat: Int, phase: CGFloat, palette: [NSColor]) {
+        guard !palette.isEmpty else { return }
+        let glows = (0..<palette.count * 2).map { _ in NSBezierPath() }       // [colour * 2 + lit]
+        let bulbs = (0..<palette.count * 2).map { _ in NSBezierPath() }
         var i = 0
-        x = gap / 2
+        var x = lightGap / 2
         while x < w {
-            let c = palette[i % palette.count]
             let on = beat < 0 ? true : (i + beat) % 2 == 0
-            let a: CGFloat = on ? (beat < 0 ? 0.8 : 1 - 0.4 * phase) : 0.25
-            let y = wireY(x) + 2.4
-            c.withAlphaComponent(0.22 * a).setFill()
-            NSBezierPath(ovalIn: NSRect(x: x - 4, y: y - 4, width: 8, height: 8)).fill()
-            c.withAlphaComponent(max(0.35, a)).setFill()
-            NSBezierPath(ovalIn: NSRect(x: x - 1.5, y: y - 1.5, width: 3, height: 3.4)).fill()
+            let k = (i % palette.count) * 2 + (on ? 1 : 0)
+            let y = lightWireY(x) + 2.4
+            glows[k].appendOval(in: NSRect(x: x - 4, y: y - 4, width: 8, height: 8))
+            bulbs[k].appendOval(in: NSRect(x: x - 1.5, y: y - 1.5, width: 3, height: 3.4))
             i += 1
-            x += gap
+            x += lightGap
+        }
+        let lit: CGFloat = beat < 0 ? 0.8 : 1 - 0.4 * phase
+        for k in glows.indices where !glows[k].isEmpty {
+            palette[k / 2].withAlphaComponent(0.22 * (k % 2 == 1 ? lit : 0.25)).setFill()
+            glows[k].fill()
+        }
+        for k in bulbs.indices where !bulbs[k].isEmpty {
+            palette[k / 2].withAlphaComponent(max(0.35, k % 2 == 1 ? lit : 0.25)).setFill()
+            bulbs[k].fill()
         }
     }
 
@@ -797,10 +909,13 @@ enum WordArt {
         }
     }
 
-    private static func drawMabrouk(_ tl: CelebrationTimeline, outfit: MugOutfit, headphones: Bool, in r: NSRect) {
+    private static func drawMabrouk(_ tl: CelebrationTimeline, outfit: MugOutfit, headphones: Bool, in r: NSRect,
+                                    scenery: CelebrationScenery?) {
         let w = r.width, t = tl.t, ground = CelebrationArt.ground
-        CelebrationArt.wall(NSColor(srgbRed: 0.02, green: 0.02, blue: 0.09, alpha: 1),
-                            NSColor(srgbRed: 0.08, green: 0.04, blue: 0.17, alpha: 1), in: r)
+        CelebrationArt.scenery(scenery, "mabrouk", in: r) {
+            CelebrationArt.wall(NSColor(srgbRed: 0.02, green: 0.02, blue: 0.09, alpha: 1),
+                                NSColor(srgbRed: 0.08, green: 0.04, blue: 0.17, alpha: 1), in: r)
+        }
         CelebrationArt.stars(width: w, t: t)
         CelebrationArt.drawFireworks(mabroukRockets(), t: t, width: w)
 
@@ -864,16 +979,19 @@ enum WordArt {
         return CGPoint(x: a * p0.x + b * p1.x + c * p2.x, y: a * p0.y + b * p1.y + c * p2.y)
     }
 
-    private static func drawAhweh(_ tl: CelebrationTimeline, outfit: MugOutfit, headphones: Bool, in r: NSRect) {
+    private static func drawAhweh(_ tl: CelebrationTimeline, outfit: MugOutfit, headphones: Bool, in r: NSRect,
+                                  scenery: CelebrationScenery?) {
         let w = r.width, t = tl.t, ground = CelebrationArt.ground
-        // a café wall with a faint pattern of Lebanese floor tiles, a wooden counter
-        CelebrationArt.wall(NSColor(srgbRed: 0.10, green: 0.06, blue: 0.10, alpha: 1),
-                            NSColor(srgbRed: 0.16, green: 0.08, blue: 0.08, alpha: 1), in: r)
-        drawTiles(width: w)
-        NSColor(srgbRed: 0.42, green: 0.24, blue: 0.12, alpha: 1).setFill()
-        NSBezierPath(rect: NSRect(x: 0, y: ground - 0.8, width: w, height: r.height)).fill()
-        NSColor(srgbRed: 0.62, green: 0.40, blue: 0.22, alpha: 1).setFill()
-        NSBezierPath(rect: NSRect(x: 0, y: ground - 0.8, width: w, height: 0.9)).fill()
+        // a café wall with a faint pattern of Lebanese floor tiles, a wooden counter (none of it moves)
+        CelebrationArt.scenery(scenery, "ahweh", in: r) {
+            CelebrationArt.wall(NSColor(srgbRed: 0.10, green: 0.06, blue: 0.10, alpha: 1),
+                                NSColor(srgbRed: 0.16, green: 0.08, blue: 0.08, alpha: 1), in: r)
+            drawTiles(width: w)
+            NSColor(srgbRed: 0.42, green: 0.24, blue: 0.12, alpha: 1).setFill()
+            NSBezierPath(rect: NSRect(x: 0, y: ground - 0.8, width: w, height: r.height)).fill()
+            NSColor(srgbRed: 0.62, green: 0.40, blue: 0.22, alpha: 1).setFill()
+            NSBezierPath(rect: NSRect(x: 0, y: ground - 0.8, width: w, height: 0.9)).fill()
+        }
 
         // the stream: out of the lip, across the bar, into the mug; then its tail follows it in
         let head = CelebrationArt.smooth((t - ahwehPour) / (ahwehLand - ahwehPour))
@@ -1061,6 +1179,8 @@ final class WordScene: NSButton, MomentScene {
 
     /// The pure script on its clock (the preview reads it).
     let timeline = CelebrationTimeline()
+    /// The wall and whatever else never moves, painted once at 2x or more (the preview checks its resolution).
+    let scenery = CelebrationScenery()
     private let player = CelebrationPlayer()
     /// What the mug wears in the show: her outfit and headphones as play() finds them.
     private(set) var outfit: MugOutfit = .none
@@ -1123,6 +1243,7 @@ final class WordScene: NSButton, MomentScene {
             NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: true)
         }
         player.drew()
-        WordArt.draw(show, timeline, outfit: outfit, headphones: headphones, in: bounds)
+        scenery.windowScale = window?.backingScaleFactor ?? 0
+        WordArt.draw(show, timeline, outfit: outfit, headphones: headphones, in: bounds, scenery: scenery)
     }
 }
