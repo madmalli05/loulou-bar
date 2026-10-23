@@ -883,14 +883,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             && !(kTransition && transitionView.isPlaying)
         pomoView?.mascot.paused = !(live && mode == .study)
         // the battery monitor sweeps only while the globe bar is what she is looking at
-        powerView?.paused = !(live && mode == .life)
+        powerView?.paused = !(live && mode == .life && !displayAsleep)
         // the game's clock runs only while its bar is what she is looking at (leaving abandons a run)
         gameView?.paused = !(live && mode == .game && (!kGames || playingMugRun))
         // a full-bar game ticks only while it has the bar
         fullGameView?.paused = !(isPresented && fullGame != nil && !showingGreeting && !showingIdle && !showingDisco && showingMoment == nil
                                  && !displayAsleep)
         // the helix turns only while the idle screen is up
-        helixView?.paused = !(isPresented && showingIdle)
+        helixView?.paused = !(isPresented && showingIdle && !displayAsleep)   // a dark Touch Bar draws nothing
     }
 
     // MARK: - The easter egg (--disco)
