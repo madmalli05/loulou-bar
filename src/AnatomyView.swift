@@ -9,14 +9,14 @@ import Cocoa
 // stranded her at placement 1 (see tapViewWiringProblem in Moments.swift).
 //
 // Taps: the action fires on the RELEASE; its x comes from NSApp.currentEvent (only x: the bar is 30 pt tall). x < 28 is
-// the ‹ (a journey -> the tiles; the tiles -> onExit). Frames (30 fps, .common modes) run only while something moves:
+// the ‹ (a journey -> the tiles; the tiles -> onExit). Frames (60 fps, .common modes) run only while something moves:
 // the tile's flash, a glide, the finish's cheer. Still or paused: no timer at all.
 // ===========================================================================
 
 final class AnatomyView: NSButton, BarGame {
 
     static let preferredWidth: CGFloat = 988
-    static let fps: Double = 30
+    static let fps: Double = 60
     static let doneKey = "anatomy.done"
 
     // BarGame
