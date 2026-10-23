@@ -1,14 +1,15 @@
 import Cocoa
 
 // ===========================================================================
-// The game menu (--games): what the 🎮 mode opens on. A row of tiles, one per game.
+// The game menu (--games): what the 🎮 mode opens on. A row of tiles, one per game. When there are too many to
+// fit at a comfortable width, the row becomes a slide she swipes (like the mode strip), tiles at a fixed width.
 //
 // Mug Run plays right here, where the menu was (the bar it was tuned for), with a ‹ to come back.
 // The other games take over the WHOLE bar (placement 1, like the disco) and carry their own ‹ on
 // their left end, which brings her back to this menu. A tile says how far she got (best score,
 // level, round), or NEW until she has opened that game once.
 //
-// It costs nothing: no timer at all, except the 0.16 s flash of the tile she picked.
+// It costs nothing: no timer at all, except the 0.16 s flash of the tile she picked (the slide scrolls itself).
 // Everything is TOP-DOWN (y grows downward), like every view on the bar.
 // ===========================================================================
 
@@ -138,55 +139,182 @@ struct GameMenuState: Equatable {
     }
 }
 
-final class GameMenuView: NSButton {
+/// The menu itself. Two ways to lay the tiles out, chosen by how many there are and how much room the bar gives:
+///  - SPREAD: they all fit at a comfortable width, so they share the menu's width evenly (exactly the menu as it always was). A
+///    GameTilesButton draws them and takes the tap (an NSButton: the only kind of custom view that gets Touch Bar taps).
+///  - SLIDE: too many to fit (each would be narrower than `comfortableWidth`), so the tiles keep a fixed width and the
+///    menu becomes a horizontal NSScrubber she swipes, like the mode strip (ModeScrubber, proven on her bar: a swipe
+///    slides, a tap selects). The edge fade says there is more; the last game she played is slid into view.
+/// It is a plain NSView holding both (only one is ever shown), like QuizBar holds its card and its answers. A tap on a
+/// tile, either way: the tile flashes for 0.16 s, then onPick. No timer at all except that flash.
+final class GameMenuView: NSView, NSScrubberDataSource, NSScrubberDelegate {
 
     /// The quiz's width, which fits beside the mode slide and the close box on her bar.
     static let preferredWidth: CGFloat = 374
+    /// A tile narrower than this is too cramped (the name beside the icon): then the menu slides instead.
+    static let comfortableWidth: CGFloat = 76
+    /// A tile on the slide: every full name fits at a readable size ("Germ Smash" needs 83 pt at 8.5 pt), and on her
+    /// 402 pt the fifth tile shows a little more than half, the hint that the row goes on.
+    static let slideTileWidth: CGFloat = 84
 
-    var shown = GameMenuState.current() { didSet { needsDisplay = true } }
+    var shown = GameMenuState.current() { didSet { showChanged(from: oldValue) } }
     /// Which menu it is (the games, or the things to explore).
     var shelf: GameShelf = .games { didSet { reload() } }
     /// She picked a game (after the tile's flash).
     var onPick: ((GameKind) -> Void)?
-    /// Told about every tap (the bar's idle clock).
+    /// Told about every tap (the bar's idle clock), and every swipe of the slide.
     var onTouch: (() -> Void)?
+
+    /// The tiles spread evenly (they all fit).
+    let spread = GameTilesButton()
+    /// The tiles as a slide (too many to fit).
+    let slide = NSScrubber()
+    /// Which of the two is showing.
+    private(set) var slides = false
 
     private(set) var flashTimer: Timer?
     private var flashStart: CFTimeInterval = 0
     static let flashTime: CFTimeInterval = 0.16
 
     override var isFlipped: Bool { true }
-    override var allowsVibrancy: Bool { true }
     override var intrinsicContentSize: NSSize { NSSize(width: Self.preferredWidth, height: 30) }
 
+    /// The app and the preview both build it as `GameMenuView()`; every path lands in init(frame:), which does all the setup.
     convenience init() {
         self.init(frame: NSRect(x: 0, y: 0, width: GameMenuView.preferredWidth, height: 30))
-        isBordered = false
-        bezelStyle = .regularSquare
-        title = ""
-        wantsLayer = true
-        target = self
-        action = #selector(tapped)
     }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        spread.frame = bounds
+        spread.autoresizingMask = [.width, .height]
+        spread.onTap = { [weak self] x in self?.spreadTapped(at: x) }
+        addSubview(spread)
+
+        slide.frame = bounds
+        slide.autoresizingMask = [.width, .height]
+        slide.register(GameTileItemView.self, forItemIdentifier: GameTileItemView.itemID)
+        slide.mode = .free                                   // a swipe slides freely; a tap selects
+        slide.isContinuous = false                           // sliding a finger along never picks anything
+        slide.selectionBackgroundStyle = nil                 // the tiles look exactly as they do spread out
+        slide.selectionOverlayStyle = nil
+        slide.showsArrowButtons = false
+        slide.showsAdditionalContentIndicators = true        // the edge fade: "there is more this way"
+        let layout = NSScrubberFlowLayout()
+        layout.itemSize = NSSize(width: Self.slideTileWidth, height: 30)
+        layout.itemSpacing = GameMenuArt.gap
+        slide.scrubberLayout = layout
+        slide.dataSource = self
+        slide.delegate = self
+        slide.selectedIndex = -1                             // nothing selected, so a tap on ANY tile is a new selection
+        addSubview(slide)
+        arrange(force: true)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
 
     deinit { flashTimer?.invalidate() }
 
     /// Reads the tiles afresh (a best score from the game she just left).
     func reload() { shown = GameMenuState.current(shelf) }
 
+    /// Whether `n` tiles in a menu `w` wide have to slide (each would be narrower than comfortable).
+    static func slides(width w: CGFloat, count n: Int) -> Bool {
+        n > 1 && GameMenuArt.tileWidth(w, count: n) < comfortableWidth
+    }
+
+    override func setFrameSize(_ size: NSSize) {
+        super.setFrameSize(size)
+        arrange(force: false)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { revealLast() }
+    }
+
+    private func showChanged(from old: GameMenuState) {
+        if old.tiles != shown.tiles || old.last != shown.last { arrange(force: true); return }
+        spread.shown = shown
+        guard slides else { return }
+        // only the flash changed: redraw just the tile(s) it touched, never reload the slide (it would lose its place)
+        for i in Set([old.pressed, shown.pressed].compactMap { $0 }) {
+            if let v = slide.itemViewForItem(at: i) as? GameTileItemView { configure(v, at: i) }
+        }
+    }
+
+    /// Spread or slide, for this width and these tiles; `force` reloads the slide (the tiles changed).
+    private func arrange(force: Bool) {
+        spread.shown = shown
+        let s = Self.slides(width: bounds.width, count: shown.tiles.count)
+        guard force || s != slides else { return }
+        slides = s
+        spread.isHidden = s
+        slide.isHidden = !s
+        if s {
+            slide.reloadData()
+            slide.selectedIndex = -1
+            revealLast()
+        }
+    }
+
+    /// Slide the last game she played into the middle (once the slide has its size), its neighbours beside it, not
+    /// under the edge fade. The scrubber stops at the ends: a tile near either end just comes fully into view.
+    func revealLast() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.slides, let k = self.shown.last,
+                  let i = self.shown.tiles.firstIndex(where: { $0.kind == k }) else { return }
+            self.slide.scrollItem(at: i, to: .center)
+        }
+    }
+
+    // MARK: The slide's tiles
+
+    func numberOfItems(for scrubber: NSScrubber) -> Int { shown.tiles.count }
+
+    func scrubber(_ scrubber: NSScrubber, viewForItemAt index: Int) -> NSScrubberItemView {
+        let v = scrubber.makeItem(withIdentifier: GameTileItemView.itemID, owner: nil) as? GameTileItemView ?? GameTileItemView()
+        configure(v, at: index)
+        return v
+    }
+
+    private func configure(_ v: GameTileItemView, at i: Int) {
+        guard shown.tiles.indices.contains(i) else { v.tile = nil; return }
+        let t = shown.tiles[i]
+        v.tile = t
+        v.last = shown.last == t.kind
+        v.press = shown.pressed == i ? GameMenuArt.press(shown.flash) : 0
+    }
+
+    /// Her tap on a tile of the slide (the scrubber tells it on release; a swipe never selects).
+    func scrubber(_ scrubber: NSScrubber, didSelectItemAt index: Int) {
+        onTouch?()
+        guard index >= 0 else { return }
+        pick(tile: index)
+    }
+
+    func didBeginInteracting(with scrubber: NSScrubber) { onTouch?() }
+    func didFinishInteracting(with scrubber: NSScrubber) { onTouch?() }
+
     // MARK: Input (the action fires on RELEASE on the real bar; the position comes from the event)
 
-    @objc private func tapped() {
+    private func spreadTapped(at x: CGFloat?) {
         onTouch?()
-        guard let x = Self.x(of: NSApp.currentEvent, in: self) else { return }
+        guard let x else { return }
         pick(at: x)
     }
 
-    /// A tap at x (the harness calls this directly): that tile flashes, then the game opens. A second tap while
-    /// one is flashing is ignored (one game at a time).
+    /// A tap at x on the spread tiles (the harness calls this directly).
     func pick(at x: CGFloat) {
-        guard shown.pressed == nil, !shown.tiles.isEmpty else { return }
-        let i = GameMenuArt.tile(at: x, width: bounds.width, count: shown.tiles.count)
+        guard !shown.tiles.isEmpty else { return }
+        pick(tile: GameMenuArt.tile(at: x, width: bounds.width, count: shown.tiles.count))
+    }
+
+    /// Tile i was tapped (spread or slide): it flashes, then the game opens. A second tap while one is flashing is
+    /// ignored (one game at a time).
+    func pick(tile i: Int) {
+        guard shown.pressed == nil, shown.tiles.indices.contains(i) else { return }
         shown.pressed = i
         shown.flash = 0
         flashStart = CACurrentMediaTime()
@@ -199,6 +327,7 @@ final class GameMenuView: NSButton {
             self.flashTimer = nil
             self.shown.pressed = nil
             self.shown.flash = 0
+            self.slide.selectedIndex = -1                    // so the same tile can be picked again next time
             self.onPick?(kind)
         }
         RunLoop.main.add(t, forMode: .common)
@@ -218,8 +347,32 @@ final class GameMenuView: NSButton {
             return nil
         }
     }
+}
 
-    // MARK: Draw
+/// The tiles spread evenly across the menu: the NSButton that draws them and takes the tap (what GameMenuView itself
+/// used to be). All its setup is in init(frame:), so `GameTilesButton()` runs it.
+final class GameTilesButton: NSButton {
+
+    var shown = GameMenuState(tiles: [], last: nil, pressed: nil) { didSet { if shown != oldValue { needsDisplay = true } } }
+    /// A tap, with where it landed (nil if the event did not say).
+    var onTap: ((CGFloat?) -> Void)?
+
+    override var isFlipped: Bool { true }
+    override var allowsVibrancy: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        isBordered = false
+        bezelStyle = .regularSquare
+        title = ""
+        wantsLayer = true
+        target = self
+        action = #selector(tapped)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    @objc private func tapped() { onTap?(GameMenuView.x(of: NSApp.currentEvent, in: self)) }
 
     override func draw(_ dirty: NSRect) {
         guard let host = NSGraphicsContext.current else { return }
@@ -232,6 +385,43 @@ final class GameMenuView: NSButton {
             NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: true)
         }
         GameMenuArt.draw(shown, in: bounds)
+    }
+}
+
+/// One tile on the slide, drawn by the same GameMenuArt.drawTile as the spread tiles. The scrubber makes these itself
+/// through init(frame:), which is where all the setup is (so a plain `GameTileItemView()` is the same thing).
+final class GameTileItemView: NSScrubberItemView {
+
+    static let itemID = NSUserInterfaceItemIdentifier("gametile")
+
+    var tile: GameMenuState.Tile? { didSet { if tile != oldValue { needsDisplay = true } } }
+    /// The game she played last (the brighter rim).
+    var last = false { didSet { if last != oldValue { needsDisplay = true } } }
+    /// How far into its flash (0 = not pressed).
+    var press: CGFloat = 0 { didSet { if press != oldValue { needsDisplay = true } } }
+
+    override var isFlipped: Bool { true }
+    override var allowsVibrancy: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    /// Top-down, whatever the host does (as PomodoroView.draw).
+    override func draw(_ dirty: NSRect) {
+        guard let t = tile, let host = NSGraphicsContext.current else { return }
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        if !host.isFlipped {
+            let cg = host.cgContext
+            cg.translateBy(x: 0, y: bounds.minY + bounds.maxY)
+            cg.scaleBy(x: 1, y: -1)
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: true)
+        }
+        GameMenuArt.drawTile(t, in: GameMenuArt.itemTileRect(bounds), last: last, press: press)
     }
 }
 
@@ -316,6 +506,14 @@ enum GameMenuArt {
         return (k.tileName, nameFont(k.tileName, room: room))
     }
 
+    /// A slide tile's rectangle inside its item view: the same height and inset as a spread tile.
+    static func itemTileRect(_ b: NSRect) -> NSRect {
+        NSRect(x: b.minX, y: b.minY + 1.5, width: b.width.rounded(.down), height: 27)
+    }
+
+    /// How bright the picked tile is, through its flash (0 -> 1 -> 0).
+    static func press(_ flash: CGFloat) -> CGFloat { sin(.pi * min(max(flash, 0), 1)) }
+
     static func draw(_ s: GameMenuState, in b: NSRect) {
         guard let g = NSGraphicsContext.current?.cgContext else { return }
         g.saveGState()
@@ -323,13 +521,13 @@ enum GameMenuArt {
         let n = s.tiles.count
         for (i, t) in s.tiles.enumerated() {
             let r = tileRect(i, width: b.width, count: n)
-            let press: CGFloat = s.pressed == i ? sin(.pi * min(max(s.flash, 0), 1)) : 0
-            drawTile(t, in: r, last: s.last == t.kind, press: press)
+            drawTile(t, in: r, last: s.last == t.kind, press: s.pressed == i ? press(s.flash) : 0)
         }
         g.restoreGState()
     }
 
-    private static func drawTile(_ t: GameMenuState.Tile, in r: NSRect, last: Bool, press: CGFloat) {
+    /// One tile (spread or on the slide), top-down.
+    static func drawTile(_ t: GameMenuState.Tile, in r: NSRect, last: Bool, press: CGFloat) {
         guard let g = NSGraphicsContext.current?.cgContext else { return }
         let tint = t.kind.tint
         let shape = NSBezierPath(roundedRect: r, xRadius: 6, yRadius: 6)
