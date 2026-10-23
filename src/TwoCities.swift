@@ -11,7 +11,8 @@ import Cocoa
 //   CityLight       the light in one city at one moment (pure)
 //   TwoCitiesArt    pure drawing, shared with Ahmad's plane (MomentPlane.swift)
 //   WeatherFetcher  open-meteo, no key, cached 30 min, fetched only while the view is shown; a failure = no temperature
-//   TwoCitiesView   the NSButton on the bar (BarGame): a 12 fps clock only while it is shown, nothing while paused
+//   TwoCitiesView   the NSButton on the bar (BarGame): a 60 fps clock only while it is shown, nothing while paused;
+//                   its still layers cached at 2x or more (TwoCitiesArt.cacheScale), never at the 1x the bar reports
 //
 // Everything is drawn TOP-DOWN (y grows downward), like every view on the bar.
 // ===========================================================================
@@ -1971,28 +1972,53 @@ extension TwoCitiesArt {
 
     // MARK: Caching
 
-    /// A layer drawn once into an image at the bar's pixel scale (top-down inside), to be blitted every frame.
-    static func layerImage(_ s: TwoCitiesState, width w: CGFloat, scale k: CGFloat, layers: Set<Layer>) -> CGImage? {
-        let pw = Int((w * k).rounded(.up)), ph = Int((height * k).rounded(.up))
+    /// The pixel scale to cache a layer at: NEVER below 2 (the Touch Bar is a 2x display), and never below the window's
+    /// backing scale or the drawing context's own. v1.41.1 took the scale from the context alone, which on the real bar
+    /// reports 1x: its layers were cached at 1x, stretched onto the 2x bar, and Two Cities came out pixelated (blocky
+    /// text and skylines) while everything drawn directly stayed crisp. Rounded UP to a half step, so an image is never
+    /// smaller than the pixels it lands on.
+    static func cacheScale(context g: CGContext?, window: NSWindow?) -> CGFloat {
+        var k: CGFloat = 2
+        if let b = window?.backingScaleFactor, b.isFinite { k = max(k, b) }
+        if let m = g?.ctm {
+            let c = max(hypot(m.a, m.b), hypot(m.c, m.d))
+            if c.isFinite { k = max(k, (c * 2 - 0.01).rounded(.up) / 2) }
+        }
+        return k
+    }
+
+    /// An image `w` x `h` points at `k` pixels a point, drawn TOP-DOWN by `body` in points (y grows downward).
+    static func cachedImage(width w: CGFloat, height h: CGFloat, scale k: CGFloat, _ body: () -> Void) -> CGImage? {
+        let pw = Int((w * k).rounded(.up)), ph = Int((h * k).rounded(.up))
         guard pw > 0, ph > 0, let ctx = CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: 0, space: space,
                                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         ctx.translateBy(x: 0, y: CGFloat(ph))
         ctx.scaleBy(x: k, y: -k)
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
-        drawTwoCities(s, in: NSRect(x: 0, y: 0, width: w, height: height), layers: layers)
+        body()
         NSGraphicsContext.restoreGraphicsState()
         return ctx.makeImage()
     }
 
-    /// Blits a layer image into the (top-down) bar at `b`.
-    static func drawLayerImage(_ img: CGImage, in b: NSRect) {
-        guard let g = NSGraphicsContext.current?.cgContext else { return }
+    /// A layer drawn once into an image at `k` pixels a point (top-down inside, k from cacheScale: at least 2), to be
+    /// blitted every frame.
+    static func layerImage(_ s: TwoCitiesState, width w: CGFloat, scale k: CGFloat, layers: Set<Layer>) -> CGImage? {
+        cachedImage(width: w, height: height, scale: k) {
+            drawTwoCities(s, in: NSRect(x: 0, y: 0, width: w, height: height), layers: layers)
+        }
+    }
+
+    /// Blits a cached image (made at `k` pixels a point) into the (top-down) bar with its top-left at `b`'s: at its own
+    /// point size (never stretched), with high-quality interpolation, so it stays sharp whatever the context reports.
+    static func drawLayerImage(_ img: CGImage, in b: NSRect, scale k: CGFloat) {
+        guard let g = NSGraphicsContext.current?.cgContext, k > 0 else { return }
+        let w = CGFloat(img.width) / k, h = CGFloat(img.height) / k
         g.saveGState()
-        g.translateBy(x: b.minX, y: b.minY + height)
+        g.translateBy(x: b.minX, y: b.minY + h)
         g.scaleBy(x: 1, y: -1)
-        g.interpolationQuality = .none
-        g.draw(img, in: CGRect(x: 0, y: 0, width: b.width, height: height))
+        g.interpolationQuality = .high
+        g.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
         g.restoreGState()
     }
 
@@ -2050,8 +2076,10 @@ final class TwoCitiesView: NSButton, BarGame {
 
     /// Known to fit any bar; the host widens it to the whole bar (~988 pt).
     static let preferredWidth: CGFloat = 572
-    /// Slow is plenty: the plane drifts, the stars twinkle, the sea moves.
-    static let fps: Double = 12
+    /// 60 fps while it is shown (Ahmad: the highest frame rate). Cheap because the sky, the minute's still layer and the
+    /// words are cached images: a frame blits them and draws only the stars and the small things on the move. Every
+    /// position comes from the elapsed seconds, so nothing moves faster than it did at 12 fps, only smoother.
+    static let fps: Double = 60
 
     // BarGame
     /// No timers at all while paused (or off screen).
@@ -2078,11 +2106,19 @@ final class TwoCitiesView: NSButton, BarGame {
     private(set) var details = [false, false]
     private(set) var isOpen = false
     var isTicking: Bool { timer != nil }
+    /// The frame clock's interval while it runs (1/60 s), nil when there is none.
+    var tickInterval: TimeInterval? { timer?.timeInterval }
 
     private var timer: Timer?
     /// The sky and the minute's still layer as images (key, pixel scale), redrawn when the minute, a tap, the weather or
-    /// the width changes.
+    /// the width changes. The scale is at least 2 (cacheScale), whatever the context reports.
     private var cache: (key: String, scale: CGFloat, sky: CGImage, still: CGImage, words: CGImage)?
+    /// The cached layers' pixel scale and pixel sizes (sky, still, words), nil before the first cached frame.
+    var cachedScale: CGFloat? { cache?.scale }
+    var cachedPixelSizes: [CGSize] {
+        guard let c = cache else { return [] }
+        return [c.sky, c.still, c.words].map { CGSize(width: $0.width, height: $0.height) }
+    }
     /// Turn the images off (the preview compares a cached frame with a full drawing).
     var cachesLayers = true
     private(set) var layerRedraws = 0
@@ -2218,8 +2254,8 @@ final class TwoCitiesView: NSButton, BarGame {
         }
         let s = shown
         guard cachesLayers, let g = NSGraphicsContext.current?.cgContext else { TwoCitiesArt.drawTwoCities(s, in: bounds); return }
-        let ctm = g.ctm
-        let scale = min(4, max(1, (hypot(ctm.a, ctm.b) * 2).rounded() / 2))
+        // at least 2x whatever the context says (on the real bar it says 1x: v1.41.1's pixelated layers)
+        let scale = TwoCitiesArt.cacheScale(context: g, window: window)
         let key = TwoCitiesArt.stillKey(s, width: bounds.width)
         if cache?.key != key || cache?.scale != scale {
             if let sky = TwoCitiesArt.layerImage(s, width: bounds.width, scale: scale, layers: [.sky]),
@@ -2232,10 +2268,10 @@ final class TwoCitiesView: NSButton, BarGame {
             }
         }
         guard let c = cache else { TwoCitiesArt.drawTwoCities(s, in: bounds); return }
-        TwoCitiesArt.drawLayerImage(c.sky, in: bounds)
+        TwoCitiesArt.drawLayerImage(c.sky, in: bounds, scale: c.scale)
         TwoCitiesArt.drawTwoCities(s, in: bounds, layers: [.stars])
-        TwoCitiesArt.drawLayerImage(c.still, in: bounds)
+        TwoCitiesArt.drawLayerImage(c.still, in: bounds, scale: c.scale)
         TwoCitiesArt.drawTwoCities(s, in: bounds, layers: [.moving])
-        TwoCitiesArt.drawLayerImage(c.words, in: bounds)
+        TwoCitiesArt.drawLayerImage(c.words, in: bounds, scale: c.scale)
     }
 }

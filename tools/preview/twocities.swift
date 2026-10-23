@@ -7,7 +7,8 @@ NSApp.setActivationPolicy(.accessory)
 // Two Cities (src/TwoCities.swift), proved offscreen: built exactly as the app builds it (TwoCitiesView()) and wired; its
 // clock only while it is shown and not paused; the ‹ and the city taps; the weather (a fake network: this harness never
 // touches the real one) cached 30 min, failures silent; the facts (distance, hours apart across the DST weeks, sunrise and
-// sunset); both hosts; a frame's cost (bitmap and a layer-backed window); stills at real size; a GIF.
+// sunset); both hosts; the cached layers at 2x or more even through a context that reports 1x (v1.41.1's pixelated bar);
+// a frame's cost at 60 fps (bitmap and a layer-backed window); stills at real size; a GIF.
 //   bash tools/preview.sh twocities <out.png>
 
 // FIRST: the shared fetcher may never reach the network from here
@@ -42,6 +43,28 @@ func meanDiff(_ a: NSBitmapImageRep, _ b: NSBitmapImageRep) -> Double {
     var total = 0.0; let n = a.bytesPerRow * a.pixelsHigh
     for k in 0..<n { total += abs(Double(a.bitmapData![k]) - Double(b.bitmapData![k])) }
     return total / Double(n)
+}
+/// The real bar's situation: a context whose CTM says 1x, shown on a 2x display. A PDF page is exactly that: it reports
+/// 1x while it records, and is rasterized later at whatever scale it is shown. Draws `body` (top-down, w x h points) into
+/// one, then rasterizes the page at 2x. (PDF's own limits: a radial gradient with alpha drawn straight into it comes back
+/// opaque, the night's headlights and lamp glows, so the checks below use daytime frames.)
+func viaOneXRecording(width w: CGFloat, height h: CGFloat, _ body: () -> Void) -> (NSBitmapImageRep, CGFloat) {
+    let data = NSMutableData()
+    var box = CGRect(x: 0, y: 0, width: w, height: h)
+    let pdf = CGContext(consumer: CGDataConsumer(data: data as CFMutableData)!, mediaBox: &box, nil)!
+    pdf.beginPDFPage(nil)
+    pdf.translateBy(x: 0, y: h); pdf.scaleBy(x: 1, y: -1)
+    let reported = hypot(pdf.ctm.a, pdf.ctm.b)
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(cgContext: pdf, flipped: true)
+    body()
+    NSGraphicsContext.restoreGraphicsState()
+    pdf.endPDFPage(); pdf.closePDF()
+    let doc = CGPDFDocument(CGDataProvider(data: data as CFData)!)!
+    let (b, g) = newSheet(Int(w * 2), Int(h * 2))
+    g.cgContext.scaleBy(x: 2, y: 2)
+    g.cgContext.drawPDFPage(doc.page(at: 1)!)
+    return (b, reported)
 }
 
 var failures = 0
@@ -103,12 +126,17 @@ final class Rig {
     func hide() { shown = false; view.sync() }
     func run(_ seconds: Double, fps: Double = TwoCitiesView.fps) {
         let end = clock + seconds
-        while clock < end {
+        var ticks = 0
+        while clock < end - 1e-9 {      // (the clock is ~1000 s: without the slack, rounding adds a second tick to a 1-frame run)
+            ticks += 1
             clock += 1 / fps
             date = date.addingTimeInterval(1 / fps)
             if view.isTicking { view.tick() }
         }
+        lastRunTicks = ticks
     }
+    /// How many frames the last run() simulated.
+    var lastRunTicks = 0
 }
 
 func pixels(_ v: TwoCitiesView, flipped: Bool = true, scale: CGFloat = 2) -> NSBitmapImageRep {
@@ -141,12 +169,14 @@ do {
 }
 
 // ============================================================ 2. the clock: only while shown and not paused
-print("\nthe clock (12 fps only while shown; nothing while paused or off screen):")
+print("\nthe clock (60 fps only while shown; nothing while paused or off screen):")
 do {
     let r = Rig(date: evening)
     check("made, not shown yet: no timer, no request", !r.view.isTicking && r.net.requests.isEmpty)
     r.show()
-    check("shown: open, 12 fps, logged", r.view.isOpen && r.view.isTicking && r.logs.contains("twocities: open at 988 pt"))
+    check("shown: open, 60 fps (a 1/60 s clock), logged", r.view.isOpen && r.view.isTicking && r.logs.contains("twocities: open at 988 pt")
+          && TwoCitiesView.fps == 60 && abs((r.view.tickInterval ?? 0) - 1.0 / 60) < 1e-9,
+          String(format: "(every %.4f s)", r.view.tickInterval ?? -1))
     check("shown: the weather is asked for, both cities", r.net.requests.count == 2, "(\(r.net.requests.count))")
     r.run(5)
     r.view.paused = true
@@ -246,7 +276,8 @@ do {
 }
 
 // ============================================================ 6. both hosts, and the cost
-print("\nhosts and cost:")
+print("\nhosts, resolution and cost:")
+var bitmapMs = 0.0, layerMs = 0.0
 var rigs: [Rig] = []          // a view calls back into its rig: keep them alive
 func shot(_ date: Date, width: CGFloat = 988, t: Double = 3, details: [Bool] = [false, false], weather: Bool = true,
           codes: (Int, Int)? = nil) -> TwoCitiesView {
@@ -285,14 +316,57 @@ do {
     do {
         let r = Rig(date: beirutTime(2026, 10, 22, 21, 40)); rigs.append(r); r.show()
         let before = r.view.layerRedraws
-        for _ in 0..<24 { r.run(1 / TwoCitiesView.fps); _ = pixels(r.view) }
+        var frames = 0
+        for _ in 0..<Int(2 * TwoCitiesView.fps) { r.run(1 / TwoCitiesView.fps); frames += r.lastRunTicks; _ = pixels(r.view) }   // 2 s at 60 fps
         let within = r.view.layerRedraws - before
         r.view.tap(atX: 300); _ = pixels(r.view)
         let afterTap = r.view.layerRedraws - before
         r.run(61, fps: 1); _ = pixels(r.view)
         let afterMinute = r.view.layerRedraws - before
-        check("the still layer: drawn once for 2 s of frames, again after a tap, again when the minute turns",
-              within == 1 && afterTap == 2 && afterMinute == 3, "(\(within), \(afterTap), \(afterMinute))")
+        check("the still layer: drawn once for 2 s of frames (120 at 60 fps), again after a tap, again when the minute turns",
+              frames == 120 && within == 1 && afterTap == 2 && afterMinute == 3, "(\(frames) frames; \(within), \(afterTap), \(afterMinute))")
+    }
+
+    // FULL RESOLUTION: the cache is made at 2x or more whatever the context reports. v1.41.1 took its scale from the
+    // context alone; the real bar's says 1x, so its layers were cached at 1x and stretched: pixelated text and skylines.
+    do {
+        let v = shot(evening)
+        _ = pixels(v, scale: 1)                                         // a bitmap context whose CTM says 1x
+        let sizes = v.cachedPixelSizes, k = v.cachedScale ?? 0
+        check("through a context that reports 1x, every cached layer is >= 2x its point size",
+              sizes.count == 3 && k >= 2 && sizes.allSatisfy { $0.width >= 2 * v.bounds.width && $0.height >= 2 * H },
+              "(scale \(k); " + sizes.map { "\(Int($0.width)) x \(Int($0.height)) px" }.joined(separator: ", ") + " for \(Int(v.bounds.width)) x \(Int(H)) pt)")
+        let day = shot(beirutTime(2026, 10, 22, 15, 10), t: 4)          // day in both (see viaOneXRecording)
+        let (shown, reported) = viaOneXRecording(width: day.bounds.width, height: H) {
+            NSColor.black.setFill(); NSRect(x: 0, y: 0, width: day.bounds.width, height: H).fill()
+            day.draw(day.bounds)
+        }
+        let direct = pixels(day)
+        let d = meanDiff(shown, direct)
+        check("the real bar's case (a context that says 1x, shown at 2x): the same sharp picture as drawing at 2x",
+              reported == 1 && (day.cachedScale ?? 0) >= 2 && d < 0.5,
+              String(format: "(context reports %.0fx, cached at %.0fx; mean difference %.3f / 255; v1.41.1's 1x cache: 6.65, pixelated)", reported, day.cachedScale ?? 0, d))
+        // a close-up for the eye: Beirut's end drawn at 2x, then the same frame through the 1x context, 4x nearest-neighbour
+        let cw: CGFloat = 330, zoom: CGFloat = 4
+        let (close, cg) = newSheet(Int(cw * 2 * zoom) + 40, Int(H * 2 * zoom) * 2 + 100)
+        NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = cg
+        NSColor(white: 0.06, alpha: 1).setFill(); NSRect(x: 0, y: 0, width: close.pixelsWide, height: close.pixelsHigh).fill()
+        cg.cgContext.interpolationQuality = .none
+        for (row, (name, rep)) in [("drawn at 2x", direct), ("through a context that reports 1x, shown at 2x (the real bar)", shown)].enumerated() {
+            let y0 = CGFloat(close.pixelsHigh) - CGFloat(row + 1) * (H * 2 * zoom + 50)
+            label(name, 20, y0 + H * 2 * zoom + 8, size: 18)
+            cg.cgContext.draw(rep.cgImage!.cropping(to: CGRect(x: 0, y: 0, width: cw * 2, height: H * 2))!,
+                              in: CGRect(x: 20, y: y0, width: cw * 2 * zoom, height: H * 2 * zoom))
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        save(close, path("1x-host"))
+        let s2 = shot(evening)
+        _ = pixels(s2)
+        check("drawn at 2x: cached at 2x (one image pixel per bar pixel, nothing stretched)", s2.cachedScale == 2
+              && s2.cachedPixelSizes.allSatisfy { $0.width == 2 * s2.bounds.width })
+        let s3 = shot(evening)
+        _ = pixels(s3, scale: 3)
+        check("drawn at 3x: cached at 3x (never below the context's own scale)", s3.cachedScale == 3)
     }
 
     let v = shot(evening)
@@ -303,6 +377,7 @@ do {
     NSGraphicsContext.restoreGraphicsState()
     let ms = (CFAbsoluteTimeGetCurrent() - t0) / Double(n) * 1000
     print(String(format: "  bitmap: %.2f ms a frame at 2x -> %.1f%% of a core at %.0f fps, only while it is shown", ms, ms * TwoCitiesView.fps / 10, TwoCitiesView.fps))
+    bitmapMs = ms
 
     let win = NSWindow(contentRect: NSRect(x: -3000, y: -3000, width: 988, height: 30), styleMask: [.borderless], backing: .buffered, defer: false)
     let root = NSView(frame: NSRect(x: 0, y: 0, width: 988, height: 30))
@@ -315,6 +390,8 @@ do {
     win.orderFrontRegardless()
     check("in a real window (and not paused) it opens by itself", wv.isOpen && wv.isTicking)
     wv.needsDisplay = true; wv.displayIfNeeded(); CATransaction.flush()
+    check("in a real window: cached at 2x or more (the window's backing scale is \(win.backingScaleFactor)x)",
+          (wv.cachedScale ?? 0) >= max(2, win.backingScaleFactor), "(cached at \(wv.cachedScale ?? 0)x)")
     var times: [Double] = []
     for _ in 0..<40 {
         wv.needsDisplay = true
@@ -324,6 +401,7 @@ do {
     }
     times.sort()
     print(String(format: "  layer-backed window: median %.2f ms, worst %.2f ms -> %.1f%% of a core at %.0f fps", times[20], times.last!, times[20] * TwoCitiesView.fps / 10, TwoCitiesView.fps))
+    layerMs = times[20]
     check("a frame (layer-backed) under 4 ms", times[20] < 4)
     wv.removeFromSuperview()
     check("taken out of its window: closed, no timer", !wv.isOpen && !wv.isTicking && wnet.requests.count == 2)
@@ -372,23 +450,28 @@ do {
     save(close, path("close"))
 }
 
-// ============================================================ 8. GIF: a full crossing there and back (12 fps, real 2x pixels)
+// ============================================================ 8. GIF: a full crossing there and back (real 2x pixels)
+// The view runs at 60 fps; a GIF cannot (its delays are in 1/100 s and viewers slow anything under 2/100 s to 1/10 s), so
+// it samples the same time-based picture at 25 fps (4/100 s a frame).
 do {
+    let gifFPS = 25.0
     let r = Rig(date: evening); r.show()
     var frames: [CGImage] = []
-    for k in 0..<Int(2 * TwoCitiesArt.crossing * TwoCitiesView.fps) {
-        if k == 40 { r.view.tap(atX: 200) }
-        if k == 100 { r.view.tap(atX: 200) }
-        r.run(1 / TwoCitiesView.fps)
+    for k in 0..<Int(2 * TwoCitiesArt.crossing * gifFPS) {
+        if k == Int(3.3 * gifFPS) { r.view.tap(atX: 200) }
+        if k == Int(8.3 * gifFPS) { r.view.tap(atX: 200) }
+        r.run(1 / gifFPS)
         frames.append(pixels(r.view).cgImage!)
     }
     let dest = CGImageDestinationCreateWithURL(URL(fileURLWithPath: path("scene", "gif")) as CFURL, UTType.gif.identifier as CFString, frames.count, nil)!
     CGImageDestinationSetProperties(dest, [kCGImagePropertyGIFDictionary as String: [kCGImagePropertyGIFLoopCount as String: 0]] as CFDictionary)
-    for f in frames { CGImageDestinationAddImage(dest, f, [kCGImagePropertyGIFDictionary as String: [kCGImagePropertyGIFDelayTime as String: 1.0 / TwoCitiesView.fps]] as CFDictionary) }
+    for f in frames { CGImageDestinationAddImage(dest, f, [kCGImagePropertyGIFDictionary as String: [kCGImagePropertyGIFDelayTime as String: 1.0 / gifFPS]] as CFDictionary) }
     CGImageDestinationFinalize(dest)
-    print("\nGIF: \(frames.count) frames (one crossing there and back, a tap on Beirut at 3.3 s and again at 8.3 s)")
+    print("\nGIF: \(frames.count) frames at 25 fps (one crossing there and back, a tap on Beirut at 3.3 s and again at 8.3 s)")
 }
 
 check("the real network was never touched", sharedRequests.isEmpty, "(\(sharedRequests.count) requests to the shared fetcher)")
+print(String(format: "\nCOST at %.0f fps while animating: bitmap 2x %.2f ms a frame (%.1f%% of a core), layer-backed %.2f ms (%.1f%% of a core)",
+             TwoCitiesView.fps, bitmapMs, bitmapMs * TwoCitiesView.fps / 10, layerMs, layerMs * TwoCitiesView.fps / 10))
 print("\n" + (failures == 0 ? "ALL CHECKS PASS" : "\(failures) CHECK(S) FAILED") + "\nwrote files next to \(outPath)")
 if failures > 0 { exit(1) }

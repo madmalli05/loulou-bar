@@ -12,8 +12,9 @@ import Cocoa
 //   PlaneNoteLayout    where everything is, from the width
 //   PlaneNoteTimeline  the timeline, pure: when each thing happens, how long it all takes
 //   PlaneNoteArt       pure drawing: a moment in, pixels out
-//   PlaneNoteScene     the NSButton on the bar (MomentScene): 30 fps while something moves, one wake-up across a still
-//                      stretch (the note being read), nothing before play() or after it ends
+//   PlaneNoteScene     the NSButton on the bar (MomentScene): 60 fps while something moves, one wake-up across a still
+//                      stretch (the note being read), nothing before play() or after it ends; the still backdrop is
+//                      cached once per play() at 2x or more (TwoCitiesArt.cacheScale), never at the 1x the bar reports
 //
 // The note is drawn as ONE line (one NSAttributedString), never character by character, so Arabic joins and runs right
 // to left; a mostly right-to-left line starts at its right end and slides the other way (ECG.swift's rule). The log
@@ -226,17 +227,14 @@ enum PlaneNoteArt {
         var flutter: CGFloat = 1
     }
 
-    static func draw(_ f: Frame, in b: NSRect) {
-        guard let g = NSGraphicsContext.current?.cgContext else { return }
-        let w = b.width, t = f.t
+    /// The scenery that stays the same for the whole moment, under everything that moves: the sky between them, the
+    /// stars, each city's sun or moon, the clouds, the sea's body (its waves move, so they are drawn over it each frame).
+    /// It depends only on the width and the moment's date (each city's light), so the view draws it ONCE per play() into
+    /// an image at 2x or more and blits it every frame (it was ~1.9 ms of a ~3-4 ms frame).
+    static func drawBackdrop(_ f: Frame, width w: CGFloat) {
         let L = PlaneNoteLayout(width: w)
-        let T = PlaneNoteTimeline.self
         let A = TwoCitiesArt.self
-        g.saveGState()
-        g.translateBy(x: b.minX, y: b.minY)
         let full = NSRect(x: 0, y: 0, width: w, height: 30)
-        NSBezierPath(rect: full).addClip()
-
         // the sky between them: Beirut's over the left end, Montreal's over the right, blended over the middle
         let rampFrom = L.cityW * 0.7, rampTo = w - L.cityW * 0.7
         A.drawSky(f.beirut, f.montreal, in: full, blendFrom: rampFrom, to: rampTo)
@@ -255,8 +253,34 @@ enum PlaneNoteArt {
             let col = A.mix(A.rgb(255, 255, 255, 0.72), A.rgb(92, 76, 140, 0.5), night)
             A.drawCloud(at: CGPoint(x: x, y: CGFloat(c.1)), width: CGFloat(c.2) * (i % 2 == 0 ? 1 : 0.9), color: col)
         }
+        A.drawWater(from: 0, to: w, left: f.beirut, right: f.montreal, blendFrom: rampFrom, to: rampTo, t: 0, waves: false)
+    }
+
+    /// The backdrop's cache key: it changes only with the width and the moment's date.
+    static func backdropKey(_ f: Frame, width w: CGFloat) -> String { "\(Int((w * 100).rounded()))|\(f.date.timeIntervalSince1970)" }
+
+    /// The backdrop as an image at `k` pixels a point (k from TwoCitiesArt.cacheScale: at least 2).
+    static func backdropImage(_ f: Frame, width w: CGFloat, scale k: CGFloat) -> CGImage? {
+        TwoCitiesArt.cachedImage(width: w, height: 30, scale: k) { drawBackdrop(f, width: w) }
+    }
+
+    /// A frame. `backdrop` (an image of drawBackdrop and its pixel scale) is blitted instead of drawing the backdrop.
+    static func draw(_ f: Frame, in b: NSRect, backdrop: (image: CGImage, scale: CGFloat)? = nil) {
+        guard let g = NSGraphicsContext.current?.cgContext else { return }
+        let w = b.width, t = f.t
+        let L = PlaneNoteLayout(width: w)
+        let T = PlaneNoteTimeline.self
+        let A = TwoCitiesArt.self
+        g.saveGState()
+        g.translateBy(x: b.minX, y: b.minY)
+        let full = NSRect(x: 0, y: 0, width: w, height: 30)
+        NSBezierPath(rect: full).addClip()
+
+        // the sky, the stars, the sun or moon, the clouds, the sea's body: still for the whole moment
+        if let bd = backdrop { A.drawLayerImage(bd.image, in: full, scale: bd.scale) } else { drawBackdrop(f, width: w) }
+        let rampFrom = L.cityW * 0.7, rampTo = w - L.cityW * 0.7
         let sea = T.seaTime(t)
-        A.drawWater(from: 0, to: w, left: f.beirut, right: f.montreal, blendFrom: rampFrom, to: rampTo, t: sea)
+        A.drawWater(from: 0, to: w, left: f.beirut, right: f.montreal, blendFrom: rampFrom, to: rampTo, t: sea, body: false)
         A.drawBeirut(in: L.beirut, light: f.beirut, t: sea)
         A.drawMontreal(in: L.montreal, light: f.montreal, date: f.date, t: nil)
 
@@ -382,7 +406,9 @@ enum PlaneNoteArt {
 /// the bar and calls play(); a tap anywhere calls onTap (the host ends the moment with stop()).
 final class PlaneNoteScene: NSButton, MomentScene {
 
-    static let fps: Double = 30
+    /// 60 fps while something moves (Ahmad: the highest frame rate). The timeline is in seconds, so nothing moves faster
+    /// than it did at 30 fps, only smoother; the still backdrop is a cached image, so a frame stays cheap.
+    static let fps: Double = 60
 
     /// His note, set before play(). Any length; English, Arabizi or Arabic.
     var message: String = "" { didSet { needsDisplay = true } }
@@ -410,9 +436,20 @@ final class PlaneNoteScene: NSButton, MomentScene {
     private(set) var elapsed: Double = 0
     private(set) var isPlaying = false
     var isTicking: Bool { frameTimer != nil }
+    /// The frame clock's interval while it runs (1/60 s), nil when there is none.
+    var frameInterval: TimeInterval? { frameTimer?.timeInterval }
     /// When the one wake-up across a still stretch fires (seconds since play()), if one is set.
     private(set) var wakeAt: Double?
     var hasTimer: Bool { frameTimer != nil || wakeTimer != nil }
+
+    /// The backdrop (PlaneNoteArt.drawBackdrop) as an image: key, pixel scale (at least 2), image. Made on the first frame
+    /// after play() and kept for the whole moment; remade only if the width, the date or the scale changes.
+    private var backdrop: (key: String, scale: CGFloat, image: CGImage)?
+    /// Turn the cache off (the preview compares a cached frame with a full drawing).
+    var cachesBackdrop = true
+    private(set) var backdropRedraws = 0
+    var backdropScale: CGFloat? { backdrop?.scale }
+    var backdropPixelSize: CGSize? { backdrop.map { CGSize(width: $0.image.width, height: $0.image.height) } }
 
     private var startedAt: CFTimeInterval = 0
     private var done: (() -> Void)?
@@ -551,6 +588,19 @@ final class PlaneNoteScene: NSButton, MomentScene {
             NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: true)
         }
         if isPlaying { framesDrawn += 1 }
-        PlaneNoteArt.draw(picture, in: bounds)
+        let f = picture
+        guard cachesBackdrop, let g = NSGraphicsContext.current?.cgContext else { PlaneNoteArt.draw(f, in: bounds); return }
+        // at least 2x whatever the context says (on the real bar it says 1x, which pixelated v1.41.1's Two Cities)
+        let scale = TwoCitiesArt.cacheScale(context: g, window: window)
+        let key = PlaneNoteArt.backdropKey(f, width: bounds.width)
+        if backdrop?.key != key || backdrop?.scale != scale {
+            if let img = PlaneNoteArt.backdropImage(f, width: bounds.width, scale: scale) {
+                backdrop = (key, scale, img)
+                backdropRedraws += 1
+            } else {
+                backdrop = nil
+            }
+        }
+        PlaneNoteArt.draw(f, in: bounds, backdrop: backdrop.map { ($0.image, $0.scale) })
     }
 }
