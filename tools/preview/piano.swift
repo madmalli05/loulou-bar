@@ -8,7 +8,9 @@ NSApp.setActivationPolicy(.accessory)
 // The piano, proved offscreen: the view exactly as the app builds it (PianoView(), wired), where every tap lands at
 // 988 and 572 pt (every key's column, the edges, the ‹ and the chip), one tap = one note whichever way the bar delivers
 // it (touch-down + release de-duped, chords, release-only), the demos (every note on the keyboard, played in full in
-// virtual time, stopped by a key), the clock (30 fps only while something moves, nothing at rest or paused), the
+// virtual time, stopped by a key), the clock (60 fps only while something moves, nothing at rest or paused; the same
+// moment the same picture at any frame rate), the cached keyboard at full resolution (2x minimum, even through a 1x
+// context), the
 // sound (rendered offline: attack, decay, pitch, level, no clipping, no DC, sample-accurate timing, 16 voices), the
 // engine (runs only while open; no output = silent, never a crash), both hosts, nothing poking out of the bar, a
 // frame's cost (bitmap and layer-backed window), stills at real size at both widths, a GIF of a demo and the demos
@@ -45,6 +47,26 @@ func meanDiff(_ a: NSBitmapImageRep, _ b: NSBitmapImageRep) -> Double {
     return total / Double(n)
 }
 
+/// A 2x bitmap averaged over each 2x2 block: what the same picture is at 1x, made from its 2x pixels.
+func halve(_ a: NSBitmapImageRep) -> NSBitmapImageRep {
+    let (o, _) = newSheet(a.pixelsWide / 2, a.pixelsHigh / 2)
+    for y in 0..<o.pixelsHigh { for x in 0..<o.pixelsWide { for c in 0..<4 {
+        var sum = 0
+        for dy in 0..<2 { for dx in 0..<2 { sum += Int(a.bitmapData![(2 * y + dy) * a.bytesPerRow + (2 * x + dx) * 4 + c]) } }
+        o.bitmapData![y * o.bytesPerRow + x * 4 + c] = UInt8((sum + 2) / 4)
+    } } }
+    return o
+}
+/// The mean difference between a and b moved dx pixels sideways, over the given columns of a.
+func shiftedDiff(_ a: NSBitmapImageRep, _ b: NSBitmapImageRep, dx: Int, columns: Range<Int>) -> Double {
+    var total = 0.0, n = 0
+    for y in 0..<a.pixelsHigh { for x in columns where x + dx >= 0 && x + dx < b.pixelsWide { for c in 0..<4 {
+        total += abs(Double(a.bitmapData![y * a.bytesPerRow + x * 4 + c]) - Double(b.bitmapData![y * b.bytesPerRow + (x + dx) * 4 + c]))
+        n += 1
+    } } }
+    return total / Double(max(n, 1))
+}
+
 var failures = 0
 func check(_ name: String, _ ok: Bool, _ detail: String = "") {
     print("  \(ok ? "ok   " : "FAIL ")\(name) \(detail)")
@@ -73,11 +95,12 @@ final class Rig {
         view.onHaptic = { [unowned self] _ in self.haptics += 1 }
     }
     var kb: PianoKeyboard { view.keyboard }
-    /// Moves time the way the run loop would: a frame every 1/30 s while the view's clock runs, nothing otherwise.
-    func run(_ dt: Double, onFrame: (() -> Void)? = nil) {
+    /// Moves time the way the run loop would: a frame every 1/fps s (the view's own rate, 60) while its clock runs,
+    /// nothing otherwise.
+    func run(_ dt: Double, fps: Double = PianoView.fps, onFrame: (() -> Void)? = nil) {
         let end = clock + dt
         while clock < end - 1e-9 {
-            if view.isTicking { clock = min(end, clock + 1.0 / 30); view.tick(); onFrame?() } else { clock = end }
+            if view.isTicking { clock = min(end, clock + 1.0 / fps); view.tick(); onFrame?() } else { clock = end }
         }
     }
     func tapKey(_ m: Int) { view.release(atX: kb.centerX(m)) }
@@ -270,14 +293,14 @@ do {
         var lit: [(Int, Double)] = []
         var lastLit = Set<Double>()
         while r.view.scene.demo != nil && r.clock < 1000 + 30 {
-            r.run(1.0 / 30)
+            r.run(1.0 / 60)
             for n in s.notes where r.view.scene.lights[n.midi]?.at == t0 + n.t && !lastLit.contains(t0 + n.t + Double(n.midi) * 1e-6) {
                 lastLit.insert(t0 + n.t + Double(n.midi) * 1e-6); lit.append((n.midi, r.clock - (t0 + n.t)))
             }
         }
         let late = lit.map { $0.1 }.max() ?? 99
         check("\(s.name) plays through: \(lit.count) of \(s.notes.count) notes lit, each within a frame, then it ends",
-              lit.count == s.notes.count && late < 1.0 / 30 + 1e-6 && r.view.scene.demo == nil, "(worst \(Int(late * 1000)) ms after its time)")
+              lit.count == s.notes.count && late < 1.0 / 60 + 1e-6 && r.view.scene.demo == nil, "(worst \(Int(late * 1000)) ms after its time)")
         r.run(2)
         check("...and the clock stops after it", !r.view.isTicking)
         r.view.paused = true
@@ -290,10 +313,11 @@ do {
     let r = Rig(); r.view.paused = false
     check("open and still: no timer", !r.view.isTicking)
     r.tapKey(60)
-    check("a tap: 30 fps", r.view.isTicking && abs((r.view.frameInterval ?? 0) - 1.0 / 30) < 1e-9)
+    check("a tap: 60 fps (a 1/60 s timer)", PianoView.fps == 60 && r.view.isTicking && abs((r.view.frameInterval ?? 0) - 1.0 / 60) < 1e-9,
+          "(\(f2(1 / (r.view.frameInterval ?? 1))) fps)")
     var frames = 0
     r.run(3) { frames += 1 }
-    check("...for the glow, the floating note and the hop, then nothing", !r.view.isTicking && frames <= 40, "(\(frames) frames, \(f2(Double(frames) / 30)) s)")
+    check("...for the glow, the floating note and the hop, then nothing", !r.view.isTicking && frames <= 80, "(\(frames) frames, \(f2(Double(frames) / 60)) s)")
     r.view.release(atX: r.kb.chip.midX); r.run(1.2)
     check("a demo keeps it going", r.view.isTicking)
     r.view.paused = true
@@ -303,6 +327,31 @@ do {
     check("...and nothing ticks while paused", !r.view.isTicking)
     r.view.tick()
     check("a stray tick while paused starts nothing", !r.view.isTicking)
+}
+do {
+    // time-based, not frame-based: the same taps and demo, ticked at 30, 60 and 120 fps, light the same notes at the
+    // same times and stop at the same moment; any moment is the very same picture (60 fps is smoother, never faster)
+    var pics: [NSBitmapImageRep] = [], stops: [Double] = [], lit: [[String]] = []
+    for fps in [30.0, 60, 120] {
+        let r = Rig(); r.view.paused = false
+        let t0 = r.clock
+        // every key lit (when, which), seen on every frame: a light lasts 0.45 s or more, so every rate sees each one
+        var seen = Set<String>()
+        let note: () -> Void = { for (m, l) in r.view.scene.lights { seen.insert(String(format: "%.9f %d", l.at - t0, m)) } }
+        r.tapKey(60); r.run(0.2, fps: fps, onFrame: note); r.tapKey(64)
+        r.view.startDemo(2, at: r.clock)
+        r.run(2.4, fps: fps, onFrame: note)
+        pics.append(r.pixels())
+        while r.view.isTicking && r.clock < t0 + 30 { r.run(1.0 / fps, fps: fps, onFrame: note) }
+        stops.append(r.clock - t0)
+        lit.append(seen.sorted())
+        r.view.paused = true
+    }
+    let samePic = max(meanDiff(pics[0], pics[1]), meanDiff(pics[1], pics[2]))
+    check("the frame rate never changes the timing: at 30, 60 and 120 fps the same notes light at the same times",
+          lit[0] == lit[1] && lit[1] == lit[2] && !lit[0].isEmpty, "(\(lit[0].count) notes; the clock stops at \(stops.map { f2($0) }.joined(separator: " / ")) s)")
+    check("...the clock stops within a frame of the same moment, and a moment is the same picture at every rate", samePic == 0
+          && (stops.max()! - stops.min()!) < 1.0 / 30 + 1e-9, String(format: "(mean difference %.4f / 255)", samePic))
 }
 
 // ============================================================ 6. the sound (offline, the same voices the engine plays)
@@ -536,6 +585,41 @@ do {
     check("the cached keyboard image is the same picture as the keys drawn one by one", meanDiff(cached, vec) < 0.3,
           String(format: "(mean difference %.4f / 255)", meanDiff(cached, vec)))
 
+    // FULL RESOLUTION: the cache built through a context that reports 1x (as the real bar's can: v1.41.1's Two Cities
+    // came out pixelated that way) is still made at 2 pixels a point, and drawn back at its point size
+    PianoArt.dropCachedKeyboard()
+    let one = r.pixels(scale: 1)
+    let made = PianoArt.cachedKeyboard
+    let pw = made?.image.width ?? 0, ph = made?.image.height ?? 0
+    check("the keyboard cache, built through a 1x context, is still 2x: \(pw) x \(ph) px for 988 x 30 pt",
+          made != nil && made!.width == 988 && made!.scale >= 2 && CGFloat(pw) >= 2 * 988 && CGFloat(ph) >= 2 * PianoKeyboard.height,
+          "(scale \(f1(Double(made?.scale ?? 0))), \(f2(Double(pw) / 988)) px a point)")
+    // ...and drawn back at its point size: that 1x frame is the 2x frame resampled in place (compared with the 2x frame
+    // averaged over each 2x2 block). In place: of every sideways offset from -2 to +2 px, 0 matches best, at the left
+    // end and at the right end alike (a stretched image would drift toward one end). (.high is a sharper filter than a
+    // plain average: the few levels left over are its own, on the key edges.)
+    let down = halve(r.pixels())
+    let halfW = one.pixelsWide / 2
+    func best(_ cols: Range<Int>) -> (dx: Int, at0: Double, near: Double) {
+        let d = (-2...2).map { (dx: $0, v: shiftedDiff(one, down, dx: $0, columns: cols)) }
+        return (d.min { $0.v < $1.v }!.dx, d.first { $0.dx == 0 }!.v, d.filter { $0.dx != 0 }.map(\.v).min()!)
+    }
+    let leftEnd = best(4..<(halfW - 4)), rightEnd = best((halfW + 4)..<(one.pixelsWide - 4))
+    check("...and drawn back at its point size, in place: a 1x frame from it lines up with the 2x frame at both ends (best offset 0 px)",
+          leftEnd.dx == 0 && rightEnd.dx == 0 && max(leftEnd.at0, rightEnd.at0) < 4,
+          String(format: "(left half %.2f / 255 in place vs %.2f a pixel off; right half %.2f vs %.2f)", leftEnd.at0, leftEnd.near, rightEnd.at0, rightEnd.near))
+    // the scale: never under 2; the window's backing scale or the context's own scale when they ask for more
+    let (_, c1) = newSheet(10, 10)
+    let ctx1 = c1.cgContext
+    let at1 = PianoArt.cacheScale(for: ctx1, backingScale: 0), at1win2 = PianoArt.cacheScale(for: ctx1, backingScale: 2), at1win3 = PianoArt.cacheScale(for: ctx1, backingScale: 3)
+    ctx1.scaleBy(x: 3, y: -3)
+    let at3 = PianoArt.cacheScale(for: ctx1, backingScale: 1)
+    check("cache scale = max(2, window, context): a 1x context -> 2; a 2x window -> 2; a 3x window -> 3; a 3x (flipped) context -> 3",
+          at1 == 2 && at1win2 == 2 && at1win3 == 3 && at3 == 3, "(\(at1), \(at1win2), \(at1win3), \(at3))")
+    // back to the bar's 2x for the rest
+    _ = r.pixels()
+    check("drawn at 2x again: the cache stays 2x (one image, not rebuilt every frame)", PianoArt.cachedKeyboard?.scale == 2 && PianoArt.cachedKeyboard?.image.width == 1976)
+
     for w in [988, 572] as [CGFloat] {
         let b = busy(w)
         let (_, g) = newSheet(Int(w * 2), 60)
@@ -544,8 +628,8 @@ do {
         for _ in 0..<n { drawTopDown(g, origin: .zero, scale: 2, height: 30) { b.view.draw(b.view.bounds) } }
         NSGraphicsContext.restoreGraphicsState()
         let ms = (CFAbsoluteTimeGetCurrent() - t0) / Double(n) * 1000
-        print(String(format: "  frame cost at %d pt (a demo + a chord + floating notes), 2x bitmap: %.2f ms -> %.1f%% of a core at 30 fps, only while something moves",
-                     Int(w), ms, ms * 30 / 10))
+        print(String(format: "  frame cost at %d pt (a demo + a chord + floating notes), 2x bitmap: %.2f ms -> %.1f%% of a core at 60 fps, only while something moves",
+                     Int(w), ms, ms * 60 / 10))
         check("cheap enough at \(Int(w)) pt (under 2 ms a frame)", ms < 2)
     }
     // the way the bar draws: a layer-backed window
@@ -578,8 +662,9 @@ do {
     for (w, name, prep) in [(988.0, "idle", { (_: Rig) in }), (988.0, "demo + chord", { (r: Rig) in r.view.startDemo(0, at: r.clock); r.run(2.35); r.tapKey(72) }),
                             (572.0, "demo + chord", { (r: Rig) in r.view.startDemo(3, at: r.clock); r.run(3.1); r.tapKey(74) })] as [(CGFloat, String, (Rig) -> Void)] {
         let (med, worst) = measureWindow(w, prep)
-        print(String(format: "  layer-backed window, %d pt, %@: median %.2f ms, worst %.2f ms", Int(w), name as NSString, med, worst))
-        check("through a layer-backed window at \(Int(w)) pt (\(name)): a frame well under 33 ms", med < 4)
+        print(String(format: "  layer-backed window, %d pt, %@: median %.2f ms, worst %.2f ms -> %.1f%% of a core at 60 fps",
+                     Int(w), name as NSString, med, worst, med * 60 / 10))
+        check("through a layer-backed window at \(Int(w)) pt (\(name)): a frame well under the 60 fps budget (16.7 ms)", med < 4)
     }
 }
 
@@ -647,21 +732,24 @@ do {
     NSGraphicsContext.restoreGraphicsState()
     save(zrep, path("zoom"))
 
-    // a GIF of the demo, real 2x pixels at 30 fps: Twinkle from the chip tap to the mug at rest
+    // a GIF of the demo, real 2x pixels: the view ticks at its own 60 fps, the GIF keeps every second frame (30 fps:
+    // GIF delays are whole hundredths, and viewers slow anything faster): Twinkle from the chip tap to the mug at rest
     let r = Rig(); r.view.paused = false
     var frames: [CGImage] = [r.pixels().cgImage!]
-    r.view.release(atX: r.kb.chip.midX)
-    while r.view.isTicking && frames.count < 30 * 12 {
-        r.clock += 1.0 / 30; r.view.tick()
-        frames.append(r.pixels().cgImage!)
+    var tickCount = 0
+    func frame() {
+        r.clock += 1.0 / PianoView.fps; r.view.tick(); tickCount += 1
+        if tickCount % 2 == 0 { frames.append(r.pixels().cgImage!) }
     }
+    r.view.release(atX: r.kb.chip.midX)
+    while r.view.isTicking && frames.count < 30 * 12 { frame() }
     // then she plays a little herself
     for (k, m) in [72, 76, 79, 84, 79, 76, 72].enumerated() {
         if k == 3 { r.view.touchDown([(x: r.kb.centerX(60), id: AnyHashable(9)), (x: r.kb.centerX(64), id: AnyHashable(8)), (x: r.kb.centerX(67), id: AnyHashable(7))]) }
         r.tapKey(m)
-        for _ in 0..<6 { r.clock += 1.0 / 30; r.view.tick(); frames.append(r.pixels().cgImage!) }
+        for _ in 0..<12 { frame() }
     }
-    while r.view.isTicking { r.clock += 1.0 / 30; r.view.tick(); frames.append(r.pixels().cgImage!) }
+    while r.view.isTicking { frame() }
     let dest = CGImageDestinationCreateWithURL(URL(fileURLWithPath: path("demo", "gif")) as CFURL, UTType.gif.identifier as CFString, frames.count, nil)!
     CGImageDestinationSetProperties(dest, [kCGImagePropertyGIFDictionary as String: [kCGImagePropertyGIFLoopCount as String: 0]] as CFDictionary)
     for f in frames { CGImageDestinationAddImage(dest, f, [kCGImagePropertyGIFDictionary as String: [kCGImagePropertyGIFDelayTime as String: 1.0 / 30]] as CFDictionary) }

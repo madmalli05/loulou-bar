@@ -7,9 +7,9 @@ NSApp.setActivationPolicy(.accessory)
 // The breathing coach, proved offscreen: the view built exactly as the app builds it (`BreatheView()`) and wired;
 // every rhythm's phases exactly their length, the count, the sinusoidal lungs; haptics at every phase change (each
 // once, on time, even with late frames); rounds and "Nice"; pause/resume shifting the rest of the set by exactly the
-// pause; the host's pause; NO timer while nothing moves; what a tap at x does at 988 and 572 pt; both hosts the same
-// picture; a frame's cost (into a bitmap, and through a layer-backed window with the real 30 fps timer); stills of
-// every phase at real size at both widths; and GIFs of two rounds.
+// pause; the host's pause; NO timer while nothing moves; the frame rate (60 fps) never changing the timing; what a tap
+// at x does at 988 and 572 pt; both hosts the same picture; a frame's cost (into a bitmap, and through a layer-backed
+// window with the real 60 fps timer); stills of every phase at real size at both widths; and GIFs of two rounds.
 //
 //   bash tools/preview.sh breathe out.png   -> out.png (stills, 3x), -real.png (real 2x pixels), -lungs.png (close up),
 //                                              -478.gif, -box.gif, -calm.gif
@@ -80,8 +80,8 @@ final class Rig {
         view.onTouch = { [unowned self] in self.touches += 1 }
         Rig.all.append(self)
     }
-    /// Frames at `fps` for `seconds` (the view's own timer does exactly this on the bar).
-    func run(_ seconds: Double, fps: Double = 30, jitter: ((Int) -> Double)? = nil) {
+    /// Frames at `fps` for `seconds` (the view's own timer does exactly this on the bar, at BreatheView.fps).
+    func run(_ seconds: Double, fps: Double = BreatheView.fps, jitter: ((Int) -> Double)? = nil) {
         let end = clock + seconds
         var n = 0
         while clock < end - 1e-9 {
@@ -199,8 +199,9 @@ do {
     check("calm: in 5.5 s, out 5.5 s, the turn at exactly 7.5 s", calm.moment(at: 7.4999).step == .inhale && calm.moment(at: 7.5).step == .exhale)
 }
 
-// ============================================================ 3. haptics through the view, at 30 fps
-print("\nhaptics and the log (the view at 30 fps):")
+// ============================================================ 3. haptics through the view, at 60 fps
+print("\nhaptics and the log (the view at 60 fps):")
+check("the frame clock is 60 fps (a 1/60 s timer, only while something moves)", BreatheView.fps == 60, "(\(Int(BreatheView.fps)) fps)")
 for p in BreathPattern.allCases {
     let r = Rig(pattern: p)
     let start = r.clock
@@ -213,7 +214,7 @@ for p in BreathPattern.allCases {
     var late = 0.0
     for (i, t) in times.enumerated() where i < expected.count { late = max(late, t - expected[i]) }
     check("\(p.logName): one light haptic per phase change (\(BreathCoach.rounds * n)) + one at \"Nice\", each within a frame",
-          times.count == expected.count && !r.haptics.contains { $0.firm } && late >= -1e-9 && late < 1.0 / 30 + 1e-9,
+          times.count == expected.count && !r.haptics.contains { $0.firm } && late >= -1e-9 && late < 1.0 / 60 + 1e-9,
           "(\(times.count) haptics, worst \(f3(late * 1000)) ms late)")
     check("\(p.logName): the log says start, nice", r.logs == ["breathe: start (\(p.logName))", "breathe: nice, 4 rounds of \(p.logName)"], "\(r.logs)")
 }
@@ -221,9 +222,36 @@ do {
     // late, uneven frames (a busy Mac): still every phase change exactly once
     let r = Rig(pattern: .box)
     r.view.begin()
-    r.run(r.view.coach.setLength + 3, fps: 30, jitter: { n in n % 7 == 3 ? 0.31 : (n % 5 == 0 ? 0.05 : 0) })
+    r.run(r.view.coach.setLength + 3, fps: 60, jitter: { n in n % 7 == 3 ? 0.31 : (n % 5 == 0 ? 0.05 : 0) })
     check("box, with late uneven frames: still 17 haptics, the set still done once", r.haptics.count == 17 && r.logs.filter { $0.contains("nice") }.count == 1,
           "(\(r.haptics.count))")
+}
+do {
+    // time-based, not frame-based: the same set at 30, 60 and 120 fps ends at the same moment, every haptic lands at the
+    // same breathing time (within one frame of each rate), and a given moment is the very same picture
+    var ends: [Double] = [], firsts: [[Double]] = [], pics: [NSBitmapImageRep] = []
+    for fps in [30.0, 60, 120] {
+        let r = Rig(pattern: .fourSevenEight)
+        let start = r.clock
+        r.view.begin()
+        r.run(2 + 19 + 3.5, fps: fps)            // round 2, late in the in-breath (air in the trachea)
+        pics.append(image(r.view))
+        r.run(r.view.coach.setLength, fps: fps)
+        ends.append((r.view.coach.doneAt ?? -1) - start)
+        firsts.append(r.haptics.map { $0.at - start })
+        r.view.paused = true
+    }
+    let spread = (ends.max() ?? 0) - (ends.min() ?? 0)
+    var hapticWorst = 0.0
+    for k in 0..<firsts[0].count where firsts[1].count == firsts[0].count && firsts[2].count == firsts[0].count {
+        hapticWorst = max(hapticWorst, abs(firsts[0][k] - firsts[1][k]), abs(firsts[1][k] - firsts[2][k]))
+    }
+    let samePic = max(meanDiff(pics[0], pics[1]), meanDiff(pics[1], pics[2]))
+    check("the frame rate never changes the timing: at 30, 60 and 120 fps the set ends at the same moment, the haptics match",
+          spread < 1e-9 && firsts.allSatisfy { $0.count == firsts[0].count } && hapticWorst < 1.0 / 30 + 1e-9,
+          String(format: "(ends %.3f s at every rate; haptics within %.1f ms)", ends[0], hapticWorst * 1000))
+    check("...and the same moment is the same picture at every rate (60 fps is smoother, never faster)", samePic == 0,
+          String(format: "(mean difference %.4f / 255)", samePic))
 }
 
 // ============================================================ 4. pause, resume, done, and no timer while nothing moves
@@ -233,7 +261,7 @@ do {
     check("before it is on the bar: no timer", !r.view.isTicking)
     let start = r.clock
     r.view.begin()
-    check("breathing: the 30 fps timer runs", r.view.isTicking)
+    check("breathing: the 60 fps timer runs", r.view.isTicking)
     r.run(2 + 19 + 4 + 3.5)                  // round 2, the middle of the hold
     let before = r.moment
     let L = BreathLayout(width: 988)
@@ -270,9 +298,9 @@ do {
     r.view.tick()
     check("...two minutes off the bar change nothing", r.moment == frozen)
     r.view.paused = false
-    r.clock += 1.0 / 30
+    r.clock += 1.0 / 60
     r.view.tick()
-    check("back on the bar: it goes on from where it was", r.view.isTicking && abs(r.moment.phaseElapsed - frozen.phaseElapsed - 1.0 / 30) < 1e-6
+    check("back on the bar: it goes on from where it was", r.view.isTicking && abs(r.moment.phaseElapsed - frozen.phaseElapsed - 1.0 / 60) < 1e-6
           || (r.moment.phaseIndex != frozen.phaseIndex))
     // paused by her, then the host pauses and resumes: still paused (only her tap resumes)
     r.view.tap(atX: L.lungsX)
@@ -401,14 +429,15 @@ do {
     for _ in 0..<n { drawTopDown(g, origin: .zero, scale: 2, height: 30) { r.view.draw(r.view.bounds) } }
     NSGraphicsContext.restoreGraphicsState()
     let ms = (CFAbsoluteTimeGetCurrent() - t0) / Double(n) * 1000
-    check("a frame into a 2x bitmap is cheap", ms < 8, String(format: "(%.2f ms at 988 pt -> about %.1f%% of a core at 30 fps, only while breathing)", ms, ms * 30 / 10))
+    check("a frame into a 2x bitmap fits the 60 fps budget (under 5 ms)", ms < 5,
+          String(format: "(%.2f ms at 988 pt -> about %.1f%% of a core at 60 fps, only while breathing)", ms, ms * 60 / 10))
 }
 
 // stop every virtual rig's timer before the real run loop turns below
 for r in Rig.all { r.view.paused = true }
 
 do {
-    // the bar's way: a layer-backed window, Core Animation, and the view's OWN 30 fps timer on the real clock
+    // the bar's way: a layer-backed window, Core Animation, and the view's OWN 60 fps timer on the real clock
     let v = BreatheView()
     var hs = 0
     var logs: [String] = []
@@ -425,7 +454,7 @@ do {
     let f0 = v.framesDrawn
     RunLoop.main.run(until: Date().addingTimeInterval(1.0))
     let drawn = v.framesDrawn - f0
-    check("its own timer draws ~30 frames a second through Core Animation", drawn >= 20 && drawn <= 34, "(\(drawn) frames in 1 s)")
+    check("its own timer draws ~60 frames a second through Core Animation", drawn >= 45 && drawn <= 64, "(\(drawn) frames in 1 s)")
     RunLoop.main.run(until: Date().addingTimeInterval(1.4))
     check("...and the first in-breath came with a haptic (after the 2 s lead-in)", hs == 1 && v.coach.moment(at: v.coach.clock).step == .inhale, "(\(hs))")
     var times: [Double] = []
@@ -437,8 +466,10 @@ do {
         times.append((CACurrentMediaTime() - t0) * 1000)
     }
     times.sort()
-    check("a frame through a layer-backed window", times[times.count / 2] < 8,
-          String(format: "(median %.2f ms, worst %.2f ms, 988 pt; drawcost.swift measures the games the same way)", times[times.count / 2], times.last!))
+    let med = times[times.count / 2]
+    check("a frame through a layer-backed window fits the 60 fps budget (under 5 ms)", med < 5,
+          String(format: "(median %.2f ms, worst %.2f ms, 988 pt -> about %.1f%% of a core at 60 fps; drawcost.swift measures the games the same way)",
+                 med, times.last!, med * 60 / 10))
     v.removeFromSuperview()
     check("taken off the bar: the timer stops", !v.isTicking)
     let f1 = v.framesDrawn

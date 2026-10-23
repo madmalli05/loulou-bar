@@ -11,7 +11,7 @@ import Cocoa
 //   PianoTapTracker  one tap = one note, whichever way the bar delivers it (pure)
 //   PianoScene       what is lit and floating, at a time (pure: no clock of its own)
 //   PianoArt         pure drawing
-//   PianoView        the NSButton: taps in, sound out; a 30 fps clock only while something moves
+//   PianoView        the NSButton: taps in, sound out; a 60 fps clock only while something moves
 //
 // Taps. On the real bar a button's action fires on RELEASE, 50-150 ms after the finger lands, with the position in the
 // current event; mouseDown never comes. For a piano that delay matters, so the view also asks for the touches
@@ -429,7 +429,9 @@ enum PianoArt {
         CGGradient(colorsSpace: space, colors: colors.map { $0.cgColor } as CFArray, locations: locations)!
     }
 
-    static func draw(_ s: PianoScene, _ kb: PianoKeyboard, at t: Double, in b: NSRect) {
+    /// `backingScale`: the window's backingScaleFactor, if the view has a window (0: none). The cached keyboard is
+    /// made at no fewer pixels a point than that, and never fewer than 2.
+    static func draw(_ s: PianoScene, _ kb: PianoKeyboard, at t: Double, in b: NSRect, backingScale: CGFloat = 0) {
         guard let g = NSGraphicsContext.current?.cgContext else { return }
         g.saveGState()
         defer { g.restoreGState() }
@@ -437,7 +439,7 @@ enum PianoArt {
         NSColor.black.setFill()
         NSRect(x: 0, y: 0, width: b.width, height: b.height).fill()
 
-        drawKeyboard(kb, in: g)
+        drawKeyboard(kb, in: g, backingScale: backingScale)
 
         // pressed keys: a lit white key is redrawn, then the black keys beside it go back on top of it
         var blacks = Set<Int>()
@@ -459,20 +461,41 @@ enum PianoArt {
 
     // MARK: The keys
 
-    /// The idle keyboard (felt and every key), drawn once per width and screen scale into an image: a frame then only
+    /// The idle keyboard (felt and every key), drawn once per width and pixel scale into an image: a frame then only
     /// redraws what is lit. Drawing all 37 keys every frame cost several times as much.
+    /// FULL RESOLUTION: the image is made at a FIXED MINIMUM of 2 pixels a point, whatever the drawing context says.
+    /// The Touch Bar is a 2x display, but on the real bar the context can report a 1x transform (that is what left
+    /// v1.41.1's Two Cities pixelated); a window or a context asking for more gets more. It is drawn back at exactly the
+    /// points its pixels cover, with high-quality interpolation: never a smaller bitmap stretched up.
     private static var base: (width: CGFloat, scale: CGFloat, image: CGImage)?
+    static let minimumCacheScale: CGFloat = 2
 
-    private static func drawKeyboard(_ kb: PianoKeyboard, in g: CGContext) {
-        let scale = max(1, min(4, abs(g.userSpaceToDeviceSpaceTransform.a)))
+    /// The cached keyboard (the harness checks its pixels against its points).
+    static var cachedKeyboard: (width: CGFloat, scale: CGFloat, image: CGImage)? { base }
+    /// Forgets the cached keyboard (the harness rebuilds it through a context of its choosing).
+    static func dropCachedKeyboard() { base = nil }
+
+    /// Pixels a point for the cached keyboard: max(2, the window's backing scale, the context's own scale (up to 4)).
+    static func cacheScale(for g: CGContext, backingScale: CGFloat) -> CGFloat {
+        let m = g.userSpaceToDeviceSpaceTransform
+        let context = min(4, (m.a * m.a + m.b * m.b).squareRoot())
+        return max(minimumCacheScale, backingScale, context)
+    }
+
+    private static func drawKeyboard(_ kb: PianoKeyboard, in g: CGContext, backingScale: CGFloat) {
+        let scale = cacheScale(for: g, backingScale: backingScale)
         if base == nil || base!.width != kb.width || abs(base!.scale - scale) > 0.01 {
             if let img = renderKeyboard(kb, scale: scale) { base = (kb.width, scale, img) } else { drawKeyboardVector(kb); return }
         }
-        let rect = CGRect(x: 0, y: 0, width: kb.width, height: PianoKeyboard.height)
+        let img = base!.image, s = base!.scale
+        // the points the pixels cover, exactly: the image's bottom row is the bar's bottom edge (as it was rendered)
+        let H = PianoKeyboard.height
+        let rect = CGRect(x: 0, y: 0, width: CGFloat(img.width) / s, height: CGFloat(img.height) / s)
         g.saveGState()
-        // an image drawn into a top-down space would come out upside down: flip about the rect (as HelixArt does)
-        g.translateBy(x: 0, y: rect.minY + rect.maxY); g.scaleBy(x: 1, y: -1)
-        g.draw(base!.image, in: rect)
+        g.interpolationQuality = .high
+        // an image drawn into a top-down space would come out upside down: flip about the bar (as HelixArt does)
+        g.translateBy(x: 0, y: H); g.scaleBy(x: 1, y: -1)
+        g.draw(img, in: rect)
         g.restoreGState()
     }
 
@@ -727,7 +750,7 @@ final class PianoView: NSButton, BarGame {
     /// What the full bar gives on her Mac (the disco's width); anything from 572 works.
     static let preferredWidth: CGFloat = 988
     static let minimumWidth: CGFloat = 572
-    static let fps: Double = 30
+    static let fps: Double = 60
     /// Her taps: no pressure on the bar, so one velocity, a little under full.
     static let velocity: Float = 0.85
 
@@ -956,7 +979,8 @@ final class PianoView: NSButton, BarGame {
         }
     }
 
-    // MARK: Clock: 30 fps only while something moves; nothing at rest or while paused
+    // MARK: Clock: 60 fps only while something moves; nothing at rest or while paused. Everything drawn comes from the
+    // time (a glow's age, a note's age, the demo's clock), never from a count of frames: more frames, never faster.
 
     private func updateTimer() {
         let want = !paused && scene.isAnimating(at: now())
@@ -995,6 +1019,6 @@ final class PianoView: NSButton, BarGame {
             cg.scaleBy(x: 1, y: -1)
             NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: true)
         }
-        PianoArt.draw(scene, keyboard, at: now(), in: bounds)
+        PianoArt.draw(scene, keyboard, at: now(), in: bounds, backingScale: window?.backingScaleFactor ?? 0)
     }
 }

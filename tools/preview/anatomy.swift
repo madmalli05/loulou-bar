@@ -10,6 +10,7 @@ NSApp.setActivationPolicy(.accessory)
 //      every lit part and traveller anchor inside its diagram;
 //   2. navigation on a simulated clock: a tile flashes and opens its journey, a tap = the next stop (0.6 s glide),
 //      taps during a glide, ‹ semantics, the finish and back, haptics and log lines, NO timer while still or paused;
+//      the glide is time-based (30, 60 and 120 fps: the same glide, the same picture at the same moment);
 //   3. where a tap lands at 988 and 572 pt (and the real event path through a window);
 //   4. the wiring of `AnatomyView()` exactly as the app builds it;
 //   5. both hosts (flipped and unflipped) draw the same pixels; a frame's cost (bitmap, and a layer-backed window);
@@ -60,9 +61,10 @@ func freshDefaults() -> UserDefaults {
 }
 
 /// An AnatomyView on a virtual clock, built exactly as the app builds it. run() moves time the way the run loop
-/// would: a frame every 1/30 s while the view's frame timer runs, and nothing at all otherwise.
+/// would: a frame every 1/fps s (the view's own rate, AnatomyView.fps) while its frame timer runs, nothing otherwise.
 final class Rig {
     var clock: Double = 100
+    var fps = AnatomyView.fps
     let view = AnatomyView()
     var logs: [String] = []
     var haptics: [(firm: Bool, at: Double)] = []
@@ -84,7 +86,7 @@ final class Rig {
         let end = clock + dt
         while clock < end - 1e-9 {
             if view.isTicking {
-                clock = min(end, clock + 1.0 / 30)
+                clock = min(end, clock + 1.0 / fps)
                 view.tick(); ticks += 1
                 onFrame?()
             } else {
@@ -293,7 +295,9 @@ do {
     r.run(1.0) { positions.append(r.m.position(at: r.clock)) }
     let frames = r.ticks - before
     let arrivedAt = r.haptics.last!.at - t0
-    check("the glide takes 0.6 s at 30 fps (18-19 frames), moves only forward, then stops", frames >= 18 && frames <= 20
+    let wantFrames = Int((AnatomyModel.glideTime * AnatomyView.fps).rounded())
+    check("the glide takes 0.6 s at \(Int(AnatomyView.fps)) fps (\(wantFrames)-\(wantFrames + 1) frames), moves only forward, then stops",
+          frames >= wantFrames && frames <= wantFrames + 2
           && positions == positions.sorted() && abs(arrivedAt - 0.6) < 0.04 && !r.view.isTicking,
           String(format: "(%d frames, arrived after %.2f s)", frames, arrivedAt))
     check("one light haptic per stop reached", r.haptics.count == 2 && !r.haptics.contains { $0.firm })
@@ -367,6 +371,33 @@ do {
     // reset() (the host putting it away) goes back to the tiles with no timer
     let rs = Rig(); rs.open(4); rs.tapScene(); rs.view.reset()
     check("reset(): the tiles, no timer", rs.m.screen == .home && !rs.view.isTicking)
+
+    // time-based, not frame-based: the same glide ticked at 30, 60 and 120 fps arrives at the same moment, passes the
+    // same place at the same time, and any moment of it is the very same picture (60 fps: smoother, never faster)
+    var arrivals: [Double] = [], frameCounts: [Int] = [], pics: [NSBitmapImageRep] = [], at03: [Double] = []
+    for fps in [30.0, 60, 120] {
+        let g = Rig(); g.fps = fps
+        g.open(0)
+        let t0 = g.clock, h0 = g.haptics.count, k0 = g.ticks
+        g.tapScene()
+        g.run(0.3); at03.append(g.m.position(at: g.clock)); pics.append(g.pixels())
+        g.run(0.7)
+        arrivals.append(g.haptics.count == h0 + 1 ? g.haptics.last!.at - t0 : -1)
+        frameCounts.append(g.ticks - k0)
+    }
+    let picDiff = pics.dropFirst().map { b -> Int in
+        var d = 0
+        for k in 0..<(b.bytesPerRow * b.pixelsHigh) { d = max(d, abs(Int(b.bitmapData![k]) - Int(pics[0].bitmapData![k]))) }
+        return d }.max() ?? 99
+    check("the glide is time-based: at 30, 60 and 120 fps it arrives after 0.6 s (within a frame), with ~18 / ~36 / ~72 frames",
+          arrivals.allSatisfy { $0 >= 0.6 - 1e-9 && $0 < 0.6 + 1.0 / 30 + 1e-9 } && frameCounts[1] >= 2 * frameCounts[0] - 2 && frameCounts[2] >= 2 * frameCounts[1] - 2,
+          "(arrived after \(arrivals.map { String(format: "%.3f", $0) }.joined(separator: " / ")) s; \(frameCounts.map(String.init).joined(separator: " / ")) frames)")
+    check("...and 0.3 s in it is at the same place, the same picture, at every rate", at03.allSatisfy { abs($0 - at03[0]) < 1e-9 } && picDiff == 0,
+          String(format: "(at stop %.4f; max channel difference %d)", at03[0], picDiff))
+    if AnatomyView.fps != 60 {
+        print("  NOTE: AnatomyView.fps is \(Int(AnatomyView.fps)): its frame timer is in src/AnatomyView.swift, outside this pass's files."
+              + " The glide is proven time-based at 60 fps above, so setting that one constant to 60 makes it smoother, never faster.")
+    }
 }
 
 // ============================================================ 3. where a tap lands
@@ -483,8 +514,9 @@ do {
         ts.sort(); costs.append(ts[ts.count / 2])
     }
     let worstCost = costs.max() ?? 0
-    print(String(format: "  a frame at 2x, 988 pt (bitmap): median of moments %.2f ms, worst %.2f ms", costs.sorted()[costs.count / 2], worstCost))
-    check("a frame costs under 6 ms (frames run only during a 0.6 s glide)", worstCost < 6, String(format: "(%.2f ms)", worstCost))
+    print(String(format: "  a frame at 2x, 988 pt (bitmap): median of moments %.2f ms, worst %.2f ms -> %.1f%% of a core at 60 fps while gliding",
+                 costs.sorted()[costs.count / 2], worstCost, worstCost * 60 / 10))
+    check("a frame fits the 60 fps budget, under 5 ms (frames run only during a 0.6 s glide)", worstCost < 5, String(format: "(%.2f ms)", worstCost))
 
     // the bar's way: a layer-backed window, drawn by Core Animation
     func measureLayer(_ make: () -> Rig) -> (Double, Double) {
@@ -511,12 +543,14 @@ do {
     let layerHome = measureLayer { Rig() }
     let layerVision = measureLayer { let r = Rig(); r.open(5); for _ in 0..<10 { r.next() }; return r }
     let layerGlide = measureLayer { let r = Rig(); r.open(0); r.tapScene(); r.run(0.3); return r }
-    print(String(format: "  through a layer-backed window: home %.2f ms (worst %.2f), vision's pathway %.2f ms (worst %.2f), circulation mid-glide %.2f ms (worst %.2f)",
-                 layerHome.0, layerHome.1, layerVision.0, layerVision.1, layerGlide.0, layerGlide.1))
-    check("through a layer-backed window too, a frame stays under 8 ms", max(layerHome.0, layerVision.0, layerGlide.0) < 8)
-    let glideFrames = Int((AnatomyModel.glideTime * 30).rounded())
-    print(String(format: "  frames: ~%d per stop (a 0.6 s glide at 30 fps), %d for a tile's flash, %d for the finish's cheer; none while she reads",
-                 glideFrames, Int((AnatomyModel.flashTime * 30).rounded()) + 1, Int(AnatomyModel.cheerTime * 30)))
+    let layerWorst = max(layerHome.0, layerVision.0, layerGlide.0)
+    print(String(format: "  through a layer-backed window: home %.2f ms (worst %.2f), vision's pathway %.2f ms (worst %.2f), circulation mid-glide %.2f ms (worst %.2f) -> %.1f%% of a core at 60 fps",
+                 layerHome.0, layerHome.1, layerVision.0, layerVision.1, layerGlide.0, layerGlide.1, layerWorst * 60 / 10))
+    check("through a layer-backed window too, a frame fits the 60 fps budget (under 5 ms)", layerWorst < 5, String(format: "(%.2f ms)", layerWorst))
+    let fps = AnatomyView.fps
+    let glideFrames = Int((AnatomyModel.glideTime * fps).rounded())
+    print(String(format: "  frames: ~%d per stop (a 0.6 s glide at %d fps), %d for a tile's flash, %d for the finish's cheer; none while she reads",
+                 glideFrames, Int(fps), Int((AnatomyModel.flashTime * fps).rounded()) + 1, Int(AnatomyModel.cheerTime * fps)))
 }
 
 // ============================================================ 6. stills at real size

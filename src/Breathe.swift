@@ -23,8 +23,10 @@ import Cocoa
 //   BreathArt      pure drawing: a moment in, pixels out
 //   BreatheView    the NSButton on the bar (the whole bar: the host presents it with placement 1)
 //
-// Cost: frames (30 fps) only while she is breathing and for the 2.5 s of "Nice"; nothing at all while she has paused
-// it, once a set is done and settled, before it is on the bar, or while the host has paused it (off screen).
+// Cost: frames (60 fps) only while she is breathing and for the 2.5 s of "Nice"; nothing at all while she has paused
+// it, once a set is done and settled, before it is on the bar, or while the host has paused it (off screen). Every
+// position comes from the breathing clock (elapsed time), never from a count of frames, so the frame rate changes how
+// smooth it looks, never how fast it goes.
 // Everything is drawn TOP-DOWN (y grows downward), like every view on the bar.
 // ===========================================================================
 
@@ -977,7 +979,7 @@ enum BreathArt {
 final class BreatheView: NSButton, BarGame {
 
     static let preferredWidth: CGFloat = 988
-    static let fps: Double = 30
+    static let fps: Double = 60
     /// Where her rhythm is kept (the preview swaps in its own store).
     static var defaults: UserDefaults = .standard
     static let patternKey = "breathe.pattern"
@@ -1157,7 +1159,7 @@ final class BreatheView: NSButton, BarGame {
         }
     }
 
-    // MARK: Clock: 30 fps only while something moves; nothing while paused
+    // MARK: Clock: 60 fps only while something moves; nothing while paused
 
     /// Moves the coach on to now and redraws. The frame timer calls it; so does the preview.
     func tick() {
