@@ -209,16 +209,19 @@ enum TwoCitiesArt {
 
     /// The sea along the bottom from x0 to x1, coloured by the light at each end, with little waves moving with `t`.
     static func drawWater(from x0: CGFloat, to x1: CGFloat, left: CityLight, right: CityLight,
-                          blendFrom b0: CGFloat, to b1: CGFloat, t: Double) {
+                          blendFrom b0: CGFloat, to b1: CGFloat, t: Double, body: Bool = true, waves: Bool = true) {
         guard let g = NSGraphicsContext.current?.cgContext, x1 > x0 else { return }
         let r = NSRect(x: x0, y: ground, width: x1 - x0, height: height - ground)
         g.saveGState()
         g.clip(to: r)
-        g.drawLinearGradient(gradient([water(left.night), water(right.night)]), start: CGPoint(x: b0, y: 0), end: CGPoint(x: b1, y: 0),
-                             options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-        // a lighter line where the sea meets the sky
-        NSColor.white.withAlphaComponent(0.16).setFill()
-        NSRect(x: x0, y: ground, width: x1 - x0, height: 0.5).fill()
+        if body {
+            g.drawLinearGradient(gradient([water(left.night), water(right.night)]), start: CGPoint(x: b0, y: 0), end: CGPoint(x: b1, y: 0),
+                                 options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+            // a lighter line where the sea meets the sky
+            NSColor.white.withAlphaComponent(0.16).setFill()
+            NSRect(x: x0, y: ground, width: x1 - x0, height: 0.5).fill()
+        }
+        guard waves else { g.restoreGState(); return }
         // waves: short light dashes drifting slowly to the left, each bobbing a little
         let n = Int((x1 - x0) / 13) + 1
         let wave = CGMutablePath()
@@ -245,8 +248,8 @@ enum TwoCitiesArt {
     static func drawBeirut(in r: NSRect, light: CityLight, t: Double) {
         guard let g = NSGraphicsContext.current?.cgContext else { return }
         let n = light.night, gy = ground
-        let seaW = max(24, min(46, r.width * 0.3))
-        let landX = r.minX + seaW
+        let landX = beirutLand(r).lowerBound
+        let seaW = landX - r.minX
         g.saveGState()
         g.clip(to: NSRect(x: r.minX, y: 0, width: r.width, height: height))
 
@@ -268,6 +271,11 @@ enum TwoCitiesArt {
         drawCedar(x: cedarX, ground: gy - 0.4, size: 1, n: n)
         g.restoreGState()
     }
+
+    /// Where Beirut's land is inside its rect (the sea and the rocks are left of it).
+    static func beirutLand(_ r: NSRect) -> ClosedRange<CGFloat> { (r.minX + max(24, min(46, r.width * 0.3)))...(r.maxX - 1) }
+    /// Where Montreal's island is inside (and just past) its rect (the river is left of it).
+    static func montrealLand(_ r: NSRect) -> ClosedRange<CGFloat> { (r.minX + max(4, min(12, r.width * 0.07)))...(r.maxX + 4) }
 
     /// Raouché: the big rock with its arch, and the smaller one beside it, standing in the sea.
     static func drawPigeonRocks(x cx: CGFloat, n: CGFloat, t: Double) {
@@ -463,8 +471,7 @@ enum TwoCitiesArt {
         let n = light.night, gy = ground
         g.saveGState()
         g.clip(to: NSRect(x: r.minX, y: 0, width: r.width, height: height))
-        let riverW = max(4, min(12, r.width * 0.07))
-        let landX = r.minX + riverW
+        let landX = montrealLand(r).lowerBound
         // Mount Royal behind the towers, at the right end
         let mw = max(38, min(92, r.width * 0.44))
         drawMountRoyal(from: r.maxX - mw, to: r.maxX + 4, n: n, date: date, t: t)
@@ -979,7 +986,7 @@ extension TwoCitiesArt {
                       NSRect(x: c.maxX, y: 0, width: w - c.maxX, height: TwoCitiesArt.height)]
             let narrow = halves[0].width < 300
             clockSize = narrow ? 16 : 19
-            let bw: CGFloat = narrow ? 104 : 128
+            let bw: CGFloat = narrow ? 116 : 128
             blocks = [NSRect(x: halves[0].minX + 4, y: 0, width: bw, height: TwoCitiesArt.height),
                       NSRect(x: halves[1].maxX - 4 - bw, y: 0, width: bw, height: TwoCitiesArt.height)]
             skylines = [NSRect(x: blocks[0].maxX + 4, y: 0, width: halves[0].maxX - blocks[0].maxX - 4, height: TwoCitiesArt.height),
@@ -992,7 +999,7 @@ extension TwoCitiesArt {
 
     /// The plane's route over the middle: an arc from Beirut's side to Montreal's.
     static func route(_ c: NSRect) -> (from: CGPoint, to: CGPoint, lift: CGFloat) {
-        (CGPoint(x: c.minX + 16, y: 14.5), CGPoint(x: c.maxX - 16, y: 14.5), 8.5)
+        (CGPoint(x: c.minX + 16, y: 12.5), CGPoint(x: c.maxX - 16, y: 12.5), 7)
     }
 
     static func routePoint(_ c: NSRect, _ s: CGFloat) -> CGPoint {
@@ -1005,8 +1012,21 @@ extension TwoCitiesArt {
 
     static func planeS(_ t: Double) -> CGFloat { CGFloat((1 - cos(Double.pi * t / crossing)) / 2) }
 
-    /// The whole Two Cities bar.
-    static func drawTwoCities(_ s: TwoCitiesState, in b: NSRect) {
+    /// The picture in four layers, bottom to top: the sky; the stars (they twinkle); everything that changes only with
+    /// the minute, a tap or the weather (suns and moons, the sea, the cities, the words); what moves every frame (the
+    /// waves, the plane). The view keeps the sky and the minute's layer as images, so a frame draws only the stars, the
+    /// waves and the plane over two images.
+    enum Layer { case sky, stars, still, moving }
+
+    /// A key for the still layer: it is redrawn only when this changes.
+    static func stillKey(_ s: TwoCitiesState, width w: CGFloat) -> String {
+        let minute = Int(s.date.timeIntervalSince1970 / 60)
+        let wx = s.weather.map { $0.map { "\($0.celsius),\($0.code)" } ?? "-" }.joined(separator: "/")
+        return "\(Int(w * 10))|\(minute)|\(s.details)|\(wx)"
+    }
+
+    /// The whole Two Cities bar, or some of its layers.
+    static func drawTwoCities(_ s: TwoCitiesState, in b: NSRect, layers: Set<Layer> = [.sky, .stars, .still, .moving]) {
         guard let g = NSGraphicsContext.current?.cgContext else { return }
         let L = Layout(width: b.width)
         let cities = [beirut, montreal]
@@ -1016,19 +1036,31 @@ extension TwoCitiesArt {
         NSBezierPath(rect: NSRect(x: 0, y: 0, width: b.width, height: height)).addClip()
 
         // one sky: each city's own over its half, blended over the middle
-        drawSky(lights[0], lights[1], in: NSRect(x: 0, y: 0, width: b.width, height: height), blendFrom: L.centre.minX + 10, to: L.centre.maxX - 10)
-        drawStars(in: NSRect(x: 0, y: 0, width: b.width, height: height),
-                  dark: { x in x < L.centre.midX ? lights[0].dark : lights[1].dark }, t: s.t, seed: 3)
-        // each sun or moon on its own arc over its half
-        for i in 0..<2 {
-            let h = L.halves[i]
-            drawOrb(lights[i], at: orb(lights[i], from: h.minX + 10, to: h.maxX - 10, top: 5.5), scale: 1.1)
+        if layers.contains(.sky) {
+            drawSky(lights[0], lights[1], in: NSRect(x: 0, y: 0, width: b.width, height: height), blendFrom: L.centre.minX + 10, to: L.centre.maxX - 10)
         }
-        drawWater(from: 0, to: b.width, left: lights[0], right: lights[1], blendFrom: L.centre.minX, to: L.centre.maxX, t: s.t)
-        drawBeirut(in: L.skylines[0], light: lights[0], t: s.t)
-        drawMontreal(in: L.skylines[1], light: lights[1], date: s.date, t: s.t)
+        if layers.contains(.stars) {
+            drawStars(in: NSRect(x: 0, y: 0, width: b.width, height: height),
+                      dark: { x in x < L.centre.midX ? lights[0].dark : lights[1].dark }, t: s.t, seed: 3)
+        }
+        if layers.contains(.still) { drawStill(s, L, lights) }
+        if layers.contains(.moving) { drawMoving(s, L, lights) }
+        g.restoreGState()
+    }
 
-        // the plane, back and forth over the middle, with its dashed route and a short trail
+    private static func drawStill(_ s: TwoCitiesState, _ L: Layout, _ lights: [CityLight]) {
+        let cities = [beirut, montreal]
+        let w = L.width
+        // each sun or moon on its own arc, over its skyline (never behind the words)
+        for i in 0..<2 {
+            let r = L.skylines[i]
+            drawOrb(lights[i], at: orb(lights[i], from: r.minX + 8, to: r.maxX - 8, top: 5.5), scale: 1.1)
+        }
+        drawWater(from: 0, to: w, left: lights[0], right: lights[1], blendFrom: L.centre.minX, to: L.centre.maxX, t: 0, waves: false)
+        drawBeirut(in: L.skylines[0], light: lights[0], t: 0)
+        drawMontreal(in: L.skylines[1], light: lights[1], date: s.date, t: nil)
+
+        // the plane's dashed route over the middle
         let route = NSBezierPath()
         for k in 0...24 {
             let p = routePoint(L.centre, CGFloat(k) / 24)
@@ -1038,6 +1070,46 @@ extension TwoCitiesArt {
         route.lineWidth = 0.6
         NSColor.white.withAlphaComponent(0.3).setStroke()
         route.stroke()
+
+        // how far apart, under the route
+        let small = NSFont.systemFont(ofSize: 8.5, weight: .semibold)
+        let attrs: [NSAttributedString.Key: Any] = [.font: small, .foregroundColor: NSColor.white.withAlphaComponent(0.88)]
+        var label = NSAttributedString(string: "\(TwoCities.apartLabel(at: s.date))  ·  \(TwoCities.distanceLabel)", attributes: attrs)
+        // the plane turns at the route's ends: on a narrow bar the words must stay inside them
+        let ends = TwoCitiesArt.route(L.centre), span = ends.to.x - ends.from.x
+        if label.size().width > span - 30 {
+            let h = TwoCities.apartLabel(at: s.date).replacingOccurrences(of: " apart", with: "")
+            label = NSAttributedString(string: "\(h) · \(TwoCities.distanceLabel)", attributes: attrs)
+        }
+        let lw = label.size().width
+        drawText(label, at: CGPoint(x: (L.centre.midX - lw / 2).rounded(), y: 16.5))
+
+        // the clocks and the words, at the outer ends
+        let localDays = cities.map { TwoCities.day(s.date, in: $0.zone) }
+        let differ = localDays[0] != localDays[1]
+        for i in 0..<2 {
+            // a narrow bar says just the weekday
+            let day = L.clockSize < 19 ? String(localDays[i].prefix(3)) : localDays[i]
+            drawBlock(city: i, in: L.blocks[i], clockSize: L.clockSize, date: s.date, light: lights[i],
+                      day: differ ? day : nil, weather: s.weather[i], details: s.details[i])
+        }
+
+        // the way back
+        GameMenuArt.drawBack(in: NSRect(x: 0, y: 0, width: backWidth, height: height))
+    }
+
+    private static func drawMoving(_ s: TwoCitiesState, _ L: Layout, _ lights: [CityLight]) {
+        guard let g = NSGraphicsContext.current?.cgContext else { return }
+        // the waves, on the open water only (not over the land)
+        let bl = beirutLand(L.skylines[0]), ml = montrealLand(L.skylines[1])
+        g.saveGState()
+        g.clip(to: [NSRect(x: 0, y: 0, width: bl.lowerBound, height: height),
+                    NSRect(x: bl.upperBound, y: 0, width: ml.lowerBound - bl.upperBound, height: height),
+                    NSRect(x: ml.upperBound, y: 0, width: max(0, L.width - ml.upperBound), height: height)])
+        drawWater(from: 0, to: L.width, left: lights[0], right: lights[1], blendFrom: L.centre.minX, to: L.centre.maxX, t: s.t, body: false)
+        g.restoreGState()
+
+        // the plane, back and forth over the middle, with a short trail
         var trail: [CGPoint] = [], alpha: [CGFloat] = []
         for k in 0..<14 {
             let tt = s.t - Double(k) * 0.09
@@ -1048,24 +1120,30 @@ extension TwoCitiesArt {
         let p = routePoint(L.centre, planeS(s.t)), q = routePoint(L.centre, planeS(s.t + 0.25))
         let heading = hypot(q.x - p.x, q.y - p.y) < 0.01 ? (sin(Double.pi * s.t / crossing) >= 0 ? 0 : .pi) : atan2(q.y - p.y, q.x - p.x)
         drawPlane(at: p, heading: heading, scale: 1.25)
+    }
 
-        // how far apart, under the route
-        let small = NSFont.systemFont(ofSize: 8.5, weight: .semibold)
-        let label = NSAttributedString(string: "\(TwoCities.apartLabel(at: s.date))  ·  \(TwoCities.distanceLabel)", attributes: [
-            .font: small, .foregroundColor: NSColor.white.withAlphaComponent(0.88)])
-        let lw = label.size().width
-        drawText(label, at: CGPoint(x: (L.centre.midX - lw / 2).rounded(), y: 15.6))
+    /// A layer drawn once into an image at the bar's pixel scale (top-down inside), to be blitted every frame.
+    static func layerImage(_ s: TwoCitiesState, width w: CGFloat, scale k: CGFloat, layers: Set<Layer>) -> CGImage? {
+        let pw = Int((w * k).rounded(.up)), ph = Int((height * k).rounded(.up))
+        guard pw > 0, ph > 0, let ctx = CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.translateBy(x: 0, y: CGFloat(ph))
+        ctx.scaleBy(x: k, y: -k)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
+        drawTwoCities(s, in: NSRect(x: 0, y: 0, width: w, height: height), layers: layers)
+        NSGraphicsContext.restoreGraphicsState()
+        return ctx.makeImage()
+    }
 
-        // the clocks and the words, at the outer ends
-        let localDays = cities.map { TwoCities.day(s.date, in: $0.zone) }
-        let differ = localDays[0] != localDays[1]
-        for i in 0..<2 {
-            drawBlock(city: i, in: L.blocks[i], clockSize: L.clockSize, date: s.date, light: lights[i],
-                      day: differ ? localDays[i] : nil, weather: s.weather[i], details: s.details[i])
-        }
-
-        // the way back
-        GameMenuArt.drawBack(in: NSRect(x: 0, y: 0, width: backWidth, height: height))
+    /// Blits a layer image into the (top-down) bar at `b`.
+    static func drawLayerImage(_ img: CGImage, in b: NSRect) {
+        guard let g = NSGraphicsContext.current?.cgContext else { return }
+        g.saveGState()
+        g.translateBy(x: b.minX, y: b.minY + height)
+        g.scaleBy(x: 1, y: -1)
+        g.interpolationQuality = .none
+        g.draw(img, in: CGRect(x: 0, y: 0, width: b.width, height: height))
         g.restoreGState()
     }
 
@@ -1153,6 +1231,12 @@ final class TwoCitiesView: NSButton, BarGame {
     var isTicking: Bool { timer != nil }
 
     private var timer: Timer?
+    /// The sky and the minute's still layer as images (key, pixel scale), redrawn when the minute, a tap, the weather or
+    /// the width changes.
+    private var cache: (key: String, scale: CGFloat, sky: CGImage, still: CGImage)?
+    /// Turn the images off (the preview compares a cached frame with a full drawing).
+    var cachesLayers = true
+    private(set) var layerRedraws = 0
     private var openedAt: CFTimeInterval = 0
     private var lastMinute = -1
     private var toldNoPosition = false
@@ -1283,6 +1367,24 @@ final class TwoCitiesView: NSButton, BarGame {
             cg.scaleBy(x: 1, y: -1)
             NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: true)
         }
-        TwoCitiesArt.drawTwoCities(shown, in: bounds)
+        let s = shown
+        guard cachesLayers, let g = NSGraphicsContext.current?.cgContext else { TwoCitiesArt.drawTwoCities(s, in: bounds); return }
+        let ctm = g.ctm
+        let scale = min(4, max(1, (hypot(ctm.a, ctm.b) * 2).rounded() / 2))
+        let key = TwoCitiesArt.stillKey(s, width: bounds.width)
+        if cache?.key != key || cache?.scale != scale {
+            if let sky = TwoCitiesArt.layerImage(s, width: bounds.width, scale: scale, layers: [.sky]),
+               let still = TwoCitiesArt.layerImage(s, width: bounds.width, scale: scale, layers: [.still]) {
+                cache = (key, scale, sky, still)
+                layerRedraws += 1
+            } else {
+                cache = nil
+            }
+        }
+        guard let c = cache else { TwoCitiesArt.drawTwoCities(s, in: bounds); return }
+        TwoCitiesArt.drawLayerImage(c.sky, in: bounds)
+        TwoCitiesArt.drawTwoCities(s, in: bounds, layers: [.stars])
+        TwoCitiesArt.drawLayerImage(c.still, in: bounds)
+        TwoCitiesArt.drawTwoCities(s, in: bounds, layers: [.moving])
     }
 }
