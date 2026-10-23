@@ -191,6 +191,10 @@ do {
     let gid = g.stationPie!.id
     for k in 0..<3 { g.tap(x: g.layout.stationX, at: 1 + Double(k) * 0.3) }
     check("taps stretch it too: three of them", g.pie(gid)!.stretch == 1)
+    for k in 0..<2 { g.tap(x: g.layout.bowlX[0], at: 2 + Double(k) * 0.3) }
+    let tapped = E.topping(g.pie(gid)!, for: .zaatar)
+    check("two taps on a bowl sprinkle its middle: a za'atar manousheh to serve, but no topping star (the edges want a drag)",
+          E.kind(g.pie(gid)!) == .order(.zaatar) && !tapped.star && tapped.good >= 5, "(\(tapped.good) of 12 strips well covered)")
     // a drag far from the dough does not stretch it
     let h = E(width: 988); h.autoCustomers = false; h.start(at: 0); h.advance(to: 1)
     h.begin(1, x: h.layout.station.minX - 1, at: 1); h.move(1, x: h.layout.station.minX + 1, at: 1.1); h.end(1, x: h.layout.station.minX + 1, at: 1.2)
@@ -276,6 +280,12 @@ do {
     let s = e.stationPie!.id
     e.begin(2, x: L0.stationX, at: 5); e.move(2, x: L0.slots[0], at: 5.2); e.end(2, x: L0.slots[0], at: 5.22)
     check("with the oven full it comes back to the slab ('the oven is full')", e.pie(s)?.place == .station && e.popups.contains { $0.kind == .ovenFull })
+    // the system takes a touch: it goes back
+    let cx = E(width: 988); cx.autoCustomers = false; cx.start(at: 0); cx.advance(to: 1); cx.debugClearStation()
+    cx.addCustomer(order: .lahm, at: 1, look: 2)
+    let cl = cx.debugPie(.oven(1), cover: [.lahm: full], bake: 0.6)
+    cx.begin(5, x: cx.layout.slots[1], at: 2); cx.move(5, x: cx.layout.street.minX + 20, at: 2.3); cx.end(5, x: cx.layout.street.minX + 20, at: 2.31, cancelled: true)
+    check("a touch the system cancels mid-drag: the manousheh goes back into its place, nobody is served", cx.pie(cl)?.place == .oven(1) && cx.served == 0)
     // a tap slides it into the first free place
     let t2 = E(width: 988); t2.autoCustomers = false; t2.start(at: 0); t2.advance(to: 1)
     let b = t2.debugSetStation(stretch: 1, cover: [.zaatar: full])
@@ -608,8 +618,8 @@ do {
     r.tap(L0.slots[0])
     let onPass: Bool = { if case .pass = r.e.pie(id)!.place { return true }; return false }()
     if case .pass(let s) = r.e.pie(id)!.place { r.tap(L0.passSlots[s]) }
-    check("TAPS ALONE (the release, no touches): stretch x3, sprinkle x2, into the oven, out onto the pass, served",
-          inOven == .oven(0) && onPass && r.e.served == 1 && r.e.score >= 2, "(★ \(r.e.score))")
+    check("TAPS ALONE (the release, no touches): stretch x3, sprinkle x2, into the oven, out onto the pass, served (2 stars: perfect, but the edges bare)",
+          inOven == .oven(0) && onPass && r.e.served == 1 && r.e.score == 2, "(★ \(r.e.score))")
     check("the log says so once: release-only input", r.logs.filter { $0 == "manakish: release-only input (taps, no touches)" }.count == 1)
 }
 do {
@@ -622,8 +632,14 @@ do {
     r.run(1)
     r.e.debugClearStation()
     let p = r.e.debugPie(.oven(0), cover: [.zaatar: full])
-    let bakeAt = r.e.bake(r.e.pie(p)!, at: r.e.now)
+    // a finger is carrying it out toward the street when the bar is put away
+    v.touchDown([(x: r.e.layout.slots[0], id: AnyHashable(900))])
+    r.clock += 0.1
+    v.touchMove([(x: r.e.layout.street.minX + 20, id: AnyHashable(900))])
+    let bakeAt = r.e.bake(r.e.pie(p)!, at: v.gameClock())
     v.paused = true
+    check("put away mid-drag: what she was carrying goes back where it came from (into the oven), not to a customer",
+          r.e.pie(p)?.place == .oven(0) && r.e.served == 0)
     check("paused mid-day: no timer at all, logged", v.frameInterval == nil && r.logs.last?.hasPrefix("manakish: paused mid-day") == true)
     r.clock += 600
     r.run(5)
@@ -633,6 +649,9 @@ do {
     let drawn = v.framesDrawn
     check("back on screen: 'Paused, tap to carry on', still no timer (it waits for her)", r.e.held && v.frameInterval == nil && drawn == v.framesDrawn)
     r.clock += 30
+    let exitsBefore = r.exits
+    r.tap(12)
+    check("while it waits to carry on, the ‹ still takes her back", r.exits == exitsBefore + 1 && r.e.held)
     r.tap(400)
     check("a tap carries on: 60 fps again, from exactly where it was", !r.e.held && v.frameInterval.map { abs($0 - 1.0 / 60) < 1e-9 } == true
           && r.e.pie(p).map { abs(r.e.bake($0, at: v.gameClock()) - bakeAt) < 1e-6 } == true && r.logs.contains("manakish: carried on after a pause"))
@@ -945,13 +964,14 @@ let scenes: [Scene] = [
     },
     Scene(name: "walked out: Yalla bye! (a mistake too)") { w in
         let e = day(w)
-        e.addCustomer(order: .nosNos, at: 70, look: 4, patience: 30.4); e.addCustomer(order: .zaatar, at: 92, look: 5)
+        e.addCustomer(order: .nosNos, at: 70, look: 4, patience: 100.5 - 70 - Double((e.layout.width + 12 - e.layout.queue[0]) / E.walkIn))
+        e.addCustomer(order: .zaatar, at: 92, look: 5)
         e.advance(to: 100.9)
         return e
     },
     Scene(name: "nobody ordered it: the street cat takes it (miaw)") { w in
         let e = day(w)
-        e.debugPie(.pass(0), cover: [.kishk: full, .zaatar: full], bake: 0.6, at: 70)
+        e.debugPie(.pass(0), cover: [.kishk: full, .zaatar: full], bake: 0.6, at: 82.2)
         e.advance(to: 100.9)
         return e
     },
@@ -1194,8 +1214,29 @@ do {
         ManakishArt.drawsFromCache = true
         worst = max(worst, meanDiff(cached, vector))
     }
-    check("at 2x, a frame from the cached furn matches the same frame drawn all in vectors (as sharp)", worst < 0.3,
-          String(format: "(worst mean difference %.4f / 255)", worst))
+    check("at 2x, a frame from the cached furn and pictures (manakish, people, tickets, bowls) matches the same frame drawn all in vectors",
+          worst < 0.3, String(format: "(worst mean difference %.4f / 255)", worst))
+    // the pictures of things, made through a 1x context, are 2x too
+    ManakishArt.forgetSprites()
+    _ = renderAt(scenes[5].make(988), width: 988, scale: 1)
+    let sp = ManakishArt.sprites.values
+    check("through a 1x context every picture of a thing (a manousheh, a person, a ticket, a bowl) is made at 2 px per pt",
+          !sp.isEmpty && sp.allSatisfy { $0.scale == 2 && CGFloat($0.image.width) >= $0.rect.width * 2 && CGFloat($0.image.height) >= $0.rect.height * 2 },
+          "(\(sp.count) pictures, e.g. \(sp.first.map { "\(Int($0.rect.width)) x \(Int($0.rect.height)) pt -> \($0.image.width) x \($0.image.height) px" } ?? "-"))")
+    // and they stay few over a long day drawn at 60 fps
+    ManakishArt.forgetSprites()
+    let made0 = ManakishArt.spritesMade
+    let long = Session(seed: 77, width: 988, player: .human)
+    var most = 0, frames = 0
+    long.each = { e in
+        frames += 1
+        if frames % 2 == 0 { _ = render(e, width: 988); most = max(most, ManakishArt.sprites.count) }
+    }
+    _ = long.play(seconds: 240)
+    let made = ManakishArt.spritesMade - made0
+    check("over a 4-minute day drawn at 30 fps, the pictures kept never pass 240 (\(most) at most); \(made) made, about \(made * 30 / max(1, frames / 2)) a second",
+          most <= ManakishArt.spriteLimit && made > 0)
+    ManakishArt.forgetSprites()
     ManakishArt.forgetCache()
 }
 

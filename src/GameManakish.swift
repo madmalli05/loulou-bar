@@ -247,7 +247,7 @@ final class ManakishEngine {
     }
 
     struct Popup: Equatable {
-        enum Kind: Equatable { case none, yalla, stars(Int), raw, notMine, burnt, walkedOut, miaw, ovenFull }
+        enum Kind: Equatable { case none, yalla, stars(Int), raw, notMine, burnt, walkedOut, miaw, ovenFull, stretchFirst }
         let kind: Kind
         let at: Double
         let x: CGFloat
@@ -310,6 +310,8 @@ final class ManakishEngine {
     /// Stretching: this much finger travel across the dough (in widths of a flat one) makes it flat; a tap does a third.
     static let stretchTravel = 2.4
     static let stretchTap = 0.34
+    /// A tap on a bowl sprinkles the middle +-30% of the dough once.
+    static let tapSpread = 0.3
     /// The topping: one pass of the bowl over a strip lays this much there (half of a good covering), spread over
     /// +-1.25 strips around the finger, plus a little for every second the bowl hovers in place.
     static let dose = 0.5
@@ -825,8 +827,8 @@ final class ManakishEngine {
     func begin(_ key: Int, x: CGFloat, at t: Double) {
         advance(to: t)
         var h = Hold(grab: .ignore, startX: x, lastX: x, startT: t, lastT: t)
-        if held { h.grab = .carryOn }
-        else if x < L.backWidth { h.grab = .back }
+        if x < L.backWidth { h.grab = .back }
+        else if held { h.grab = .carryOn }
         else if phase != .playing { h.grab = .start }
         else {
             switch layout.zone(at: x) {
@@ -865,6 +867,10 @@ final class ManakishEngine {
             case .stretch(let id): stretch(id, from: x0, to: x, at: t)
             case .bowl(let top):
                 if sprinkle(top, from: x0, to: x, dwell: 0, at: t) { h.sprinkledAt = t }
+                else if let p = stationPie, p.place == .station, p.stretch < 1, abs(x - layout.stationX) < doughWidth(p.stretch) / 2 + 4,
+                        !popups.contains(where: { $0.kind == .stretchFirst && t - $0.at < 2.5 }) {
+                    popups.append(Popup(kind: .stretchFirst, at: t, x: layout.stationX))
+                }
             case .pie(let id):
                 if let i = index(id), case .held = pies[i].place {
                     pies[i].heldX = clampHeld(x - h.offset, origin: pies[i].origin)
@@ -877,7 +883,7 @@ final class ManakishEngine {
         holds[key] = h
     }
 
-    /// A finger lifted (x: where, if known). `cancelled`: the system took the touch: a drag still lands, a tap does not act.
+    /// A finger lifted (x: where, if known). `cancelled`: the system took the touch: nothing acts, a held manousheh goes back.
     func end(_ key: Int, x: CGFloat?, at t: Double, cancelled: Bool = false) {
         if let x { move(key, x: x, at: t) } else { advance(to: t) }
         guard let h = holds.removeValue(forKey: key) else { return }
@@ -894,12 +900,14 @@ final class ManakishEngine {
             if tap, phase == .playing, let p = pie(id), abs(h.startX - layout.stationX) <= max(doughWidth(p.stretch), 18) / 2 + 8 { stretchTap(id, at: t) }
         case .bowl(let top):
             if tap, phase == .playing, let p = stationPie, p.place == .station, p.stretch >= 1 {
-                let c = layout.stationX, r = layout.pieD / 2 + 4
+                // a tap sprinkles the middle of it: enough to serve, but the edges want a drag (the topping star)
+                let c = layout.stationX, r = layout.pieD * CGFloat(Self.tapSpread)
                 _ = sprinkle(top, from: c - r, to: c + r, dwell: 0, at: t)
             }
             bowlHome[top] = (h.lastX, t)
         case .pie(let id):
-            if phase == .playing { drop(id, key: key, tap: tap, at: t) }
+            // the system took the touch: it goes back where it came from
+            if phase == .playing { if cancelled { dropBack(id, key: key, at: t) } else { drop(id, key: key, tap: tap, at: t) } }
         case .ignore, .street: break
         }
     }
@@ -913,7 +921,7 @@ final class ManakishEngine {
         end(key, x: x, at: t)
     }
 
-    /// Every finger let go at once (the view was put away): what is held lands where it would.
+    /// Every finger let go at once (the view was put away): what is held goes back where it came from.
     func cancelAll(at t: Double) {
         for k in Array(holds.keys) { end(k, x: nil, at: t, cancelled: true) }
     }
@@ -1312,10 +1320,10 @@ enum ManakishArt {
     /// Each topping: its wash, its specks (dark, light), and its bits (a third colour: sesame, pine nuts, tomato).
     static func toppingColors(_ t: E.Topping) -> (wash: NSColor, dark: NSColor, light: NSColor, bit: NSColor) {
         switch t {
-        case .zaatar: return (rgb(0.42, 0.44, 0.15), rgb(0.22, 0.25, 0.07), rgb(0.60, 0.60, 0.25), rgb(0.98, 0.93, 0.76))
+        case .zaatar: return (rgb(0.46, 0.50, 0.16), rgb(0.22, 0.26, 0.07), rgb(0.64, 0.66, 0.26), rgb(0.98, 0.93, 0.76))
         case .jebneh: return (rgb(0.99, 0.97, 0.90), rgb(0.90, 0.88, 0.80), rgb(1.00, 1.00, 0.97), rgb(0.96, 0.93, 0.84))
-        case .lahm:   return (rgb(0.66, 0.24, 0.14), rgb(0.42, 0.12, 0.07), rgb(0.84, 0.30, 0.18), rgb(0.99, 0.93, 0.76))
-        case .kishk:  return (rgb(0.88, 0.58, 0.30), rgb(0.70, 0.40, 0.18), rgb(0.95, 0.72, 0.42), rgb(0.42, 0.62, 0.24))
+        case .lahm:   return (rgb(0.78, 0.30, 0.20), rgb(0.46, 0.12, 0.07), rgb(0.92, 0.36, 0.22), rgb(0.99, 0.93, 0.76))
+        case .kishk:  return (rgb(0.94, 0.68, 0.40), rgb(0.74, 0.42, 0.18), rgb(0.98, 0.80, 0.52), rgb(0.42, 0.62, 0.24))
         }
     }
 
@@ -1326,7 +1334,7 @@ enum ManakishArt {
     private static let fireGlow = gradient([rgb(1, 0.62, 0.22, 0.55), rgb(1, 0.45, 0.12, 0.18), rgb(1, 0.4, 0.1, 0)], [0, 0.45, 1])
     private static let emberGlow = gradient([rgb(1, 0.55, 0.15, 0.9), rgb(1, 0.3, 0.05, 0)], [0, 1])
     private static let goldGlow = gradient([rgb(1, 0.9, 0.45, 0.85), rgb(1, 0.85, 0.4, 0)], [0, 1])
-    private static let smokeGrad = gradient([rgb(0.45, 0.42, 0.42, 0.55), rgb(0.4, 0.38, 0.38, 0)], [0, 1])
+    private static let smokeGrad = gradient([rgb(0.82, 0.80, 0.78, 0.62), rgb(0.7, 0.68, 0.66, 0)], [0, 1])
 
     static func rounded(_ size: CGFloat, _ weight: NSFont.Weight) -> NSFont {
         let base = NSFont.systemFont(ofSize: size, weight: weight)
@@ -1865,24 +1873,24 @@ enum ManakishArt {
         let box = NSBezierPath(roundedRect: r, xRadius: 1.2, yRadius: 1.2)
         solid(box, woodLight, wood, line: 0.55)
         round(r.insetBy(dx: 1.1, dy: 1.0), 0.8, rgb(0.86, 0.80, 0.68))     // floured inside
+        // the cloth, folded back over the box's far edge
+        let cloth = NSBezierPath()
+        cloth.move(to: CGPoint(x: r.minX - 0.6, y: r.minY - 1.0))
+        cloth.line(to: CGPoint(x: r.maxX + 0.6, y: r.minY - 1.0))
+        cloth.line(to: CGPoint(x: r.maxX + 0.4, y: r.minY + 1.4))
+        var x = r.maxX
+        var k = 0
+        while x > r.minX { let nx = max(r.minX - 0.4, x - 5); cloth.curve(to: CGPoint(x: nx, y: r.minY + 1.4), controlPoint1: CGPoint(x: x - 1.5, y: r.minY + 2.6 + CGFloat(k % 2) * 0.3), controlPoint2: CGPoint(x: nx + 1.5, y: r.minY + 2.6)); x = nx; k += 1 }
+        cloth.close()
+        solid(cloth, rgb(0.95, 0.93, 0.88), rgb(0.82, 0.80, 0.76), line: 0.45)
+        fill(NSRect(x: r.minX - 0.4, y: r.minY - 0.1, width: r.width + 0.8, height: 0.45), rgb(0.80, 0.20, 0.18, 0.85))
+        // the proving balls
         let n = max(2, Int((r.width - 3) / 8.5))
         let step = (r.width - 3) / CGFloat(n)
         for i in 0..<n {
-            let c = CGPoint(x: r.minX + 1.5 + step * (CGFloat(i) + 0.5), y: r.midY + 0.6)
-            drawBall(at: c, w: min(8.4, step + 0.4), h: 5.6, seed: i)
+            let c = CGPoint(x: r.minX + 1.5 + step * (CGFloat(i) + 0.5), y: r.midY + 1.2)
+            drawBall(at: c, w: min(8.4, step + 0.4), h: 5.8, seed: i)
         }
-        // the cloth draped over the back half
-        let cloth = NSBezierPath()
-        cloth.move(to: CGPoint(x: r.minX - 0.8, y: r.minY - 0.8))
-        cloth.line(to: CGPoint(x: r.maxX + 0.8, y: r.minY - 0.8))
-        cloth.line(to: CGPoint(x: r.maxX + 0.5, y: r.minY + 3.6))
-        var x = r.maxX
-        var k = 0
-        while x > r.minX { let nx = max(r.minX - 0.5, x - 5); cloth.curve(to: CGPoint(x: nx, y: r.minY + 3.6), controlPoint1: CGPoint(x: x - 1.5, y: r.minY + 5.2 + CGFloat(k % 2) * 0.4), controlPoint2: CGPoint(x: nx + 1.5, y: r.minY + 5.2)); x = nx; k += 1 }
-        cloth.close()
-        solid(cloth, rgb(0.95, 0.93, 0.88), rgb(0.80, 0.78, 0.74), line: 0.5)
-        // its red stripes
-        for d in [1.2, 2.4] as [CGFloat] { fill(NSRect(x: r.minX - 0.5, y: r.minY + d, width: r.width + 1, height: 0.45), rgb(0.80, 0.20, 0.18, 0.85)) }
     }
 
     static func drawBall(at c: CGPoint, w: CGFloat, h: CGFloat, seed: Int) {
@@ -2121,14 +2129,6 @@ enum ManakishArt {
         fill(NSRect(x: x0, y: pv.minY, width: x1 - x0, height: 0.5), rgb(0.35, 0.32, 0.32, 0.7))
         // a street lamp, a ficus in a pot and a parked scooter, where there is room past the queue
         let free0 = (L0.queue.last ?? x0) + 18
-        if x1 - free0 > 30 {
-            let lx = free0 + 6
-            fill(NSRect(x: lx - 0.6, y: 6.5, width: 1.2, height: 23.6 - 6.5), rgb(0.20, 0.22, 0.25))
-            let arm = NSBezierPath(); arm.move(to: CGPoint(x: lx, y: 7)); arm.curve(to: CGPoint(x: lx - 5.5, y: 6.4), controlPoint1: CGPoint(x: lx, y: 4.4), controlPoint2: CGPoint(x: lx - 4, y: 4.4))
-            arm.lineWidth = 0.9; rgb(0.20, 0.22, 0.25).setStroke(); arm.stroke()
-            let head = NSBezierPath(roundedRect: NSRect(x: lx - 7.6, y: 6.2, width: 4.2, height: 1.6), xRadius: 0.7, yRadius: 0.7)
-            solid(head, rgb(0.26, 0.28, 0.30), line: 0.3)
-        }
         if x1 - free0 > 52 { drawFicus(at: CGPoint(x: free0 + 22, y: 29.4)) }
         if x1 - free0 > 80 { drawVespa(at: CGPoint(x: x1 - 16, y: 29.2)) }
         g.restoreGState()
@@ -2254,10 +2254,17 @@ enum ManakishArt {
 
     /// A topping's colour as it bakes (cheese turns golden, everything darkens, and goes black when it burns).
     static func baked(_ c: NSColor, _ top: E.Topping, _ b: Double) -> NSColor {
-        var c = c
-        if top == .jebneh { c = c.blended(withFraction: smooth((b - 0.30) / 0.45) * 0.55, of: rgb(1.0, 0.80, 0.42)) ?? c }
-        let dark = smooth(b / 0.8) * 0.22 + (b > 0.8 ? CGFloat((b - 0.8) / 0.2) * 0.6 : 0)
-        return c.blended(withFraction: min(dark, 0.85), of: rgb(0.12, 0.07, 0.04)) ?? c
+        let cooked: NSColor
+        switch top {
+        case .zaatar: cooked = rgb(0.30, 0.30, 0.10)
+        case .jebneh: cooked = rgb(1.0, 0.78, 0.40)
+        case .lahm:   cooked = rgb(0.50, 0.16, 0.08)
+        case .kishk:  cooked = rgb(0.80, 0.42, 0.16)
+        }
+        var out = c.blended(withFraction: smooth((b - 0.12) / 0.5) * (top == .jebneh ? 0.62 : 0.5), of: cooked) ?? c
+        let dark = b > 0.7 ? CGFloat((b - 0.7) / 0.3) * 0.75 : 0
+        out = out.blended(withFraction: min(dark, 0.85), of: rgb(0.12, 0.07, 0.04)) ?? out
+        return out
     }
 
     static func drawPie(_ e: E, _ p: E.Pie, at t: Double) {
@@ -2366,11 +2373,11 @@ enum ManakishArt {
                 }
             }
         } else {
-            // the crust's rim, browning first
-            let rim = NSBezierPath(ovalIn: r.insetBy(dx: 0.9, dy: 0.65))
-            rim.lineWidth = 1.3
-            (bakeColor(min(1, b * 1.18 + 0.05)).blended(withFraction: 0.2, of: .black) ?? base).withAlphaComponent(0.55).setStroke()
-            rim.stroke()
+            // the crust all round, browning first; the middle a shade lighter
+            let crust = bakeColor(min(1, b * 1.2 + 0.06))
+            solid(body, crust.blended(withFraction: 0.1, of: .white) ?? crust, crust.blended(withFraction: 0.22, of: rgb(0.35, 0.18, 0.08)) ?? crust, line: 0)
+            let mid = NSBezierPath(ovalIn: r.insetBy(dx: 2.1, dy: 1.25))
+            solid(mid, base.blended(withFraction: 0.18, of: .white) ?? base, base, line: 0)
             // fingertip dimples
             for k in 0..<8 {
                 let dx = (hash(p.id, k, 7) - 0.5) * (w - 9), dy = (hash(p.id, k, 8) - 0.5) * (h - 3.2)
@@ -2403,7 +2410,7 @@ enum ManakishArt {
     static func drawToppings(_ p: E.Pie, x cx: CGFloat, y ey: CGFloat, w: CGFloat, h: CGFloat, bake b: Double) {
         guard let g = NSGraphicsContext.current?.cgContext else { return }
         let n = L.bins
-        let inner = NSRect(x: cx - w / 2 + 1.5, y: ey - h / 2 + 1.0, width: w - 3, height: h - 2)
+        let inner = NSRect(x: cx - w / 2 + 2.4, y: ey - h / 2 + 1.4, width: w - 4.8, height: h - 2.8)
         guard inner.width > 2, inner.height > 1 else { return }
         g.saveGState()
         NSBezierPath(ovalIn: inner).addClip()
@@ -2438,7 +2445,7 @@ enum ManakishArt {
                     case .jebneh:
                         let s = 0.7 + hash(p.id, i, k + 80) * 0.45
                         light.addEllipse(in: CGRect(x: x - s, y: y - s * 0.7, width: 2 * s, height: 1.4 * s))
-                        if b > 0.45 && k % 2 == 0 { dark.addEllipse(in: CGRect(x: x - 0.35, y: y - 0.25, width: 0.7, height: 0.5)) }
+                        if b > 0.38 && k % 2 == 0 { bits.addEllipse(in: CGRect(x: x - 0.4, y: y - 0.3, width: 0.8, height: 0.6)) }
                     case .lahm:
                         (k % 3 == 2 ? light : dark).addEllipse(in: CGRect(x: x - 0.55, y: y - 0.42, width: 1.1, height: 0.84))
                         if k % 4 == 1 { bits.addEllipse(in: CGRect(x: x + 0.6, y: y - 0.2, width: 0.62, height: 0.4)) }
@@ -2448,19 +2455,26 @@ enum ManakishArt {
                     }
                 }
                 if a[i] > E.goodTo {
-                    // too much: a heap
+                    // too much: it heaps up
                     let x = cx - w / 2 + (CGFloat(i) + 0.5) * bw
-                    let s = min(1.8, 0.9 + CGFloat(a[i] - E.goodTo) * 0.6)
-                    lumps.addEllipse(in: CGRect(x: x - s, y: ey - s * 0.55, width: 2 * s, height: 1.3 * s))
+                    let s = min(2.2, 1.2 + CGFloat(a[i] - E.goodTo) * 0.7)
+                    for (dx, dy) in [(-0.9, 0.5), (0.9, 0.4), (0, -0.4)] as [(CGFloat, CGFloat)] {
+                        lumps.addEllipse(in: CGRect(x: x + dx * s * 0.6 - s * 0.7, y: ey + dy * s * 0.5 - s * 0.5, width: 1.4 * s, height: 1.0 * s))
+                    }
                 }
             }
-            let lumpColor = baked(cols.dark, top, b).blended(withFraction: 0.25, of: .black) ?? cols.dark
-            for (path, color) in [(dark, baked(cols.dark, top, b)), (light, baked(cols.light, top, b)), (bits, baked(cols.bit, top, b)), (lumps, lumpColor)] {
+            let lumpColor = baked(cols.light, top, b)
+            let bitColor = top == .jebneh ? rgb(0.80, 0.50, 0.22).blended(withFraction: b > 0.75 ? CGFloat((b - 0.75) * 2) : 0, of: rgb(0.3, 0.15, 0.06)) ?? cols.bit : baked(cols.bit, top, b)
+            for (path, color) in [(dark, baked(cols.dark, top, b)), (light, baked(cols.light, top, b)), (bits, bitColor), (lumps, lumpColor)] {
                 guard !path.isEmpty else { continue }
                 g.addPath(path); g.setFillColor(color.cgColor); g.fillPath()
             }
             if !lumps.isEmpty {
-                g.addPath(lumps); g.setStrokeColor(ink.withAlphaComponent(0.5).cgColor); g.setLineWidth(0.3); g.strokePath()
+                g.addPath(lumps); g.setStrokeColor(baked(cols.dark, top, b).blended(withFraction: 0.4, of: .black)!.cgColor); g.setLineWidth(0.4); g.strokePath()
+                // a glint on each heap
+                g.saveGState(); g.addPath(lumps); g.clip()
+                g.translateBy(x: -0.4, y: -0.45); g.addPath(lumps); g.setFillColor(rgb(1, 1, 1, 0.22).cgColor); g.fillPath()
+                g.restoreGState()
             }
         }
         // the oil's sheen
@@ -2972,9 +2986,12 @@ extension ManakishArt {
             if p.arms == .holding && s > 0 { drawParcel(at: hand, topping: p.parcel) }
         }
         if p.arms == .crossed {
-            let bar = NSBezierPath(roundedRect: NSRect(x: -4.9, y: top + 4.2, width: 9.8, height: 2.5), xRadius: 1.25, yRadius: 1.25)
-            solid(bar, sleeve.blended(withFraction: 0.08, of: .white) ?? sleeve, line: 0.6)
-            for s in [CGFloat(-1), 1] { solid(dot(CGPoint(x: s * 3.3, y: top + 5.45), 1.1), lk.skin, line: 0.45) }
+            // upper arms down the sides, the forearms crossed over the chest, hands tucked at the elbows
+            for s in [CGFloat(-1), 1] { limb(CGPoint(x: s * 4.4, y: top + 1.5), CGPoint(x: s * 4.6, y: top + 5.6), width: 2.3, fill: sleeve) }
+            limb(CGPoint(x: -4.5, y: top + 5.8), CGPoint(x: 3.2, y: top + 4.4), width: 2.2, fill: sleeve)
+            solid(dot(CGPoint(x: 3.7, y: top + 4.3), 1.05), lk.skin, line: 0.45)
+            limb(CGPoint(x: 4.5, y: top + 5.8), CGPoint(x: -3.2, y: top + 4.6), width: 2.2, fill: sleeve.blended(withFraction: 0.08, of: .white) ?? sleeve)
+            solid(dot(CGPoint(x: -3.7, y: top + 4.5), 1.05), lk.skin, line: 0.45)
         }
 
         // the head
@@ -3026,8 +3043,17 @@ extension ManakishArt {
         case 5: hairCap(head, cy: cy, color: lk.hair, low: 0.2)
         case 6: hairCap(head, cy: cy, color: lk.hair, low: -0.9)
         case 7:
-            oval(NSRect(x: -5.1, y: cy - 1.2, width: 2.8, height: 4.0), lk.hair)
+            // bald on top, white hair round the back and over the ears
+            NSGraphicsContext.saveGraphicsState()
+            head.addClip()
+            let ring = NSBezierPath()
+            ring.move(to: CGPoint(x: -5.2, y: cy - 1.6))
+            ring.curve(to: CGPoint(x: -3.4, y: cy + 3.2), controlPoint1: CGPoint(x: -4.2, y: cy - 0.6), controlPoint2: CGPoint(x: -3.6, y: cy + 1.4))
+            ring.line(to: CGPoint(x: -5.6, y: cy + 4.0)); ring.close()
+            solid(ring, lk.hair, rgb(0.82, 0.82, 0.84), line: 0)
+            NSGraphicsContext.restoreGraphicsState()
             oval(NSRect(x: -2.2, y: cy - 4.0, width: 3.0, height: 1.0), rgb(1, 1, 1, 0.45))
+            for s in [CGFloat(-1), 1] { line(CGPoint(x: s * 1.9 + 0.45 - 0.9, y: cy - 0.35), CGPoint(x: s * 1.9 + 0.45 + 0.9, y: cy - 0.35), rgb(0.9, 0.9, 0.9), 0.7) }
         default: break
         }
         drawFace(p, cy: cy, dx: 0.45)
@@ -3061,11 +3087,16 @@ extension ManakishArt {
     }
 
     private static func moustache(cy: CGFloat, color: NSColor) {
+        // a thick moustache under the nose, its ends turned down, above the mouth
         let m = NSBezierPath()
-        m.move(to: CGPoint(x: -1.4, y: cy + 2.9))
-        m.curve(to: CGPoint(x: 2.4, y: cy + 2.9), controlPoint1: CGPoint(x: -0.4, y: cy + 1.6), controlPoint2: CGPoint(x: 1.4, y: cy + 1.6))
-        m.curve(to: CGPoint(x: -1.4, y: cy + 2.9), controlPoint1: CGPoint(x: 1.2, y: cy + 2.5), controlPoint2: CGPoint(x: -0.2, y: cy + 2.5))
-        solid(m, color, line: 0.35)
+        let y = cy + 2.45
+        m.move(to: CGPoint(x: -1.5, y: y + 0.7))
+        m.curve(to: CGPoint(x: 0.45, y: y - 0.35), controlPoint1: CGPoint(x: -1.2, y: y - 0.2), controlPoint2: CGPoint(x: -0.4, y: y - 0.45))
+        m.curve(to: CGPoint(x: 2.4, y: y + 0.7), controlPoint1: CGPoint(x: 1.3, y: y - 0.45), controlPoint2: CGPoint(x: 2.1, y: y - 0.2))
+        m.curve(to: CGPoint(x: 0.45, y: y + 0.25), controlPoint1: CGPoint(x: 1.8, y: y + 0.45), controlPoint2: CGPoint(x: 1.1, y: y + 0.25))
+        m.curve(to: CGPoint(x: -1.5, y: y + 0.7), controlPoint1: CGPoint(x: -0.2, y: y + 0.25), controlPoint2: CGPoint(x: -0.9, y: y + 0.45))
+        m.close()
+        solid(m, color, line: 0.3)
     }
 
     private static func glasses(cy: CGFloat, dx: CGFloat) {
@@ -3273,6 +3304,7 @@ extension ManakishArt {
                 outlined("miaw ♥", font: rounded(5.5, .bold), color: rgb(1, 0.8, 0.85, fade), edge: ink.withAlphaComponent(0.8 * fade), x: p.x, midY: 19 - CGFloat(a) * 3, align: 0.5)
             }
         case .ovenFull: bubble("the oven is full", at: CGPoint(x: p.x, y: 7), age: a, life: 1.2)
+        case .stretchFirst: bubble("stretch it first ↔", at: CGPoint(x: p.x, y: 8), age: a, life: 1.4)
         case .none: break
         }
     }
@@ -3296,16 +3328,25 @@ extension ManakishArt {
             let working = e.holds.values.contains { if case .stretch = $0.grab { return true }; if case .bowl = $0.grab { return true }; return false }
             if working { return nil }
             if s.stretch < 1 { return wanted.contains(.stretch) ? (.stretch, L0.stationX) : nil }
-            if E.kind(s) == .plain { return wanted.contains(.top) ? (.top, (L0.bowlX[1] + L0.bowlX[2]) / 2) : nil }
+            if E.kind(s) == .plain { return wanted.contains(.top) ? (.top, L0.mouth.minX + 70) : nil }
             if wanted.contains(.oven), L0.slots.indices.contains(where: { e.ovenPie($0) == nil }) { return (.oven, L0.station.maxX) }
         }
         return nil
     }
 
-    static func hintText(_ h: ManakishHint) -> String {
+    static func hintText(_ h: ManakishHint, _ e: E) -> String {
         switch h {
         case .stretch: return "↔ drag across the dough to stretch it"
-        case .top: return "drag a bowl over the dough →"
+        case .top:
+            // the oldest order on the board, by name
+            switch e.waiting.first?.order {
+            case .zaatar?: return "← drag the za'atar bowl over the dough"
+            case .jebneh?: return "← drag the cheese bowl over the dough"
+            case .lahm?: return "← drag the lahm bi ajeen bowl over the dough"
+            case .kishk?: return "← drag the kishk bowl over the dough"
+            case .nosNos?: return "← half-half: za'atar on one half, cheese on the other"
+            case nil: return "← drag a bowl over the dough"
+            }
         case .oven: return "now slide it into the oven →"
         case .out: return "golden! drag it out"
         case .serve: return "→ slide it to the customer"
@@ -3314,7 +3355,7 @@ extension ManakishArt {
 
     static func drawHints(_ e: E, _ wanted: Set<ManakishHint>, t: Double) {
         guard let (h, x) = hint(e, wanted) else { return }
-        let s = hintText(h)
+        let s = hintText(h, e)
         let w = width(s, hintFont) + 10
         let W = e.layout.width
         let cx = min(max(x, L.backWidth + 4 + w / 2), W - 4 - w / 2)
