@@ -1364,7 +1364,7 @@ enum GermSmashArt {
         drawMug(at: CGPoint(x: x + 12, y: 27.5), mood: fresh ? .excited : (a < 1.2 ? .wince : .sleepy), lift: hop)
         x += mugW
         text(headline, font: bigFont, color: fresh ? gold : NSColor.white.withAlphaComponent(0.92), x: x, midY: 14.5)
-        if fresh {
+        if fresh && a < 2.7 {                               // three rounds of sparkles, then a still picture
             for (i, sx) in [x - 2, x + hw * 0.55, x + hw + 2].enumerated() {
                 let age = CGFloat((a + Double(i) * 0.3).truncatingRemainder(dividingBy: 0.9))
                 MascotArt.drawSparkles(age: age, feet: CGPoint(x: sx, y: 24), scale: 0.55)
@@ -1378,7 +1378,7 @@ enum GermSmashArt {
         if fresh { MascotArt.drawConfetti(confetti(from: CGPoint(x: L.playLeft + max(6, (room - used) / 2) + 12, y: 12), age: a, seed: e.score)) }
         // and once a tap would count: play again
         if e.canRestart {
-            let blink = 0.55 + 0.45 * CGFloat(cos((a - GermSmashEngine.restartDelay) * .pi))
+            let blink = 0.35 + 0.65 * CGFloat(min(1, max(0, (a - GermSmashEngine.restartDelay) / 0.6)))   // fades in, then stays
             text("tap to play again", font: smallFont, color: NSColor.white.withAlphaComponent(blink), x: L.width - 8, midY: 15, align: 1)
         }
     }
@@ -1546,16 +1546,20 @@ final class GermSmashView: NSButton {
 
     // MARK: Clock
 
-    /// 60 fps while a game is moving (and through the game-over burst), a 2 Hz blink once the game-over screen has
-    /// settled, nothing on the title screen, nothing at all while paused.
+    /// 60 fps while a game is moving and while the game-over screen animates (the burst, the sparkles, "tap to play
+    /// again" fading in); once it has settled into a still picture (overSettle), no timer at all; nothing on the title
+    /// screen; nothing while paused.
     private var wantedInterval: TimeInterval? {
         guard !paused else { return nil }
         switch engine.phase {
         case .title: return nil
         case .playing: return 1 / Self.fps
-        case .over: return engine.now - engine.overAt < 2.2 ? 1 / Self.fps : 0.5
+        case .over: return engine.now - engine.overAt < Self.overSettle ? 1 / Self.fps : nil
         }
     }
+    /// The game-over screen is still from here: the new-best sparkles have played three times and "tap to play again"
+    /// has faded in (it no longer pulses: a 2 Hz pulse looked jerky, and a still screen costs nothing).
+    static let overSettle: Double = 3.0
 
     private func updateTimer() {
         let want = wantedInterval

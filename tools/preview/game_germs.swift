@@ -401,8 +401,8 @@ do {
     check("a lost life is a firm haptic", r.haptics.filter { $0 }.count == 3, "(\(r.haptics.filter { $0 }.count) firm)")
     check("the game ended", v.engine.phase == .over)
     let overInterval = v.frameInterval
-    r.run(2.5)
-    check("game over: 60 fps for the burst, then a 2 Hz blink", overInterval.map { abs($0 - 1.0 / 60) < 1e-9 } == true && v.frameInterval == 0.5,
+    r.run(3.5)
+    check("game over: 60 fps while it animates, then a still screen with no timer", overInterval.map { abs($0 - 1.0 / 60) < 1e-9 } == true && v.frameInterval == nil,
           "(\(String(describing: overInterval)) then \(String(describing: v.frameInterval)))")
     check("the log: the start and the end of the game, nothing per frame", r.logs.count == 2 && r.logs[0].hasPrefix("germs: start at 988 pt, 9 dishes")
           && r.logs[1].hasPrefix("germs: game over at"), "\(r.logs)")
