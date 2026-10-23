@@ -52,13 +52,18 @@ func secretWordShow(for word: String) -> String? { nil }
 /// Whether this build has a scene for the moment (a moment without one is never queued: no empty bar, ever).
 func momentAvailable(_ r: MomentRequest) -> Bool {
     switch r {
-    case .plane, .snap, .surge, .fullCharge, .codeBlue, .word, .independence, .birthday, .newYear: return false
+    case .plane: return true
+    case .snap, .surge, .fullCharge, .codeBlue, .word, .independence, .birthday, .newYear: return false
     }
 }
 
 /// The scene for a moment, made the way the app always makes views: its plain init(). Filled in as the scenes land.
 func makeMomentView(_ r: MomentRequest) -> MomentView? {
     switch r {
-    case .plane, .snap, .surge, .fullCharge, .codeBlue, .word, .independence, .birthday, .newYear: return nil
+    case .plane(let message):
+        let v = PlaneNoteScene()
+        v.message = message
+        return v
+    case .snap, .surge, .fullCharge, .codeBlue, .word, .independence, .birthday, .newYear: return nil
     }
 }
