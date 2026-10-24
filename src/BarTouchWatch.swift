@@ -28,6 +28,13 @@ final class BarTouchWatch {
         lastTouch.map { now - $0 } ?? .infinity
     }
 
+    /// When her last few touches ended, for the 🐞 bug mark (BugMark.swift).
+    private(set) var times = TouchTimes()
+
+    /// How long before the 🐞 tap at `tap` her last touches BEFORE it ended, newest first. Not secondsSinceTouch(): the
+    /// tap is itself a touch on the bar, so that always read 0 s at a mark.
+    func touchesBefore(tapAt tap: CFTimeInterval = CACurrentMediaTime()) -> [CFTimeInterval] { times.before(tapAt: tap) }
+
     private var manager: IOHIDManager?
     private var idleTimer: Timer?
     private var lastIdle: Double = 0
@@ -50,8 +57,10 @@ final class BarTouchWatch {
         Log.write("bar touches: listening by \(methods.isEmpty ? "nothing" : methods.joined(separator: ", "))")
     }
 
-    fileprivate func touched(_ how: String) {
-        lastTouch = CACurrentMediaTime()
+    /// A touch was heard (by `how`: hid, mt or idle). Called on the main thread.
+    func touched(_ how: String, at now: CFTimeInterval = CACurrentMediaTime()) {
+        lastTouch = now
+        times.heard(at: now)
         switch how {
         case "hid": hidValues += 1
         case "mt": mtFrames += 1
@@ -189,4 +198,40 @@ final class BarTouchWatch {
 
     /// The probe's summary line (--probe-touches).
     var summary: String { "hid \(hidValues) values, mt \(mtFrames) frames, idle \(idleResets) resets with keyboard and pointer still" }
+}
+
+
+/// The Touch Bar's last few touches, as when each one ended (no position, nothing else). A touch is a run of contact
+/// frames with no gap of `gap` or more between them (MultitouchSupport sends one every few ms while a finger is on the
+/// bar); an idle reset (the fallback) is a touch of its own. Pure: the harness feeds it times (tools/preview/bugmark.swift).
+struct TouchTimes {
+    static let gap: CFTimeInterval = 0.25
+    /// Touches kept: the 🐞 tap and the three before it.
+    static let kept = 4
+    /// The most a mark lists.
+    static let shown = 3
+    /// A touch that ended this close to a mark is the 🐞 tap itself (heard from touch-down on; the scrubber reports the
+    /// tap at touch-up, so its frames are in by then).
+    static let tapSlack: CFTimeInterval = 1
+
+    /// When each of the last `kept` touches ended (the newest: its last frame so far), oldest first.
+    private(set) var ends: [CFTimeInterval] = []
+
+    mutating func heard(at t: CFTimeInterval) {
+        if let last = ends.last, t - last < Self.gap {           // the same touch still (or a frame out of order)
+            ends[ends.count - 1] = max(last, t)
+            return
+        }
+        ends.append(t)
+        if ends.count > Self.kept { ends.removeFirst(ends.count - Self.kept) }
+    }
+
+    /// How long before `tap` the touches before it ended, newest first, at most `shown`. The tap is left out (the newest
+    /// touch, if it ended within tapSlack), so a mark says what she did BEFORE it; if the tap was not heard, every
+    /// touch kept is from before it.
+    func before(tapAt tap: CFTimeInterval) -> [CFTimeInterval] {
+        var e = ends
+        if let last = e.last, tap - last <= Self.tapSlack { e.removeLast() }
+        return Array(e.reversed().prefix(Self.shown).map { max(0, tap - $0) })
+    }
 }

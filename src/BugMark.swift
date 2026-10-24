@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 // ===========================================================================
 // BugMark -- Layal's "something just happened" button.
@@ -49,17 +50,22 @@ struct BugSnapshot {
     var now: Date
     /// The frontmost app's NAME (nothing else about it), if there is one.
     var frontApp: String?
-    /// Seconds since anything touched the Touch Bar (nil: no touch heard since launch).
-    var sinceBarTouch: TimeInterval?
-    /// Seconds since any input at all (the HID system's idle time; nil if it could not be read).
-    var hidIdle: TimeInterval?
+    /// How long ago her last touches on the Touch Bar BEFORE the 🐞 tap ended, newest first (BarTouchWatch.touchesBefore;
+    /// the tap itself is a touch, so "since the last touch" would always be 0). Empty: none heard; nil: not listening.
+    var barTouchesBefore: [TimeInterval]?
+    /// Seconds since her last key and since the pointer last moved, clicked or scrolled (BugMark.inputAges; not the
+    /// HID idle time, which the 🐞 tap itself resets). nil: could not be read.
+    var sinceKey: TimeInterval?
+    var sincePointer: TimeInterval?
     var batteryPercent: Int
     var onAC: Bool
     var charging: Bool
     var displayAsleep: Bool
-    /// The Mac's uptime and the app's (nil if the launch date is unknown).
-    var macUptime: TimeInterval
-    var appUptime: TimeInterval?
+    /// When the Mac booted and the app launched: wall-clock instants, so both uptimes count the nights it slept (nil:
+    /// unknown). And how much of the Mac's uptime it was awake (ProcessInfo.systemUptime, which leaves sleep out).
+    var bootedAt: Date?
+    var macAwake: TimeInterval
+    var launchedAt: Date?
 }
 
 enum BugMark {
@@ -89,12 +95,15 @@ enum BugMark {
         lines.append("  mode: \(clean(s.mode, max: 20))")
         lines.append("  showing: \(clean(s.showing, max: entryLength))")
         lines.append("  front app: \(s.frontApp.map { clean($0, max: appNameLength) }.flatMap { $0.isEmpty ? nil : $0 } ?? "none")")
-        lines.append("  touch bar last touched: \(s.sinceBarTouch.map { "\(duration($0)) ago" } ?? "no touch heard")")
-        lines.append("  any input: \(s.hidIdle.map { "\(duration($0)) ago" } ?? "unknown")")
+        let touches = s.barTouchesBefore.map { $0.isEmpty ? "none heard" : $0.map(duration).joined(separator: ", ") + " ago" }
+        lines.append("  touch bar, touches before the 🐞 tap: \(touches ?? "not listening")")
+        lines.append("  keyboard: \(ago(s.sinceKey)), pointer: \(ago(s.sincePointer))")
         let plug = s.onAC ? (s.charging ? "plugged in, charging" : "plugged in, not charging") : "on battery"
         lines.append("  battery: \(s.batteryPercent)%, \(plug)")
         lines.append("  display: \(s.displayAsleep ? "asleep" : "awake")")
-        lines.append("  uptime: Mac \(duration(s.macUptime)), app \(s.appUptime.map(duration) ?? "unknown")")
+        let mac = s.bootedAt.map { "\(duration(s.now.timeIntervalSince($0))) since boot" } ?? "unknown"
+        let app = s.launchedAt.map { "\(duration(s.now.timeIntervalSince($0))) since launch" } ?? "unknown"
+        lines.append("  uptime: Mac \(mac) (awake \(duration(s.macAwake)) of it), app \(app)")
         if history.isEmpty {
             lines.append("  the bar, last 3 min: nothing recorded")
         } else {
@@ -105,6 +114,33 @@ enum BugMark {
         }
         lines.append("  end of bug mark #\(s.number)")
         return lines.enumerated().map { $0.offset == 0 ? $0.element : indent + $0.element }.joined(separator: "\n")
+    }
+
+    /// "12 s ago", or "unknown".
+    private static func ago(_ t: TimeInterval?) -> String { t.map { "\(duration($0)) ago" } ?? "unknown" }
+
+    /// What a key and what the pointer is, for inputAges: the same events BarTouchWatch.checkIdle tells the Touch Bar
+    /// apart from (measured on her bar: a Touch Bar touch moves none of them, while it resets the HID idle time).
+    static let keyEvents: [CGEventType] = [.keyDown, .flagsChanged]
+    static let pointerEvents: [CGEventType] = [.mouseMoved, .leftMouseDown, .rightMouseDown, .otherMouseDown,
+                                               .leftMouseDragged, .rightMouseDragged, .scrollWheel]
+
+    /// Seconds since her last key and since the pointer last moved, clicked or scrolled (nil: could not be read).
+    /// `since` is CGEventSource's own counter; the harness passes its own.
+    static func inputAges(_ since: (CGEventType) -> Double = {
+        CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0)
+    }) -> (key: TimeInterval?, pointer: TimeInterval?) {
+        func newest(_ types: [CGEventType]) -> TimeInterval? { types.map(since).filter { $0.isFinite && $0 >= 0 }.min() }
+        return (newest(keyEvents), newest(pointerEvents))
+    }
+
+    /// When the Mac last booted, by the wall clock (sysctl kern.boottime; nil if it cannot be read).
+    static func bootDate() -> Date? {
+        var tv = timeval()
+        var size = MemoryLayout<timeval>.size
+        var mib: [Int32] = [CTL_KERN, KERN_BOOTTIME]
+        guard sysctl(&mib, 2, &tv, &size, nil, 0) == 0, tv.tv_sec > 0 else { return nil }
+        return Date(timeIntervalSince1970: TimeInterval(tv.tv_sec) + TimeInterval(tv.tv_usec) / 1_000_000)
     }
 
     /// Whole seconds from `at` to `now` (never negative: a clock set back shows 0).

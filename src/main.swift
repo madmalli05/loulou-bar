@@ -1738,16 +1738,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
         let n = BugMark.nextNumber()
         let p = PowerMonitor.read()
-        let touched = barTouches.secondsSinceTouch()
+        let input = BugMark.inputAges()                    // keys and pointer: the tap itself resets the HID idle time
         let snap = BugSnapshot(
             number: n,
             version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?",
             mode: "\(mode)", showing: bugShowing, history: barHistory.entries, now: Date(),
             frontApp: NSWorkspace.shared.frontmostApplication?.localizedName,
-            sinceBarTouch: touched.isFinite ? touched : nil, hidIdle: BarTouchWatch.hidIdle(),
+            barTouchesBefore: barTouches.methods.isEmpty ? nil : barTouches.touchesBefore(),   // the tap is a touch too
+            sinceKey: input.key, sincePointer: input.pointer,
             batteryPercent: p.percent, onAC: p.onAC, charging: p.charging, displayAsleep: displayAsleep,
-            macUptime: ProcessInfo.processInfo.systemUptime,
-            appUptime: NSRunningApplication.current.launchDate.map { Date().timeIntervalSince($0) })
+            bootedAt: BugMark.bootDate(), macAwake: ProcessInfo.processInfo.systemUptime,
+            launchedAt: NSRunningApplication.current.launchDate)
         Log.write(BugMark.text(snap))
         shown("bug marked (#\(n))")
     }

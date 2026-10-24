@@ -3,7 +3,9 @@ _ = NSApplication.shared
 
 // The bug mark (🐞), proved offscreen: the block BugMark.text writes to the log (its "BUG MARK #n" first line, every
 // field, the history's ages, the 3-minute window and the 40-entry cap, nothing but the fields it is given, nothing fed
-// in able to add a line), the counter, the in-memory history; and the mode slide built exactly as the app builds it
+// in able to add a line), the counter, the in-memory history; the readings that feed it (the Touch Bar touches BEFORE
+// the 🐞 tap, not the tap itself; keys and pointer, not the idle time the tap resets; both uptimes by the wall clock);
+// the README's promise about the haptic; and the mode slide built exactly as the app builds it
 // (ModeScrubber(modes:selected:)): 🐞 is its last cell, it costs no width, a tap on it calls onBug and never the mode
 // path, the selection stays on her mode, "✓ noted" fits the cell whole and goes back to 🐞 with no timer left. Stills of
 // the slide (opened, swiped to the end, noted) at real size.
@@ -58,8 +60,10 @@ let fed: [BarHistory.Entry] = [
     entry(5.2, "bar opened (quiz)"),
 ]
 let base = BugSnapshot(number: 7, version: "1.45", mode: "quiz", showing: "mode bar: quiz", history: fed, now: now,
-                       frontApp: "Safari", sinceBarTouch: 0.4, hidIdle: 0.7, batteryPercent: 54, onAC: false,
-                       charging: false, displayAsleep: false, macUptime: 3 * 3600 + 12 * 60 + 5, appUptime: 62 * 60 + 5)
+                       frontApp: "Safari", barTouchesBefore: [4.6, 52, 190], sinceKey: 12.3, sincePointer: 185,
+                       batteryPercent: 54, onAC: false, charging: false, displayAsleep: false,
+                       bootedAt: now.addingTimeInterval(-(3 * 3600 + 12 * 60 + 5)), macAwake: 2 * 3600 + 60,
+                       launchedAt: now.addingTimeInterval(-(62 * 60 + 5)))
 let text = BugMark.text(base)
 let lines = text.components(separatedBy: "\n")
 print(text.split(separator: "\n").map { "      | " + $0 }.joined(separator: "\n"))
@@ -72,11 +76,11 @@ let wanted = [
     "  mode: quiz",
     "  showing: mode bar: quiz",
     "  front app: Safari",
-    "  touch bar last touched: 0 s ago",
-    "  any input: 0 s ago",
+    "  touch bar, touches before the 🐞 tap: 4 s, 52 s, 3 min 10 s ago",
+    "  keyboard: 12 s ago, pointer: 3 min 05 s ago",
     "  battery: 54%, on battery",
     "  display: awake",
-    "  uptime: Mac 3 h 12 min, app 62 min 05 s",
+    "  uptime: Mac 3 h 12 min since boot (awake 2 h 01 min of it), app 62 min 05 s since launch",
     "  the bar, last 3 min, newest first (5):",
     "    5 s ago  bar opened (quiz)",
     "    42 s ago  mode: life -> quiz",
@@ -100,15 +104,19 @@ b.onAC = true; b.charging = true; b.batteryPercent = 80
 check("battery plugged in and charging", BugMark.text(b).contains("battery: 80%, plugged in, charging"))
 b.charging = false; b.batteryPercent = 100
 check("battery plugged in, full, not charging", BugMark.text(b).contains("battery: 100%, plugged in, not charging"))
-b = base; b.displayAsleep = true; b.frontApp = nil; b.sinceBarTouch = nil; b.hidIdle = nil; b.appUptime = nil; b.history = []
+b = base; b.displayAsleep = true; b.frontApp = nil; b.barTouchesBefore = nil; b.sinceKey = nil; b.sincePointer = nil
+b.bootedAt = nil; b.launchedAt = nil; b.history = []
 let quiet = BugMark.text(b)
-check("asleep, no front app, no touch heard, input unknown, app uptime unknown, nothing recorded",
-      quiet.contains("display: asleep") && quiet.contains("front app: none") && quiet.contains("touch bar last touched: no touch heard")
-      && quiet.contains("any input: unknown") && quiet.contains("app unknown") && quiet.contains("the bar, last 3 min: nothing recorded"))
-b = base; b.sinceBarTouch = 75; b.hidIdle = 3 * 3600 + 7 * 60 + 59; b.macUptime = 50 * 3600 + 1
+check("asleep, no front app, not listening to touches, input unknown, uptimes unknown, nothing recorded",
+      quiet.contains("display: asleep") && quiet.contains("front app: none") && quiet.contains("touch bar, touches before the 🐞 tap: not listening")
+      && quiet.contains("keyboard: unknown, pointer: unknown") && quiet.contains("uptime: Mac unknown (awake 2 h 01 min of it), app unknown")
+      && quiet.contains("the bar, last 3 min: nothing recorded"), quiet.components(separatedBy: "\n").filter { $0.contains("uptime") }.joined())
+b = base; b.barTouchesBefore = []
+check("listening, but no touch heard before the tap", BugMark.text(b).contains("touch bar, touches before the 🐞 tap: none heard"))
+b = base; b.barTouchesBefore = [75]; b.sinceKey = 3 * 3600 + 7 * 60 + 59; b.bootedAt = now.addingTimeInterval(-(50 * 3600 + 1))
 let long = BugMark.text(b)
 check("durations: 75 s, 3 h 07 min, 50 h 00 min",
-      long.contains("touch bar last touched: 75 s ago") && long.contains("any input: 3 h 07 min ago") && long.contains("Mac 50 h 00 min"))
+      long.contains("touches before the 🐞 tap: 75 s ago") && long.contains("keyboard: 3 h 07 min ago") && long.contains("Mac 50 h 00 min since boot"))
 check("duration steps: 0 s, 119 s, 2 min 00 s, 119 min 59 s, 2 h 00 min, and ? for infinity",
       [0, 119, 120, 7199, 7200].map { BugMark.duration(TimeInterval($0)) } == ["0 s", "119 s", "2 min 00 s", "119 min 59 s", "2 h 00 min"]
       && BugMark.duration(.infinity) == "?" && BugMark.duration(-5) == "0 s")
@@ -131,8 +139,8 @@ print("  a full mark (40 entries) is \(capped.count) lines; grep -A 20 shows its
 print("2. nothing personal")
 do {
     // every line of the block is one of the known fields, or a history line carrying exactly an entry it was fed
-    let labels = ["mode: ", "showing: ", "front app: ", "touch bar last touched: ", "any input: ", "battery: ", "display: ",
-                  "uptime: ", "the bar, last 3 min", "end of bug mark #"]
+    let labels = ["mode: ", "showing: ", "front app: ", "touch bar, touches before the 🐞 tap: ", "keyboard: ", "battery: ",
+                  "display: ", "uptime: ", "the bar, last 3 min", "end of bug mark #"]
     let fedTexts = Set(fed.map(\.what))
     var stray: [String] = []
     for l in body {
@@ -146,7 +154,8 @@ do {
     check("no user name, full name, home folder or computer name in it", me.allSatisfy { !text.contains($0) })
     check("BugSnapshot has exactly the fields the block is meant to carry",
           Mirror(reflecting: base).children.compactMap(\.label) == ["number", "version", "mode", "showing", "history", "now", "frontApp",
-            "sinceBarTouch", "hidIdle", "batteryPercent", "onAC", "charging", "displayAsleep", "macUptime", "appUptime"],
+            "barTouchesBefore", "sinceKey", "sincePointer", "batteryPercent", "onAC", "charging", "displayAsleep", "bootedAt",
+            "macAwake", "launchedAt"],
           Mirror(reflecting: base).children.compactMap(\.label).joined(separator: ","))
 
     // nothing fed in can add a line: line breaks and control characters in a name or an entry become spaces
@@ -165,6 +174,86 @@ do {
     let nl = BugMark.text(named).components(separatedBy: "\n").first { $0.contains("front app: ") } ?? ""
     check("an app name is cut to \(BugMark.appNameLength) characters", nl.hasSuffix(String(repeating: "A", count: BugMark.appNameLength - 1) + "…"), nl)
     check("clean() keeps emoji whole (a family emoji is one ZWJ sequence)", BugMark.clean("👨‍👩‍👧 ok", max: 20) == "👨‍👩‍👧 ok")
+}
+
+// ============================================================ 1b. the readings behind the block
+print("1b. what feeds it")
+do {
+    // The Touch Bar touches, as the app hears them (BarTouchWatch.touched, one call per contact frame; not started, so
+    // the harness feeds the times): a touch long ago, another, her swipe to the end of the slide, then the 🐞 tap itself.
+    // MultitouchSupport hears the tap from touch-down; the scrubber reports it at touch-up, and the mark is taken then.
+    let w = BarTouchWatch()
+    func frames(_ from: Double, _ to: Double) { for t in stride(from: from, through: to, by: 0.008) { w.touched("mt", at: t) } }
+    frames(100, 100.3); frames(400, 400.2); frames(640, 640.5); frames(700, 700.09)
+    let tap = 700.12
+    let old = w.secondsSinceTouch(now: tap)
+    check("the review's finding, reproduced: since the LAST touch is the 🐞 tap itself, about 0 s at every mark", old < 0.1,
+          String(format: "%.2f s", old))
+    let before = w.touchesBefore(tapAt: tap)
+    let want: [Double] = [tap - 640.496, tap - 400.2, tap - 100.296]
+    check("the touches BEFORE the tap: the swipe 60 s ago, then 300 s and 600 s, newest first (the tap left out)",
+          before.count == 3 && zip(before, want).allSatisfy { abs($0 - $1) < 0.01 } && before.allSatisfy { $0 > 1 },
+          before.map { String(format: "%.2f", $0) }.joined(separator: ", "))
+    check("each touch is one run of frames (4 touches kept from \(w.mtFrames) frames)", w.times.ends.count == 4 && w.mtFrames > 100)
+    check("the moments' and idle screen's reading is as it was (the latest frame)", abs((w.lastTouch ?? 0) - 700.088) < 0.001)
+    var s = base; s.barTouchesBefore = before
+    check("in the block: \"59 s, 4 min 59 s, 9 min 59 s ago\"",
+          BugMark.text(s).contains("touch bar, touches before the 🐞 tap: 59 s, 4 min 59 s, 9 min 59 s ago"))
+
+    // the tap not heard (yet, or by nothing): every touch kept is from before it, still at most three
+    let unheard = w.touchesBefore(tapAt: 760)
+    check("a tap not heard: the newest touch (60 s before it) counts, three at most",
+          unheard.count == 3 && abs(unheard[0] - (760 - 700.088)) < 0.01 && abs(unheard[2] - (760 - 400.2)) < 0.01,
+          unheard.map { String(format: "%.1f", $0) }.joined(separator: ", "))
+    var t = TouchTimes()
+    check("nothing heard: nothing before", t.before(tapAt: 5).isEmpty)
+    t.heard(at: 10); t.heard(at: 10.1); t.heard(at: 10.05)
+    check("a frame out of order is the same touch, its end the latest frame", t.ends == [10.1])
+    t.heard(at: 10.4)
+    check("a new touch after a \(TouchTimes.gap) s gap (a double tap is two)", t.ends == [10.1, 10.4])
+    check("a tap that is the only touch: nothing before it", { var o = TouchTimes(); o.heard(at: 3); return o.before(tapAt: 3.05).isEmpty }())
+    for i in 0..<10 { t.heard(at: 20 + Double(i)) }
+    check("only the last \(TouchTimes.kept) touches are kept", t.ends == [26, 27, 28, 29])
+    check("idle resets (the fallback) are touches too, kept the same way",
+          { let v = BarTouchWatch(); v.touched("idle", at: 50); v.touched("idle", at: 80); return v.touchesBefore(tapAt: 80.2) == [80.2 - 50] && v.idleResets == 2 }())
+
+    // keys and pointer: the counters a Touch Bar touch does not move. A fake system where the tap has just reset every
+    // other counter (the HID idle time, "any input"): only the keyboard's and the pointer's own ages may come through.
+    let ages: [CGEventType: Double] = [.keyDown: 300, .flagsChanged: 500, .mouseMoved: 40, .leftMouseDown: 60, .rightMouseDown: 900,
+                                       .otherMouseDown: 900, .leftMouseDragged: 70, .rightMouseDragged: 900, .scrollWheel: 90]
+    var asked: [UInt32] = []
+    let r = BugMark.inputAges { asked.append($0.rawValue); return ages[$0] ?? 0 }
+    check("keyboard 300 s, pointer 40 s: not the 0 s the tap leaves on the idle time", r.key == 300 && r.pointer == 40,
+          "\(r.key.map { "\($0)" } ?? "nil"), \(r.pointer.map { "\($0)" } ?? "nil")")
+    check("it asks only for keys and pointer events (not 'any input', not the idle time)",
+          !asked.isEmpty && asked.allSatisfy { a in (BugMark.keyEvents + BugMark.pointerEvents).contains { $0.rawValue == a } })
+    let odd = BugMark.inputAges { $0 == .keyDown ? .infinity : ($0 == .mouseMoved ? -1 : .nan) }
+    check("unreadable counters say unknown, never a made-up number", odd.key == nil && odd.pointer == nil)
+    let real = BugMark.inputAges()
+    check("the real counters read", real.key.map { $0 >= 0 } ?? true && real.pointer.map { $0 >= 0 } ?? true,
+          "keyboard \(real.key.map { BugMark.duration($0) } ?? "unknown"), pointer \(real.pointer.map { BugMark.duration($0) } ?? "unknown")")
+
+    // the uptimes: both by the wall clock. Her MacBook boots Monday 08:00, LoulouBar starts at 08:01, she sleeps it
+    // every night; a mark on Wednesday at 10:12 with 9 h 40 min awake.
+    var u = base
+    u.bootedAt = now.addingTimeInterval(-(50 * 3600 + 12 * 60)); u.launchedAt = now.addingTimeInterval(-(50 * 3600 + 11 * 60))
+    u.macAwake = 9 * 3600 + 40 * 60
+    let ul = BugMark.text(u).components(separatedBy: "\n").first { $0.contains("uptime: ") } ?? ""
+    check("a Mac that sleeps: Mac 50 h 12 min since boot (awake 9 h 40 min), app 50 h 11 min: never older than the Mac",
+          ul.hasSuffix("uptime: Mac 50 h 12 min since boot (awake 9 h 40 min of it), app 50 h 11 min since launch"), ul)
+    let boot = BugMark.bootDate()
+    let p = Process(); let pipe = Pipe()
+    p.executableURL = URL(fileURLWithPath: "/usr/sbin/sysctl"); p.arguments = ["-n", "kern.boottime"]; p.standardOutput = pipe
+    try? p.run(); p.waitUntilExit()
+    let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+    let sec = out.range(of: #"sec = (\d+)"#, options: .regularExpression).flatMap { Double(out[$0].dropFirst(6)) }
+    check("the boot time is the kernel's (sysctl kern.boottime), by the wall clock", boot != nil && sec != nil
+          && abs(boot!.timeIntervalSince1970 - sec!) < 1, "\(boot.map { "\($0)" } ?? "nil") vs \(out.trimmingCharacters(in: .whitespacesAndNewlines))")
+    let since = boot.map { Date().timeIntervalSince($0) } ?? 0
+    // (the kernel stamps the boot time a few seconds after its clock starts: 7 s on this Mac, never slept since boot)
+    check("time since boot is never less than the time awake (ProcessInfo.systemUptime leaves sleep out)",
+          since >= ProcessInfo.processInfo.systemUptime - 60,
+          "since boot \(BugMark.duration(since)), awake \(BugMark.duration(ProcessInfo.processInfo.systemUptime))")
 }
 
 // ============================================================ 3. the counter and the history
@@ -356,6 +445,23 @@ do {   // a slide thrown away mid-flash (the bar closed): its timer goes with it
         ms = nil
     }
     check("a slide released mid-flash goes, and its timer with it", wasPending && gone == nil && (timer == nil || timer?.isValid == false))
+}
+
+// ============================================================ 6. the README's promise
+print("6. README")
+do {
+    // NSHapticFeedbackManager plays only while a finger rests on the Force Touch trackpad, and her finger is on the
+    // Touch Bar when she taps 🐞: the README must not promise her a tap she will not feel.
+    let path = FileManager.default.currentDirectoryPath + "/README.md"
+    let readme = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
+    let section = readme.components(separatedBy: "\n## ").first { $0.hasPrefix("Bug marks") } ?? ""
+    check("the README has its bug-mark section (run from the repo root)", !section.isEmpty, path)
+    let sentences = section.split(separator: "\n").joined(separator: " ").components(separatedBy: ". ")
+    let promises = sentences.filter { $0.lowercased().contains("trackpad") && !$0.lowercased().contains("finger") }
+    check("every word about the trackpad says it needs a finger on it", !section.isEmpty && promises.isEmpty,
+          promises.joined(separator: " | "))
+    check("it describes the fields as the block has them (touches BEFORE the tap, since boot, no 'any input')",
+          section.contains("BEFORE the 🐞 tap") && section.contains("since boot") && !section.contains("any input"))
 }
 
 // ============================================================ 5. stills

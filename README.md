@@ -44,9 +44,9 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
 
 ## Bug marks (🐞): Layal marks a moment, Ahmad reads it
 What she does: when something goes wrong (or is great), she swipes the mode slide to its end and taps 🐞, the
-last cell after 🧠. The trackpad gives a tap, the cell says a green ✓ "noted" for 1.5 s, and that is all: her
-mode, her bar and the selection stay exactly as they were. (The slide only: the old `--classic-modes` row has
-no 🐞.)
+last cell after 🧠. The cell shows a green ✓ "noted" for 1.5 s (and the trackpad taps if a finger is resting on
+it: the haptics need one), and that is all: her mode, her bar and the selection stay exactly as they were. (The
+slide only: the old `--classic-modes` row has no 🐞.)
 
 Finding the marks, over SSH:
 
@@ -55,13 +55,16 @@ Finding the marks, over SSH:
     defaults read ca.loulou.touchbar bugMarks.count               # how many she has made, ever
 
 A mark is ONE block in the log: "BUG MARK #n" and the app version, then her mode, what the bar is showing now
-(the mode bar, the game menu, Mug Run...), the frontmost app's name, how long since the Touch Bar was touched
-and since any input at all, battery % and charging, display awake or asleep, the Mac's and the app's uptime,
-and what the bar showed in the last 3 minutes (at most 40 entries, newest first, each "N s ago": bar opened /
-closed, mode switches, moments, games and the idle screen starting and ending, in the log's own words), then
-"end of bug mark #n". The history is kept in memory only (nothing is written until she taps). Nothing personal
-is recorded: no window titles, URLs, typed text, file names or contacts; the front app's NAME is the only thing
-about what she is doing. The log is still deleted at launch once it passes ~200 KB, so read marks soon after.
+(the mode bar, the game menu, Mug Run...), the frontmost app's name, how long ago her last three Touch Bar
+touches BEFORE the 🐞 tap ended (the newest is often her swipe to the 🐞), how long since her last key and her
+last pointer move/click/scroll (not the system's idle time: the tap itself resets that), battery % and charging,
+display awake or asleep, the Mac's time since boot (and how much of it awake) and the app's since launch, both
+by the wall clock (nights asleep count), and what the bar showed in the last 3 minutes (at most 40 entries,
+newest first, each "N s ago": bar opened / closed, mode switches, moments, games and the idle screen starting
+and ending, in the log's own words), then "end of bug mark #n". The history is kept in memory only (nothing is
+written until she taps). Nothing personal is recorded: no window titles, URLs, typed text, file names or
+contacts; the front app's NAME is the only thing about what she is doing. The log is still deleted at launch
+once it passes ~200 KB, so read marks soon after.
 
 ## Hard-won notes
   - Custom NSViews do NOT receive Touch Bar taps. Subclass NSButton.
