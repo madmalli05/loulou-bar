@@ -3,8 +3,10 @@ import Cocoa
 // ===========================================================================
 // The piano (full bar, from the Explore menu): the whole bar is a keyboard. C3-C6 on her bar (22 white keys of 38 pt),
 // fewer octaves on a narrower one. Tap a key and it sounds (a piano tone made in code, PianoSynth.swift), glows warm
-// and sends a little note floating up; the mug at the right end bobs along. A song chip beside the ‹ plays short
-// demos (Twinkle, Ode to Joy, Frère Jacques, a dabke in maqam Hijaz) with the keys lighting up; a key stops the demo.
+// and sends a little note floating up; the mug at the right end bobs along. A song chip beside the ‹ plays demos with
+// the keys lighting up (Fayrouz's Ya Ana Ya Ana on Mozart's 40th, Zourouni, Ala Dal'ouna, Lamma Bada, Salma Ya Salama,
+// Ala Rozana, Wa Habibi, the national anthem, a dabke in maqam Hijaz, Twinkle, Ode to Joy, Frère Jacques), its name on
+// the chip while it plays; each tap on the chip plays the next song, and a key stops the demo.
 //
 //   PianoKeyboard    the layout: a width in, rectangles and the key under any x out (pure)
 //   PianoSong        the demos (pure data)
@@ -44,10 +46,43 @@ struct PianoKeyboard {
     static let ranges: [(low: Int, high: Int)] = [(48, 84), (53, 84), (60, 84), (60, 79)]     // C3-C6, F3-C6, C4-C6, C4-G5
 
     static let chipFont = NSFont.systemFont(ofSize: 8.5, weight: .semibold)
-    /// Wide enough for the longest song's name, so the chip never changes size.
+    /// A name too long for one line goes on two, a little smaller.
+    static let chipFontTwoLines = NSFont.systemFont(ofSize: 8, weight: .semibold)
+    static let chipLineHeight: CGFloat = 9
+    /// The widest a line of the name may be: the chip (its icon, its name, its margins) must stay within 86 pt, or the
+    /// keys on her bar would lose their 38 pt (988 pt: the ‹, the chip and 22 white keys of 38 pt, then the mug).
+    static let chipTextLimit: CGFloat = 64
+    static let chipWidthLimit: CGFloat = 86
+
+    /// How the chip writes a name: one line if it fits, else two, broken at the first space that lets both lines fit
+    /// (a title reads best with its first word on top: "Salma / Ya Salama", "Koullouna / lil Watan").
+    static func chipLines(_ name: String) -> (lines: [String], font: NSFont) {
+        if let known = chipLinesMade[name] { return known }          // the chip is drawn every frame: measure once
+        let made = breakName(name)
+        chipLinesMade[name] = made
+        return made
+    }
+    private static var chipLinesMade: [String: (lines: [String], font: NSFont)] = [:]
+
+    private static func breakName(_ name: String) -> (lines: [String], font: NSFont) {
+        func width(_ s: String, _ f: NSFont) -> CGFloat { (s as NSString).size(withAttributes: [.font: f]).width }
+        if width(name, chipFont) <= chipTextLimit { return ([name], chipFont) }
+        let words = name.split(separator: " ").map(String.init)
+        guard words.count > 1 else { return ([name], chipFontTwoLines) }
+        func longer(_ k: Int) -> CGFloat {
+            max(width(words[..<k].joined(separator: " "), chipFontTwoLines), width(words[k...].joined(separator: " "), chipFontTwoLines))
+        }
+        let k = (1..<words.count).first { longer($0) <= chipTextLimit } ?? (1..<words.count).min { longer($0) < longer($1) }!
+        return ([words[..<k].joined(separator: " "), words[k...].joined(separator: " ")], chipFontTwoLines)
+    }
+
+    /// Wide enough for the widest line of any song's name, so the chip never changes size.
     static let chipWidth: CGFloat = {
-        let w = PianoSong.all.map { ($0.name as NSString).size(withAttributes: [.font: chipFont]).width }.max() ?? 50
-        return (w + 22).rounded(.up)
+        let w = PianoSong.all.map { song -> CGFloat in
+            let c = chipLines(song.name)
+            return c.lines.map { ($0 as NSString).size(withAttributes: [.font: c.font]).width }.max() ?? 0
+        }.max() ?? 50
+        return min(chipWidthLimit, (w + 22).rounded(.up))
     }()
 
     let width: CGFloat
@@ -154,17 +189,39 @@ struct PianoSong {
     }
 
     let name: String
+    /// Who made it (for the record and the log; the chip shows only the name).
+    let credit: String
+    /// True: reconstructed from memory, without a score to check it against. The maqam (or key) and the metre are
+    /// right; the tune itself wants Ahmad's ear before it is trusted (bash tools/preview.sh piano renders it to a .wav).
+    let reconstructed: Bool
+    /// Seconds a beat, beats a bar, and the beats before the first bar line (a pickup).
+    let beat: Double
+    let bar: Double
+    let pickup: Double
     let notes: [Note]
+    /// What a written score could not read, and the bar lines (|) that did not fall on a bar's end (the rhythm does not
+    /// add up there): both empty for every song (the harness checks).
+    let problems: [String]
+    let misplacedBars: [Int]
     var length: Double { notes.map { $0.t + $0.length }.max() ?? 0 }
+    /// The felt pulse (the chip's note bobs to it): a beat, doubled until it is no faster than 0.4 s.
+    var pulse: Double { var p = beat; while p < 0.4 { p *= 2 }; return p }
 
     /// From (pitches, beats) steps at `beat` seconds a beat: no pitch is a rest, several are a chord. The first beat of
     /// every `bar` beats is a little louder.
-    init(_ name: String, beat: Double, bar: Double = 4, _ steps: [([Int], Double)]) {
+    init(_ name: String, by credit: String = "", reconstructed: Bool = false, beat: Double, bar: Double = 4,
+         pickup: Double = 0, _ steps: [([Int], Double)]) {
         self.name = name
+        self.credit = credit
+        self.reconstructed = reconstructed
+        self.beat = beat
+        self.bar = bar
+        self.pickup = pickup
         var t = 0.0, beats = 0.0
         var out: [Note] = []
         for (pitches, n) in steps {
-            let strong = beats.truncatingRemainder(dividingBy: bar) < 0.01
+            let into = ((beats - pickup).truncatingRemainder(dividingBy: bar) + bar).truncatingRemainder(dividingBy: bar)
+            let strong = into < 0.01 || bar - into < 0.01
             for p in pitches {
                 out.append(Note(t: t, midi: p, length: n * beat * 0.92, velocity: pitches.count > 1 ? 0.85 : (strong ? 0.8 : 0.66)))
             }
@@ -172,38 +229,162 @@ struct PianoSong {
             beats += n
         }
         notes = out
+        problems = []
+        misplacedBars = []
+    }
+
+    /// From a written score: "Eb5/.5 D5/.5 | D5/1 r/1 D4+G4+Bb4/3 |". Each step is a pitch (C4 is middle C; b or # after
+    /// the letter), a rest (r) or a chord (pitches joined by +), then / and its length in beats. A | is a bar line: it
+    /// must fall where a bar ends (`pickup` beats in, then every `bar` beats), which proves the rhythm adds up.
+    init(_ name: String, by credit: String, reconstructed: Bool = false, beat: Double, bar: Double = 4, pickup: Double = 0,
+         score: String) {
+        var steps: [([Int], Double)] = []
+        var problems: [String] = [], misplaced: [Int] = []
+        var beats = 0.0, barLine = 0
+        for token in score.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" }) {
+            if token == "|" {
+                barLine += 1
+                let into = ((beats - pickup).truncatingRemainder(dividingBy: bar) + bar).truncatingRemainder(dividingBy: bar)
+                if into > 0.001 && bar - into > 0.001 { misplaced.append(barLine) }
+                continue
+            }
+            let parts = token.split(separator: "/")
+            guard parts.count == 2, let n = Double(parts[1]), n > 0 else { problems.append(String(token)); continue }
+            if parts[0] == "r" { steps.append(([], n)); beats += n; continue }
+            let pitches = parts[0].split(separator: "+").map { Self.midi(String($0)) }
+            guard !pitches.isEmpty, pitches.allSatisfy({ $0 != nil }) else { problems.append(String(token)); continue }
+            steps.append((pitches.map { $0! }, n))
+            beats += n
+        }
+        let s = PianoSong(name, by: credit, reconstructed: reconstructed, beat: beat, bar: bar, pickup: pickup, steps)
+        self.name = s.name; self.credit = s.credit; self.reconstructed = s.reconstructed
+        self.beat = beat; self.bar = bar; self.pickup = pickup
+        self.notes = s.notes
+        self.problems = problems
+        self.misplacedBars = misplaced
+    }
+
+    /// "C4" is 60 (middle C), "Eb5" 75, "F#4" 66; nil if it is not a note.
+    static func midi(_ s: String) -> Int? {
+        var chars = Array(s)
+        guard let letter = chars.first, let pc = ["C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11][String(letter)] else { return nil }
+        chars.removeFirst()
+        var shift = 0
+        while let c = chars.first, c == "b" || c == "#" { shift += c == "b" ? -1 : 1; chars.removeFirst() }
+        guard let octave = Int(String(chars)), octave >= 0, octave <= 9 else { return nil }
+        return 12 * (octave + 1) + pc + shift
     }
 
     private static let C4 = 60, D4 = 62, Eb4 = 63, E4 = 64, F4 = 65, Fs4 = 66, G4 = 67, A4 = 69, Bb4 = 70, C5 = 72, D5 = 74
 
-    /// All public domain (Twinkle: the 18th-century French tune; Beethoven's Ode to Joy, 1824; the traditional
-    /// Frère Jacques), and an original little dabke in maqam Hijaz (D Eb F# G A Bb C), the sound of a Lebanese
-    /// wedding line, written for the piano (not a traditional tune), ending on a stomp.
-    static let all: [PianoSong] = [
-        PianoSong("Twinkle", beat: 0.42, [
-            ([C4], 1), ([C4], 1), ([G4], 1), ([G4], 1), ([A4], 1), ([A4], 1), ([G4], 2),
-            ([F4], 1), ([F4], 1), ([E4], 1), ([E4], 1), ([D4], 1), ([D4], 1), ([C4], 2),
-        ]),
-        PianoSong("Ode to Joy", beat: 0.33, [
-            ([E4], 1), ([E4], 1), ([F4], 1), ([G4], 1), ([G4], 1), ([F4], 1), ([E4], 1), ([D4], 1),
-            ([C4], 1), ([C4], 1), ([D4], 1), ([E4], 1), ([E4], 1.5), ([D4], 0.5), ([D4], 2),
-            ([E4], 1), ([E4], 1), ([F4], 1), ([G4], 1), ([G4], 1), ([F4], 1), ([E4], 1), ([D4], 1),
-            ([C4], 1), ([C4], 1), ([D4], 1), ([E4], 1), ([D4], 1.5), ([C4], 0.5), ([C4], 2),
-        ]),
-        PianoSong("Frère Jacques", beat: 0.34, [
-            ([F4], 1), ([G4], 1), ([A4], 1), ([F4], 1), ([F4], 1), ([G4], 1), ([A4], 1), ([F4], 1),
-            ([A4], 1), ([Bb4], 1), ([C5], 2), ([A4], 1), ([Bb4], 1), ([C5], 2),
-            ([C5], 0.5), ([D5], 0.5), ([C5], 0.5), ([Bb4], 0.5), ([A4], 1), ([F4], 1),
-            ([C5], 0.5), ([D5], 0.5), ([C5], 0.5), ([Bb4], 0.5), ([A4], 1), ([F4], 1),
-            ([F4], 1), ([C4], 1), ([F4], 2), ([F4], 1), ([C4], 1), ([F4], 2),
-        ]),
-        PianoSong("Dabke", beat: 0.2, bar: 4, [
+    /// The reconstructed songs play too (Ahmad asked for them by name). false hides them from the chip until he has
+    /// heard them and said they are right (the .wav files in the piano preview are for exactly that).
+    static let playsReconstructed = true
+
+    /// Every song the chip offers, in the order it offers them.
+    static let all: [PianoSong] = library.filter { playsReconstructed || !$0.reconstructed }
+
+    /// All public domain: traditional tunes, or composers who died long ago, or classical. Nothing by the Rahbani
+    /// brothers or Ziad Rahbani (still under copyright): where Fayrouz sings one of these, only the old tune is here,
+    /// never their arrangement. The keyboard always reaches C4-C6 (it is C3-C6 on her bar), so every note is in there.
+    ///
+    /// Ya Ana Ya Ana: Fayrouz's song on the theme of Mozart's Symphony No. 40 in G minor (1788): the theme's first two
+    /// phrases exactly as Mozart wrote them for the violins (bars 1-9), twice, the second time closing on a G minor chord.
+    /// Koullouna lil Watan: the Lebanese national anthem (music Wadih Sabra, 1925; he died in 1952). The notes follow a
+    /// published transcription of the melody line by line (verse, then the refrain); its rhythm is not written down, so
+    /// the march rhythm (a dotted pair, then the long syllable: "kul-lu-NA, lil-wa-TAN") is by ear.
+    /// Reconstructed from memory (see `reconstructed`), each in its own maqam, approximated for a piano (a quarter-tone
+    /// becomes the nearest key: in Bayati the second note is played as E): Zourouni (Sayed Darwish, 1921; maqam Ajam,
+    /// here in G), Ala Dal'ouna (the Levantine dabke folk song: five notes, D to A), Lamma Bada Yatathanna (the Andalusian
+    /// muwashshah: maqam Nahawand on G, the nawa, in the 10/8 sama'i thaqil, the voice coming in one eighth before the
+    /// bar; a khana, then the dawr around B-flat, then home), Salma Ya Salama (Sayed Darwish, 1919; maqam Bayati on D), Ala Rozana (the
+    /// Levantine folk song, maqam Ajam, in E-flat), Wa Habibi (the traditional Good Friday hymn, slow, maqam Kurd on D).
+    /// And the first four: Twinkle (the 18th-century French tune), Beethoven's Ode to Joy (1824), the traditional Frère
+    /// Jacques, and an original little dabke in maqam Hijaz (D Eb F# G A Bb C), the sound of a Lebanese wedding line,
+    /// written for the piano (not a traditional tune), ending on a stomp.
+    static let library: [PianoSong] = [
+        PianoSong("Ya Ana Ya Ana", by: "Mozart, Symphony No. 40 (Fayrouz)", beat: 0.3, bar: 4, pickup: 1, score: """
+            Eb5/.5 D5/.5 |
+            D5/1 Eb5/.5 D5/.5 D5/1 Eb5/.5 D5/.5 | D5/1 Bb5/1 r/1 Bb5/.5 A5/.5 |
+            G5/1 G5/.5 F5/.5 Eb5/1 Eb5/.5 D5/.5 | C5/1 C5/1 r/1 D5/.5 C5/.5 |
+            C5/1 D5/.5 C5/.5 C5/1 D5/.5 C5/.5 | C5/1 A5/1 r/1 A5/.5 G5/.5 |
+            F#5/1 F#5/.5 Eb5/.5 D5/1 D5/.5 C5/.5 | Bb4/1 Bb4/1 r/1 Eb5/.5 D5/.5 |
+            D5/1 Eb5/.5 D5/.5 D5/1 Eb5/.5 D5/.5 | D5/1 Bb5/1 r/1 Bb5/.5 A5/.5 |
+            G5/1 G5/.5 F5/.5 Eb5/1 Eb5/.5 D5/.5 | C5/1 C5/1 r/1 D5/.5 C5/.5 |
+            C5/1 D5/.5 C5/.5 C5/1 D5/.5 C5/.5 | C5/1 A5/1 r/1 A5/.5 G5/.5 |
+            F#5/1 F#5/.5 Eb5/.5 D5/1 D5/.5 C5/.5 | Bb4/1 D4+G4+Bb4/3 |
+            """),
+        PianoSong("Zourouni", by: "Sayed Darwish (Fayrouz)", reconstructed: true, beat: 0.38, bar: 2, score: """
+            D5/1 E5/.5 D5/.5 | C5/.5 B4/.5 C5/.5 D5/.5 | B4/1 A4/1 |
+            A4/.5 B4/.5 C5/1 | B4/.5 A4/.5 G4/.5 A4/.5 | B4/.5 A4/.5 G4/1 |
+            D5/1 E5/.5 D5/.5 | C5/.5 B4/.5 C5/.5 D5/.5 | B4/1 A4/1 |
+            A4/.5 B4/.5 C5/1 | B4/.5 A4/.5 G4/.5 A4/.5 | B4/.5 A4/.5 G4/1 | G4+B4+D5/2 |
+            """),
+        PianoSong("Ala Dal’ouna", by: "Levantine folk (dabke)", reconstructed: true, beat: 0.28, bar: 4, score: """
+            A4/.5 A4/.5 G4/.5 F4/.5 G4/1 A4/1 | G4/.5 G4/.5 F4/.5 E4/.5 F4/1 G4/1 |
+            F4/.5 G4/.5 A4/.5 G4/.5 F4/.5 E4/.5 F4/.5 G4/.5 | E4/.5 F4/.5 E4/.5 D4/.5 D4/2 |
+            A4/.5 A4/.5 G4/.5 F4/.5 G4/1 A4/1 | G4/.5 G4/.5 F4/.5 E4/.5 F4/1 G4/1 |
+            F4/.5 G4/.5 A4/.5 G4/.5 F4/.5 E4/.5 F4/.5 G4/.5 | E4/.5 F4/.5 E4/.5 D4/.5 D4+A4/2 |
+            """),
+        PianoSong("Lamma Bada", by: "Andalusian muwashshah (Fayrouz)", reconstructed: true, beat: 0.16, bar: 10, pickup: 1, score: """
+            G4/1 |
+            G4/2 A4/2 Bb4/3 A4/2 G4/1 | F#4/2 G4/5 r/2 G4/1 |
+            Bb4/2 C5/2 D5/3 C5/2 Bb4/1 | A4/2 Bb4/5 r/2 D5/1 |
+            D5/2 Eb5/2 D5/3 C5/2 Bb4/1 | A4/2 Bb4/1 C5/2 Bb4/2 A4/2 G4/1 |
+            A4/2 G4/1 F#4/2 G4/2 A4/2 F#4/1 | G4/5 r/4 Bb4/1 |
+            Bb4/2 Bb4/2 C5/3 Bb4/2 A4/1 | Bb4/2 C5/1 D5/2 C5/2 Bb4/2 A4/1 |
+            G4/2 A4/2 Bb4/3 A4/2 G4/1 | F#4/2 G4/1 A4/2 F#4/2 G4+Bb4+D5/3 |
+            """),
+        PianoSong("Salma Ya Salama", by: "Sayed Darwish", reconstructed: true, beat: 0.26, bar: 2, score: """
+            D5/.5 D5/.5 C5/.5 Bb4/.5 | A4/.5 Bb4/.5 C5/1 | Bb4/.5 C5/.5 Bb4/.5 A4/.5 | G4/.5 A4/.5 Bb4/1 |
+            A4/.5 Bb4/.5 A4/.5 G4/.5 | F4/.5 G4/.5 A4/1 | G4/.5 F4/.5 E4/.5 F4/.5 | D4/2 |
+            D5/.5 D5/.5 C5/.5 Bb4/.5 | A4/.5 Bb4/.5 C5/1 | Bb4/.5 C5/.5 Bb4/.5 A4/.5 | G4/.5 A4/.5 Bb4/1 |
+            A4/.5 Bb4/.5 A4/.5 G4/.5 | F4/.5 G4/.5 A4/1 | G4/.5 F4/.5 E4/.5 F4/.5 | D4+A4/2 |
+            """),
+        PianoSong("Ala Rozana", by: "Levantine folk", reconstructed: true, beat: 0.3, bar: 2, score: """
+            G4/.5 Ab4/.5 Bb4/.5 Bb4/.5 | Bb4/1 Ab4/.5 G4/.5 | Ab4/.5 Bb4/.5 C5/.5 Bb4/.5 | Ab4/1 G4/1 |
+            G4/.5 Ab4/.5 Bb4/.5 Ab4/.5 | G4/.5 F4/.5 G4/1 | F4/.5 G4/.5 F4/.5 Eb4/.5 | F4/2 |
+            Bb4/.5 Bb4/.5 C5/.5 D5/.5 | Eb5/1 D5/.5 C5/.5 | Bb4/.5 C5/.5 Bb4/.5 Ab4/.5 | G4/2 |
+            Ab4/.5 G4/.5 F4/.5 G4/.5 | Ab4/.5 G4/.5 F4/.5 D4/.5 | Eb4/2 | Eb4+G4+Bb4/2 |
+            """),
+        PianoSong("Wa Habibi", by: "Good Friday hymn, traditional (Fayrouz)", reconstructed: true, beat: 0.5, bar: 4, score: """
+            A4/1 Bb4/.5 A4/.5 G4/1 A4/1 | F4/.5 G4/.5 A4/1 G4/2 |
+            G4/.5 A4/.5 Bb4/1 A4/.5 G4/.5 F4/1 | G4/.5 F4/.5 Eb4/1 D4/2 |
+            D4/.5 Eb4/.5 F4/1 G4/1 A4/1 | Bb4/1 A4/.5 G4/.5 A4/2 |
+            G4/.5 F4/.5 Eb4/1 F4/.5 Eb4/.5 D4/1 | D4/2 D4+A4/2 |
+            """),
+        PianoSong("Koullouna lil Watan", by: "Wadih Sabra, the national anthem", beat: 0.45, bar: 4, score: """
+            G4/.75 G4/.25 C5/1 D5/.75 D5/.25 E5/1 | G4/.75 G4/.25 A4/1 B4/.75 B4/.25 C5/1 | r/.5 G4/.5 A4/.5 B4/.5 C5/2 |
+            G4/.75 G4/.25 C5/1 D5/.75 D5/.25 E5/1 | G5/.75 F5/.25 E5/1 D5/.75 D5/.25 C5/1 | r/.5 G4/.5 A4/.5 B4/.5 C5/2 |
+            E5/.75 F5/.25 G5/1 G5/.75 G5/.25 G5/.5 F5/.5 | E5/.75 F5/.25 G5/1 G5/.75 G5/.25 G5/1 |
+            F5/.75 E5/.25 D5/1 D5/.75 D5/.25 D5/.5 C5/.5 | B4/.75 C5/.25 D5/1 D5/.75 D5/.25 D5/1 |
+            G4/.75 G4/.25 E5/1 E5/.75 E5/.25 E5/1 | C5/.75 B4/.25 A4/1 A4/.75 A4/.25 A4/1 |
+            F5/.75 D5/.25 G5/1 B4/.75 B4/.25 C5/1 | r/.5 G4/.5 A4/.5 B4/.5 C4+E4+G4+C5/2 |
+            """),
+        PianoSong("Dabke", by: "an original, in maqam Hijaz", beat: 0.2, bar: 4, [
             ([D4], 1), ([Eb4], 1), ([Fs4], 1), ([G4], 1), ([A4], 2), ([A4], 2),
             ([Bb4], 1), ([A4], 1), ([G4], 1), ([Fs4], 1), ([G4], 4),
             ([G4], 1), ([A4], 1), ([Bb4], 1), ([C5], 1), ([D5], 2), ([C5], 1), ([Bb4], 1),
             ([A4], 2), ([G4], 1), ([Fs4], 1), ([G4], 4),
             ([Fs4], 1), ([G4], 1), ([A4], 1), ([Bb4], 1), ([A4], 1), ([G4], 1), ([Fs4], 1), ([Eb4], 1),
             ([D4], 2), ([], 2), ([D4, A4, D5], 3),
+        ]),
+        PianoSong("Twinkle", by: "French, 18th century", beat: 0.42, [
+            ([C4], 1), ([C4], 1), ([G4], 1), ([G4], 1), ([A4], 1), ([A4], 1), ([G4], 2),
+            ([F4], 1), ([F4], 1), ([E4], 1), ([E4], 1), ([D4], 1), ([D4], 1), ([C4], 2),
+        ]),
+        PianoSong("Ode to Joy", by: "Beethoven, 1824", beat: 0.33, [
+            ([E4], 1), ([E4], 1), ([F4], 1), ([G4], 1), ([G4], 1), ([F4], 1), ([E4], 1), ([D4], 1),
+            ([C4], 1), ([C4], 1), ([D4], 1), ([E4], 1), ([E4], 1.5), ([D4], 0.5), ([D4], 2),
+            ([E4], 1), ([E4], 1), ([F4], 1), ([G4], 1), ([G4], 1), ([F4], 1), ([E4], 1), ([D4], 1),
+            ([C4], 1), ([C4], 1), ([D4], 1), ([E4], 1), ([D4], 1.5), ([C4], 0.5), ([C4], 2),
+        ]),
+        PianoSong("Frère Jacques", by: "French, traditional", beat: 0.34, [
+            ([F4], 1), ([G4], 1), ([A4], 1), ([F4], 1), ([F4], 1), ([G4], 1), ([A4], 1), ([F4], 1),
+            ([A4], 1), ([Bb4], 1), ([C5], 2), ([A4], 1), ([Bb4], 1), ([C5], 2),
+            ([C5], 0.5), ([D5], 0.5), ([C5], 0.5), ([Bb4], 0.5), ([A4], 1), ([F4], 1),
+            ([C5], 0.5), ([D5], 0.5), ([C5], 0.5), ([Bb4], 0.5), ([A4], 1), ([F4], 1),
+            ([F4], 1), ([C4], 1), ([F4], 2), ([F4], 1), ([C4], 1), ([F4], 2),
         ]),
     ]
 }
@@ -699,10 +880,12 @@ enum PianoArt {
         rim.lineWidth = 1
         rim.stroke()
 
-        // the icon: a play triangle, or a note bobbing to the song while it plays
+        // the icon: a play triangle, or a note bobbing to the song's pulse while it plays (up on every beat it feels)
         let ic = CGPoint(x: r.minX + 9.5, y: r.midY)
         if let d = s.demo {
-            let beat = sin((t - d.t0) * 2 * .pi / (PianoSong.all[d.song].notes.count > 1 ? 0.9 : 1))
+            let playing = PianoSong.all[d.song]
+            let phase = (t - d.t0 - playing.pickup * playing.beat) / playing.pulse
+            let beat = cos(phase * 2 * .pi)
             drawNote(at: CGPoint(x: ic.x - 1.5, y: ic.y + 3.2 - 1.0 * CGFloat(beat)), scale: 0.95, beamed: false,
                      color: .white, outline: NSColor(srgbRed: 0.20, green: 0.09, blue: 0.30, alpha: 1), alpha: 1)
         } else {
@@ -715,11 +898,25 @@ enum PianoArt {
             pink.setFill(); tri.fill()
             pink.setStroke(); tri.lineWidth = 0.8; tri.stroke()
         }
-        let name = PianoSong.all[song].name as NSString
-        let attrs: [NSAttributedString.Key: Any] = [.font: PianoKeyboard.chipFont,
+        // the name: the song playing, or the one a tap plays next; on two lines when it is long
+        let text = chipText(PianoSong.all[song].name, in: r)
+        let attrs: [NSAttributedString.Key: Any] = [.font: text.font,
                                                     .foregroundColor: NSColor.white.withAlphaComponent(progress != nil ? 1 : 0.9)]
-        let size = name.size(withAttributes: attrs)
-        name.draw(at: NSPoint(x: r.minX + 17, y: (r.midY - size.height / 2).rounded()), withAttributes: attrs)
+        for line in text.lines { (line.text as NSString).draw(at: line.frame.origin, withAttributes: attrs) }
+    }
+
+    /// Where the chip writes a name (top-down): each line's text and its box. On whole half-points, so the text sits on
+    /// the pixel grid at 2x; two lines ride a little high, clear of the progress line along the chip's bottom.
+    static func chipText(_ name: String, in r: NSRect) -> (lines: [(text: String, frame: NSRect)], font: NSFont) {
+        let (lines, font) = PianoKeyboard.chipLines(name)
+        let sizes = lines.map { ($0 as NSString).size(withAttributes: [.font: font]) }
+        let lineHeight = lines.count > 1 ? PianoKeyboard.chipLineHeight : sizes[0].height
+        let top = ((r.midY - lineHeight * CGFloat(lines.count) / 2 - (lines.count > 1 ? 0.75 : 0)) * 2).rounded() / 2
+        let out = lines.indices.map { i -> (text: String, frame: NSRect) in
+            let y = ((top + CGFloat(i) * lineHeight - (sizes[i].height - lineHeight) / 2) * 2).rounded() / 2
+            return (lines[i], NSRect(origin: NSPoint(x: r.minX + 17, y: y), size: sizes[i]))
+        }
+        return (out, font)
     }
 
     // MARK: The mug
