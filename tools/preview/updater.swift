@@ -16,11 +16,14 @@ import CryptoKit
 // app killed, a damaged backup, a power cut mid-install, the agent unloaded, someone else's version or the same version
 // redeployed, an install that never happened; then 24 h of crash-loop watching against launchctl print's real format:
 // 5 abnormal exits in 10 awake minutes roll back, 4 do not, SIGTERM/SIGKILL/exit 0 never count, a reload's runs reset,
-// output it cannot read never counts, progress resumed after a reboot, disarmed at the end, and a deploy that lands at
-// the last moment makes it stand down), the quiet-moment table, and the health check after a launch (any run of the new
-// version, the rollback test hook, nothing the watchdog needs deleted during its 24 h).
+// output it cannot read never counts, progress resumed after a reboot, disarmed at the end, and a deploy that lands or
+// an agent unloaded at the last moment makes it stand down; only a kept copy signed by Ahmad goes back in, checked with
+// the real codesign; nothing in the environment changes a path, a tool or a timing, nor a BASH_ENV, unless the harness
+// passes --harness), the quiet-moment table, and the health check after a launch (any run of the new version, the
+// rollback test hook, nothing the watchdog needs deleted during its 24 h).
 //
-// No launchctl here is ever the real one: every Updater gets a FakeLaunchd, and the watchdog runs with a shim.
+// No launchctl here is ever the real one: every Updater gets a FakeLaunchd, and the watchdog runs with a shim (its runs
+// without --harness, as launchd runs it, stop before any tool but the real PlistBuddy reading a sandbox app).
 //
 // Every app it signs with Ahmad's identity is a 0.x version, so none of them could ever be newer than a real install
 // (and its files are called harness-...); they are deleted at the end even when a check fails.
@@ -810,6 +813,7 @@ do {
     \t<key>ProgramArguments</key>
     \t<array>
     \t\t<string>/bin/bash</string>
+    \t\t<string>-p</string>
     \t\t<string>\(P.watchdogScript.path)</string>
     \t</array>
     \t<key>RunAtLoad</key>
@@ -826,7 +830,8 @@ do {
           plist == Data(golden.utf8), String(decoding: plist, as: UTF8.self))
     check("... and the same every time it is made", UpdateRules.watchdogPlist(P) == plist && UpdateRules.watchdogPlist(P) == UpdateRules.watchdogPlist(P))
     let job = (try? PropertyListSerialization.propertyList(from: plist, format: nil)) as? [String: Any] ?? [:]
-    check("no per-install arguments: /bin/bash and the script, nothing else", job["ProgramArguments"] as? [String] == ["/bin/bash", P.watchdogScript.path])
+    check("no per-install arguments: /bin/bash -p and the script, nothing else (no --harness: the script then takes no settings from the environment)",
+          job["ProgramArguments"] as? [String] == ["/bin/bash", "-p", P.watchdogScript.path])
     check("RunAtLoad (a watch resumes after a reboot), not KeepAlive; its log; named for Login Items",
           job["RunAtLoad"] as? Bool == true && job["KeepAlive"] as? Bool == false && job["Label"] as? String == "ca.loulou.touchbar.update-watchdog"
           && job["StandardOutPath"] as? String == P.watchdogLog.path && job["StandardErrorPath"] as? String == P.watchdogLog.path
@@ -834,7 +839,7 @@ do {
     registerJob(P)
     check("plutil -lint is happy", sh("/usr/bin/plutil", ["-lint", P.watchdogPlist.path]).status == 0)
     check("the script path has spaces and survives as one argument",
-          P.watchdogScript.path.contains(" ") && sh("/usr/bin/plutil", ["-extract", "ProgramArguments.1", "raw", P.watchdogPlist.path])
+          P.watchdogScript.path.contains(" ") && sh("/usr/bin/plutil", ["-extract", "ProgramArguments.2", "raw", P.watchdogPlist.path])
             .output.trimmingCharacters(in: .newlines) == P.watchdogScript.path)
 }
 enum PlistNow { case missing, same, other }
@@ -1058,10 +1063,12 @@ let agentPrint = "launchctl print gui/\(uidNow)/ca.loulou.touchbar"
 
 /// A sandbox mid-install: `installed` in Applications, v0.1 kept as previous, state.json for v0.2 over v0.1 (a fresh
 /// id, returned), the watchdog's registered plist and the agent's. `healthy`: v0.2 already wrote its marker.
-func watchdogSetup(_ name: String, installed: String, previous: String? = "0.1", healthy: Bool = false) -> (UpdaterPaths, String) {
+/// `previousSigning`: how the kept copy is signed (only the real codesign looks: the shim passes anything).
+func watchdogSetup(_ name: String, installed: String, previous: String? = "0.1", healthy: Bool = false,
+                   previousSigning: Signing = .none) -> (UpdaterPaths, String) {
     let P = sandboxPaths(name)
     makeApp(in: P.appsDir, version: installed, signing: .none)
-    if let previous { makeApp(in: dir(P.previousApp.deletingLastPathComponent()), version: previous, signing: .none) }
+    if let previous { makeApp(in: dir(P.previousApp.deletingLastPathComponent()), version: previous, signing: previousSigning) }
     let id = UUID().uuidString
     try! InstallRecord(installing: "0.2", previous: "0.1", id: id).encoded().write(to: dir(P.stateDir).appendingPathComponent("state.json"))
     registerJob(P)
@@ -1072,9 +1079,17 @@ func watchdogSetup(_ name: String, installed: String, previous: String? = "0.1",
     return (P, id)
 }
 var agentFiles = 0
-/// The script run as launchd runs it: no arguments (unless `args`, to prove they are ignored). `agent`: the states its
+/// The job's command line, exactly as its plist hands it to launchd: /bin/bash -p and the script.
+func jobCommand(_ P: UpdaterPaths) -> [String] {
+    let job = UpdateRules.watchdogPlist(P).flatMap { try? PropertyListSerialization.propertyList(from: $0, format: nil) } as? [String: Any]
+    return job?["ProgramArguments"] as? [String] ?? ["(no plist)"]
+}
+/// The script run as launchd runs it (the plist's own command line), plus --harness so that the shims and shortened
+/// timings in the environment count (`harness: false`: exactly what launchd runs, the environment ignored), plus `args`
+/// (to prove they are ignored). `command`: another command line in place of the plist's. `agent`: the states its
 /// launchctl prints of the login agent go through.
-func runWatchdog(_ P: UpdaterPaths, args: [String] = [], env extra: [String: String] = [:], agent: [String]? = nil) -> (status: Int32, calls: [String], output: String) {
+func runWatchdog(_ P: UpdaterPaths, harness: Bool = true, args: [String] = [], env extra: [String: String] = [:], agent: [String]? = nil,
+                 command: [String]? = nil) -> (status: Int32, calls: [String], output: String) {
     try? fm.removeItem(at: callLog)
     var env = shimEnv.merging(extra) { $1 }
     if let agent {
@@ -1083,13 +1098,16 @@ func runWatchdog(_ P: UpdaterPaths, args: [String] = [], env extra: [String: Str
         write(agent.joined(separator: "\n") + "\n", to: f)
         env["SHIM_AGENT"] = f.path
     }
-    let r = sh("/bin/bash", [P.watchdogScript.path] + args, env: env)
+    let cmd = (command ?? jobCommand(P)) + (harness ? ["--harness"] : []) + args
+    let r = sh(cmd[0], Array(cmd.dropFirst()), env: env)
     let calls = ((try? String(contentsOf: callLog, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
     return (r.status, calls, r.output)
 }
 func lastAppLogLine(_ P: UpdaterPaths) -> String {
     ((try? String(contentsOf: P.appLog, encoding: .utf8)) ?? "").split(separator: "\n").last.map(String.init) ?? ""
 }
+/// The watchdog's check of an app: strict, nested code, and Ahmad's requirement (the same the app holds downloads to).
+func verifyCall(_ app: URL) -> String { "codesign --verify --deep --strict -R =\(UpdateRules.requirement) \(app.path)" }
 func disarmed(_ P: UpdaterPaths) -> Bool { !exists(P.stateFile) && !exists(P.watchProgress) && !exists(P.healthyMarker("0.2")) }
 /// Everything but the looks at the login agent.
 func actions(_ calls: [String]) -> [String] { calls.filter { $0 != agentPrint } }
@@ -1119,7 +1137,7 @@ for (label, body) in [("not JSON", "garbage"), ("without an id", #"{"installing"
 do {
     let (P, _) = watchdogSetup("watchdog args ignored", installed: "0.2", healthy: true)
     let r = runWatchdog(P, args: ["0.9", "0.8"], env: ["WATCHDOG_WATCH_SECONDS": "60"], agent: ["0|1|last exit code = (never exited)"])
-    check("arguments are ignored: it watches what state.json says", r.status == 0 && r.output.contains("watching v0.2 (previous v0.1)")
+    check("arguments after --harness are ignored: it watches what state.json says", r.status == 0 && r.output.contains("watching v0.2 (previous v0.1)")
           && !r.output.contains("0.9") && disarmed(P), r.output)
 }
 do {
@@ -1154,10 +1172,10 @@ func rollbackChecks(_ label: String, env: [String: String] = [:], setup: ((Updat
     check("rollback (\(label)): v0.2 kept aside, nothing left at the incoming path",
           UpdateRules.bundleVersion(P.stateDir.appendingPathComponent("rejected/LoulouBar.app")) == "0.2"
           && !exists(P.incomingApp) && !exists(P.appsDir.appendingPathComponent(".LoulouBar-incoming.app.old")) && !exists(P.previousApp))
-    let want = [agentPrint, "codesign --verify --deep --strict \(P.previousApp.path)", "launchctl unload \(mainPlist)", "pkill -x LoulouBar",
-                "pgrep -x LoulouBar"] + extraCalls + ["codesign --verify --deep --strict \(P.installedApp.path)",
+    let want = [agentPrint, verifyCall(P.previousApp), agentPrint, "launchctl unload \(mainPlist)", "pkill -x LoulouBar",
+                "pgrep -x LoulouBar"] + extraCalls + [verifyCall(P.installedApp),
                 "defaults write ca.loulou.touchbar update.badVersions -array-add 0.2", "pkill -x ControlStrip", "launchctl load \(mainPlist)"]
-    check("rollback (\(label)): backup verified first; unload, pkill, bad version recorded, ControlStrip restarted, load",
+    check("rollback (\(label)): backup verified first (Ahmad's requirement), the agent looked at again; unload, pkill, bad version recorded, ControlStrip restarted, load",
           r.calls == want, "\(r.calls)")
     let line = lastAppLogLine(P)
     check("rollback (\(label)): the app log says so", line.hasSuffix("  update: v0.2 not healthy after 10 min awake, rolled back to v0.1")
@@ -1193,7 +1211,7 @@ do {
     let before = inode(P.installedApp)
     let r = runWatchdog(P, env: ["SHIM_FAIL_codesign": "/previous/LoulouBar.app"])
     check("a backup that does not verify: nothing stopped, nothing swapped, the version not marked bad",
-          r.calls == [agentPrint, "codesign --verify --deep --strict \(P.previousApp.path)"]
+          r.calls == [agentPrint, verifyCall(P.previousApp)]
           && inode(P.installedApp) == before && UpdateRules.bundleVersion(P.previousApp) == "0.1", "\(r.calls)")
     check("... said in the app log, and disarmed", lastAppLogLine(P).hasSuffix("update: v0.2 not healthy after 10 min awake, but the kept v0.1 does not verify: no rollback")
           && !exists(P.stateFile) && exists(P.watchdogPlist), lastAppLogLine(P))
@@ -1262,11 +1280,19 @@ do {
 do {
     let real = UpdateRules.watchdogScript(UpdaterPaths.real)
     check("the real script's defaults: 10 min of health checks 5 s apart, 24 h watched, one look every 30 s, 5 crashes in 10 min",
-          real.contains(#"HEALTH_BUDGET="${WATCHDOG_HEALTH_SECONDS:-600}""#) && real.contains(#"CHECK="${WATCHDOG_CHECK_SECONDS:-5}""#)
-          && real.contains(#"WATCH_BUDGET="${WATCHDOG_WATCH_SECONDS:-86400}""#) && real.contains(#"POLL="${WATCHDOG_POLL_SECONDS:-30}""#)
-          && real.contains("CRASH_LIMIT=5\n") && real.contains("CRASH_WINDOW=600\n") && real.contains(#"NAP="${WATCHDOG_NAP:-}""#))
-    check("... and the real tools and places", real.contains(#"PGREP="${PGREP:-/usr/bin/pgrep}""#) && real.contains(#"LAUNCHCTL="${LAUNCHCTL:-/bin/launchctl}""#)
-          && real.contains("D_APPS='/Applications'"))
+          real.contains("setting HEALTH_BUDGET WATCHDOG_HEALTH_SECONDS 600\n") && real.contains("setting CHECK WATCHDOG_CHECK_SECONDS 5\n")
+          && real.contains("setting WATCH_BUDGET WATCHDOG_WATCH_SECONDS 86400\n") && real.contains("setting POLL WATCHDOG_POLL_SECONDS 30\n")
+          && real.contains("CRASH_LIMIT=5\n") && real.contains("CRASH_WINDOW=600\n") && real.contains("setting NAP WATCHDOG_NAP ''\n"))
+    check("... and the real tools and places", real.contains("setting PGREP PGREP /usr/bin/pgrep\n") && real.contains("setting LAUNCHCTL LAUNCHCTL /bin/launchctl\n")
+          && real.contains("setting APPS APPS_DIR '/Applications'\n"))
+    check("... and Ahmad's requirement, for the kept copy and for the restored app", real.contains("REQ=\(q(UpdateRules.requirement))\n")
+          && real.components(separatedBy: #"--verify --deep --strict -R "=$REQ""#).count - 1 == 2 && !real.contains("--strict \"$"))
+    // nothing reads the environment but `setting`, which honors it only under --harness
+    let fromEnv = try! NSRegularExpression(pattern: #"\$\{!?(LAUNCHCTL|DEFAULTS|CODESIGN|PKILL|PGREP|PLISTBUDDY|OSASCRIPT|UPDATE_STATE_DIR|APPS_DIR|LAUNCH_AGENTS_DIR|APP_LOG|WATCHDOG_[A-Z_]*)"#)
+    let gate = #"  if [ -n "$HARNESS" ] && [ -n "${!2:-}" ]; then v="${!2}"; fi"#
+    check("... and no path, tool or timing taken from the environment but through `setting` (under --harness only)",
+          fromEnv.numberOfMatches(in: real, range: NSRange(real.startIndex..., in: real)) == 0 && real.contains(gate + "\n")
+          && real.components(separatedBy: "HARNESS=1").count - 1 == 1 && real.contains(#"if [ "${1:-}" = --harness ]; then HARNESS=1; fi"#))
 }
 let quoted = UpdateRules.shellQuoted("/a b/it's here")
 check("paths are single-quoted words (even with a quote)", sh("/bin/bash", ["-c", "printf %s \(quoted)"]).output == "/a b/it's here")
@@ -1278,8 +1304,8 @@ func code(_ runs: Int, _ c: String) -> String { "0|\(runs)|last exit code = \(c)
 let notLoaded = "113|-|-"
 func rollbackActions(_ P: UpdaterPaths) -> [String] {
     let mainPlist = P.launchAgentsDir.appendingPathComponent("ca.loulou.touchbar.plist").path
-    return ["codesign --verify --deep --strict \(P.previousApp.path)", "launchctl unload \(mainPlist)", "pkill -x LoulouBar", "pgrep -x LoulouBar",
-            "codesign --verify --deep --strict \(P.installedApp.path)", "defaults write ca.loulou.touchbar update.badVersions -array-add 0.2",
+    return [verifyCall(P.previousApp), "launchctl unload \(mainPlist)", "pkill -x LoulouBar", "pgrep -x LoulouBar",
+            verifyCall(P.installedApp), "defaults write ca.loulou.touchbar update.badVersions -array-add 0.2",
             "pkill -x ControlStrip", "launchctl load \(mainPlist)"]
 }
 do {
@@ -1290,7 +1316,8 @@ do {
           r.output)
     check("... exactly as after a failed health check: backup verified, unload, pkill, swap, bad version recorded, ControlStrip, load",
           actions(r.calls) == rollbackActions(P), "\(actions(r.calls))")
-    check("... two looks to see it (plus one to check the agent is loaded when it decides)", prints(r.calls) == 4, "\(prints(r.calls))")
+    check("... two looks to see it (plus two to check the agent is still loaded: when it decides, and right before it stops it)",
+          prints(r.calls) == 5, "\(prints(r.calls))")
     check("... the app log says why", lastAppLogLine(P).hasSuffix("update: v0.2 crash-looped after it was healthy (5 crashes within 10 min awake), rolled back to v0.1"),
           lastAppLogLine(P))
     check("... and disarmed, previous/ used, the job left in place", disarmed(P) && !exists(P.previousApp) && exists(P.watchdogPlist))
@@ -1360,12 +1387,83 @@ do {
         let r = runWatchdog(P, env: ["SHIM_HOOK_codesign": hook.path, "SHIM_HOOK_MATCH_codesign": "/previous/LoulouBar.app"],
                             agent: [neverExited, sig(3), sig(6)])
         check("race, \(label) at the last moment: stands down, stops nothing, swaps nothing, marks nothing bad",
-              r.status == 0 && actions(r.calls) == ["codesign --verify --deep --strict \(P.previousApp.path)"]
+              r.status == 0 && actions(r.calls) == [verifyCall(P.previousApp)]
               && r.output.contains("changed at the last moment") && UpdateRules.bundleVersion(P.previousApp) == "0.1"
               && !exists(P.stateDir.appendingPathComponent("rejected")), "\(actions(r.calls)) \(r.output)")
         check("race, \(label): not even its own files touched", exists(P.stateFile) && exists(P.watchProgress) && exists(P.healthyMarker("0.2"))
               && (label.hasPrefix("a newer") || (try? Data(contentsOf: P.stateFile)) == stateBefore))
     }
+}
+
+do {
+    // Ahmad unloads the agent to test by hand (README) in the second the kept copy is being verified: the race re-check
+    // asks launchd again, and leaves his test run and the app alone
+    let (P, _) = watchdogSetup("race agent unloaded", installed: "0.2", healthy: true)
+    let hook = shims.appendingPathComponent("hook agent unloaded")
+    write(#"echo '113|-|-' >> "$SHIM_AGENT""# + "\n", to: hook)
+    let before = inode(P.installedApp)
+    let r = runWatchdog(P, env: ["SHIM_HOOK_codesign": hook.path, "SHIM_HOOK_MATCH_codesign": "/previous/LoulouBar.app"],
+                        agent: [neverExited, sig(3), sig(6)])
+    check("race, the agent unloaded at the last moment (someone testing by hand): no unload, no pkill, no swap, nothing marked bad, nothing loaded",
+          r.status == 0 && actions(r.calls) == [verifyCall(P.previousApp)] && prints(r.calls) == 5 && inode(P.installedApp) == before
+          && UpdateRules.bundleVersion(P.previousApp) == "0.1" && !exists(P.stateDir.appendingPathComponent("rejected")), "\(r.calls) \(r.output)")
+    check("... said in the app log and disarmed, as when the agent is not loaded when it decides", disarmed(P) && exists(P.watchdogPlist)
+          && lastAppLogLine(P).hasSuffix("update: v0.2 crash-looped after it was healthy (5 crashes within 10 min awake), but the login agent was not loaded: no rollback"),
+          lastAppLogLine(P))
+}
+do {
+    // previous/ and state.json are files any process of hers can write: only Ahmad's own build goes back in. The real
+    // codesign this time (logged, then run).
+    let realCodesign = shim("codesign-real", extra: #"exec /usr/bin/codesign "$@""#)
+    let (A, _) = watchdogSetup("kept copy ad-hoc", installed: "0.2", previousSigning: .adhoc)
+    let before = inode(A.installedApp)
+    let r = runWatchdog(A, env: ["CODESIGN": realCodesign])
+    check("a kept copy that is validly signed, but ad-hoc (not Ahmad's): never swapped in, nothing stopped, nothing marked bad",
+          r.calls == [agentPrint, "codesign-real" + String(verifyCall(A.previousApp).dropFirst("codesign".count))] && inode(A.installedApp) == before
+          && UpdateRules.bundleVersion(A.previousApp) == "0.1" && r.output.contains("is not Ahmad's sound v0.1"), "\(r.calls) \(r.output)")
+    check("... said in the app log, and disarmed", lastAppLogLine(A).hasSuffix("update: v0.2 not healthy after 10 min awake, but the kept v0.1 does not verify: no rollback")
+          && disarmed(A), lastAppLogLine(A))
+    let (B, _) = watchdogSetup("kept copy Ahmad's", installed: "0.2", previousSigning: .ahmad)
+    let r2 = runWatchdog(B, env: ["CODESIGN": realCodesign])
+    check("a kept copy signed with Ahmad's identity: rolled back, and the restored app verifies against his requirement",
+          UpdateRules.bundleVersion(B.installedApp) == "0.1" && r2.output.contains("v0.1 restored, its signature verifies")
+          && r2.calls.contains("defaults write ca.loulou.touchbar update.badVersions -array-add 0.2"), r2.output)
+}
+do {
+    // `launchctl setenv` reaches every job in her session. Run as the plist runs it (no --harness), nothing in the
+    // environment changes where the watchdog looks, what it runs or how long it waits.
+    let A = sandboxPaths("env ignored here")                                 // the folders it was written for: nothing to watch
+    write(UpdateRules.watchdogScript(A), to: A.watchdogScript, mode: 0o700)
+    let (B, _) = watchdogSetup("env ignored there", installed: "0.2", healthy: true)
+    let stateB = try? Data(contentsOf: B.stateFile)
+    let toB = ["UPDATE_STATE_DIR": B.stateDir.path, "APPS_DIR": B.appsDir.path, "LAUNCH_AGENTS_DIR": B.launchAgentsDir.path, "APP_LOG": B.appLog.path]
+    let r = runWatchdog(A, harness: false, env: toB, agent: [neverExited])
+    check("as launchd runs it, folders named in the environment are ignored: its own have nothing to watch, it exits at once",
+          r.status == 0 && r.calls.isEmpty && r.output.isEmpty && (try? Data(contentsOf: B.stateFile)) == stateB && !exists(B.watchdogUpMarker("0.2")), r.output)
+    let r2 = runWatchdog(A, env: toB, agent: [neverExited])
+    check("... (under --harness the same environment counts: it watches those)", exists(B.watchdogUpMarker("0.2")) && r2.output.contains("watching v0.2"), r2.output)
+    let plistBuddyShim = ["PLISTBUDDY": shim("PlistBuddy")]
+    let (C, _) = watchdogSetup("env tools ignored", installed: "0.3", healthy: true)
+    let r3 = runWatchdog(C, harness: false, env: plistBuddyShim)
+    check("as launchd runs it, tools named in the environment are ignored: the real PlistBuddy reads v0.3 (no shim runs) and it stands down",
+          r3.status == 0 && r3.calls.isEmpty && r3.output.contains("the installed app is v0.3, not v0.2"), "\(r3.calls) \(r3.output)")
+    let (C2, _) = watchdogSetup("env tools honored", installed: "0.3", healthy: true)
+    let r4 = runWatchdog(C2, env: plistBuddyShim)
+    check("... (under --harness the shim runs instead)", r4.calls.contains { $0.hasPrefix("PlistBuddy -c Print :CFBundleShortVersionString") }, "\(r4.calls)")
+    // BASH_ENV: plain bash reads that file before the script, and a `readonly CODESIGN=/usr/bin/true` there outlives
+    // anything the script sets (it acts only in the watchdog itself, not in the shims it runs)
+    let sourced = shims.appendingPathComponent("BASH_ENV was read")
+    let bashEnv = shims.appendingPathComponent("BASH_ENV file")
+    write("if [ \"$PPID\" = \"\(getpid())\" ]; then echo read >> \(q(sourced.path)); readonly CODESIGN=/usr/bin/true; fi\n", to: bashEnv)
+    let (E, _) = watchdogSetup("env BASH_ENV", installed: "0.2")
+    let beforeE = inode(E.installedApp)
+    let r5 = runWatchdog(E, env: ["BASH_ENV": bashEnv.path, "SHIM_FAIL_codesign": "/previous/LoulouBar.app"])
+    check("as its plist runs it (bash -p), a BASH_ENV is never read: a kept copy that does not verify still stops the rollback",
+          !exists(sourced) && r5.calls == [agentPrint, verifyCall(E.previousApp)] && inode(E.installedApp) == beforeE, "\(r5.calls) \(r5.output)")
+    let (E2, _) = watchdogSetup("env BASH_ENV plain bash", installed: "0.2")
+    let r6 = runWatchdog(E2, env: ["BASH_ENV": bashEnv.path, "SHIM_FAIL_codesign": "/previous/LoulouBar.app"], command: ["/bin/bash", E2.watchdogScript.path])
+    check("... (plain bash would read it, and that copy would go in: why the plist says -p)", exists(sourced) && UpdateRules.bundleVersion(E2.installedApp) == "0.1",
+          r6.output)
 }
 
 print("14. a reboot or a logout in the middle: the watch resumes")
@@ -1421,7 +1519,7 @@ do {
     write(neverExited + "\n", to: seq)
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/bin/bash")
-    p.arguments = [P.watchdogScript.path]
+    p.arguments = Array(jobCommand(P).dropFirst()) + ["--harness"]
     p.environment = shimEnv.merging(["WATCHDOG_WATCH_SECONDS": "86400", "SHIM_AGENT": seq.path]) { $1 }
     let out = Pipe()
     p.standardOutput = out
@@ -1453,7 +1551,7 @@ do {
     write(neverExited + "\n", to: seq)
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/bin/bash")
-    p.arguments = [P.watchdogScript.path]
+    p.arguments = Array(jobCommand(P).dropFirst()) + ["--harness"]
     p.environment = shimEnv.merging(["WATCHDOG_WATCH_SECONDS": "86400", "SHIM_AGENT": seq.path]) { $1 }
     p.standardOutput = FileHandle.nullDevice
     p.standardError = FileHandle.nullDevice

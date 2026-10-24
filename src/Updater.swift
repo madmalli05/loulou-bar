@@ -190,8 +190,8 @@ enum UpdateRules {
     static let idleMac: Double = 300
     static let minBattery = 20
 
-    // The watchdog's clock, all in awake seconds (sleep does not count). The script's defaults; its environment
-    // overrides exist only for the harness.
+    // The watchdog's clock, all in awake seconds (sleep does not count). Fixed in the script: only the harness
+    // shortens them (--harness, which launchd never passes).
     /// The new version must write healthy-<version> within this (looked for every `healthCheckEvery`).
     static let healthBudget = 600
     static let healthCheckEvery = 5
@@ -475,14 +475,16 @@ enum UpdateRules {
     static func watchdogPlist(_ p: UpdaterPaths) -> Data? {
         let job: [String: Any] = [
             "Label": watchdogLabel,
-            "ProgramArguments": ["/bin/bash", p.watchdogScript.path],
+            // bash -p: no BASH_ENV, no functions and no SHELLOPTS from the environment (`launchctl setenv` reaches every
+            // job in her session), and nothing after the script's path (the script takes no settings without --harness)
+            "ProgramArguments": ["/bin/bash", "-p", p.watchdogScript.path],
             // at every login: a watch cut short by a reboot or a logout resumes; with nothing to watch it exits at once
             "RunAtLoad": true,
             "KeepAlive": false,
             "StandardOutPath": p.watchdogLog.path,
             "StandardErrorPath": p.watchdogLog.path,
-            // launchd.plist(5): an app that installs a legacy plist names itself here, so Login Items shows the
-            // item under LoulouBar rather than as a lone "bash"
+            // launchd.plist(5): an app that installs a legacy plist names itself here. Its program is /bin/bash and
+            // Ahmad's certificate has no Team ID, so macOS may still list the item as "bash" (README: what Layal sees).
             "AssociatedBundleIdentifiers": [bundleID],
         ]
         return try? PropertyListSerialization.data(fromPropertyList: job, format: .xml, options: 0)
@@ -501,7 +503,8 @@ enum UpdateRules {
         # about to install writes it, never the version being watched. Do not edit.
         #
         # Its own launchd job (\#(watchdogLabel)): one permanent job whose plist is the same for every version,
-        # with no arguments. It runs at every login (RunAtLoad) and when an install starts it (launchctl kickstart -k).
+        # with no arguments (/bin/bash -p and this file). It runs at every login (RunAtLoad) and when an install
+        # starts it (launchctl kickstart -k).
         # It is never a child of the app (when the app exits, launchd kills what is left of the app job's process
         # group) and uses nothing from either version of the app. What to watch is in state.json, which only an install
         # writes: with none (every ordinary login) it exits at once.
@@ -519,42 +522,52 @@ enum UpdateRules {
         # watch-progress and the marker go; previous/ stays as the one manual backup.
         #
         # It leaves everything alone if the installed app changes under it (an ssh deploy, even a rebuild of the same
-        # version: looked at once more right before it stops the agent), if the login agent is not loaded when it
-        # decides (someone testing by hand), or if the kept previous version does not verify. To stand a watch down by
-        # hand, remove state.json.
-        # The environment overrides exist only for tools/preview/updater.swift: launchd sets none of them.
+        # version), if the login agent is not loaded when it decides (someone testing by hand; both looked at once more
+        # right before it stops the agent), or if the kept previous version is not Ahmad's signed v<previous>. To stand
+        # a watch down by hand, remove state.json.
+        #
+        # Every path, tool and timing below is fixed: the environment changes none of them (`launchctl setenv` reaches
+        # every job in her session). Only tools/preview/updater.swift changes them, by passing --harness first, which
+        # launchd never does (the job's ProgramArguments are /bin/bash -p and this file) and nothing in the environment
+        # can add. bash -p: no BASH_ENV, no functions and no SHELLOPTS from the environment either.
         set -u
         PATH=/usr/bin:/bin:/usr/sbin:/sbin
 
-        D_STATE=\#(q(p.stateDir.path))
-        D_APPS=\#(q(p.appsDir.path))
-        D_AGENTS=\#(q(p.launchAgentsDir.path))
-        D_APPLOG=\#(q(p.appLog.path))
-        STATE="${UPDATE_STATE_DIR:-$D_STATE}"
-        APPS="${APPS_DIR:-$D_APPS}"
-        AGENTS="${LAUNCH_AGENTS_DIR:-$D_AGENTS}"
-        APPLOG="${APP_LOG:-$D_APPLOG}"
-        LAUNCHCTL="${LAUNCHCTL:-/bin/launchctl}"
-        DEFAULTS="${DEFAULTS:-/usr/bin/defaults}"
-        CODESIGN="${CODESIGN:-/usr/bin/codesign}"
-        PKILL="${PKILL:-/usr/bin/pkill}"
-        PGREP="${PGREP:-/usr/bin/pgrep}"
-        PLISTBUDDY="${PLISTBUDDY:-/usr/libexec/PlistBuddy}"
-        OSASCRIPT="${OSASCRIPT:-/usr/bin/osascript}"
+        HARNESS=""
+        if [ "${1:-}" = --harness ]; then HARNESS=1; fi
+        # setting NAME VARIABLE VALUE: NAME is VALUE, or under --harness the environment's VARIABLE when it is set
+        setting() {
+          local v="$3"
+          if [ -n "$HARNESS" ] && [ -n "${!2:-}" ]; then v="${!2}"; fi
+          printf -v "$1" '%s' "$v"
+        }
+        setting STATE UPDATE_STATE_DIR \#(q(p.stateDir.path))
+        setting APPS APPS_DIR \#(q(p.appsDir.path))
+        setting AGENTS LAUNCH_AGENTS_DIR \#(q(p.launchAgentsDir.path))
+        setting APPLOG APP_LOG \#(q(p.appLog.path))
+        setting LAUNCHCTL LAUNCHCTL /bin/launchctl
+        setting DEFAULTS DEFAULTS /usr/bin/defaults
+        setting CODESIGN CODESIGN /usr/bin/codesign
+        setting PKILL PKILL /usr/bin/pkill
+        setting PGREP PGREP /usr/bin/pgrep
+        setting PLISTBUDDY PLISTBUDDY /usr/libexec/PlistBuddy
+        setting OSASCRIPT OSASCRIPT /usr/bin/osascript
         # awake seconds
-        HEALTH_BUDGET="${WATCHDOG_HEALTH_SECONDS:-\#(healthBudget)}"
-        CHECK="${WATCHDOG_CHECK_SECONDS:-\#(healthCheckEvery)}"
-        WATCH_BUDGET="${WATCHDOG_WATCH_SECONDS:-\#(watchBudget)}"
-        POLL="${WATCHDOG_POLL_SECONDS:-\#(pollEvery)}"
-        GRACE="${WATCHDOG_GRACE_SECONDS:-60}"
+        setting HEALTH_BUDGET WATCHDOG_HEALTH_SECONDS \#(healthBudget)
+        setting CHECK WATCHDOG_CHECK_SECONDS \#(healthCheckEvery)
+        setting WATCH_BUDGET WATCHDOG_WATCH_SECONDS \#(watchBudget)
+        setting POLL WATCHDOG_POLL_SECONDS \#(pollEvery)
+        setting GRACE WATCHDOG_GRACE_SECONDS 60
         CRASH_LIMIT=\#(crashLimit)
         CRASH_WINDOW=\#(crashWindow)
         SAVE_EVERY=60
         # real seconds. WATCHDOG_NAP: every nap sleeps this instead, while the awake seconds above still count
-        NAP="${WATCHDOG_NAP:-}"
-        SETTLE="${WATCHDOG_SETTLE:-1}"
-        KILL_WAIT="${WATCHDOG_KILL_WAIT:-2}"
-        STRIP_WAIT="${WATCHDOG_STRIP_WAIT:-2}"
+        setting NAP WATCHDOG_NAP ''
+        setting SETTLE WATCHDOG_SETTLE 1
+        setting KILL_WAIT WATCHDOG_KILL_WAIT 2
+        setting STRIP_WAIT WATCHDOG_STRIP_WAIT 2
+        # what the app requires of every download (UpdateRules.requirement): a rollback puts back only Ahmad's own build
+        REQ=\#(q(requirement))
 
         MAIN_JOB="gui/$UID/\#(mainLabel)"
         APP="$APPS/LoulouBar.app"
@@ -744,16 +757,18 @@ enum UpdateRules {
           return 0
         }
 
+        # The login agent not loaded when it decides means someone is working on this Mac by hand (a test run with
+        # open -n, a deploy): not ours to judge. Only this watch's own files go.
+        hands_off_unloaded() {
+          say "the login agent is not loaded (someone working by hand?): not judging v$NEW, leaving everything as it is"
+          applog "v$NEW $1, but the login agent was not loaded: no rollback"
+          disarm
+          exit 0
+        }
+
         roll_back() {
           local why="$1" kept now
-          # The login agent not loaded when it decides means someone is working on this Mac by hand (a test run with
-          # open -n, a deploy): not ours to judge.
-          if agent_unloaded; then
-            say "the login agent is not loaded (someone working by hand?): not judging v$NEW, leaving everything as it is"
-            applog "v$NEW $why, but the login agent was not loaded: no rollback"
-            disarm
-            exit 0
-          fi
+          if agent_unloaded; then hands_off_unloaded "$why"; fi
           say "v$NEW $why: rolling back to v$PREV"
           if [ ! -d "$PREVIOUS" ] && [ -d "$INCOMING" ] && [ "$(version_of "$INCOMING")" = "$PREV" ]; then
             # cut short (a power cut) between the install's swap and keeping the old app: it is still next to the app
@@ -765,21 +780,24 @@ enum UpdateRules {
             disarm
             exit 1
           fi
-          # never swap in a damaged copy: checked before anything is stopped
+          # never swap in a damaged copy, nor anything but Ahmad's own build (previous/ and state.json are only files
+          # in her Library: the same requirement the app holds every download to): checked before anything is stopped
           kept="$(version_of "$PREVIOUS")"
-          if [ "$kept" != "$PREV" ] || ! "$CODESIGN" --verify --deep --strict "$PREVIOUS" >/dev/null 2>&1; then
-            say "the kept copy (v${kept:-?}) is not a sound v$PREV: not rolling back"
+          if [ "$kept" != "$PREV" ] || ! "$CODESIGN" --verify --deep --strict -R "=$REQ" "$PREVIOUS" >/dev/null 2>&1; then
+            say "the kept copy (v${kept:-?}) is not Ahmad's sound v$PREV: not rolling back"
             applog "v$NEW $why, but the kept v$PREV does not verify: no rollback"
             disarm
             exit 1
           fi
-          # The last moment before it stops anything: an ssh deploy may have landed since it decided (even a rebuild of
-          # the same version), or a newer install replaced state.json. Then it touches nothing at all.
+          # The last moment before it stops anything (verifying the copy takes a second or so): an ssh deploy may have
+          # landed since it decided (even a rebuild of the same version), or a newer install replaced state.json. Then
+          # it touches nothing at all. Or someone unloaded the agent to work by hand: hands off, as above.
           now="$(installed_version)"
           if [ "$now" != "$NEW" ] || [ "$(app_identity)" != "$SEEN_ID" ] || ! still_armed; then
             say "LoulouBar.app or state.json changed at the last moment (the app is v${now:-?}; an ssh deploy?): not rolling back, leaving everything as it is"
             exit 0
           fi
+          if agent_unloaded; then hands_off_unloaded "$why"; fi
           "$LAUNCHCTL" unload "$MAIN_PLIST" >/dev/null 2>&1
           "$PKILL" -x LoulouBar >/dev/null 2>&1
           /bin/sleep "$SETTLE"
@@ -790,7 +808,7 @@ enum UpdateRules {
             /bin/sleep "$SETTLE"
           fi
           if restore_previous; then
-            if "$CODESIGN" --verify --deep --strict "$APP" >/dev/null 2>&1; then say "v$PREV restored, its signature verifies"
+            if "$CODESIGN" --verify --deep --strict -R "=$REQ" "$APP" >/dev/null 2>&1; then say "v$PREV restored, its signature verifies"
             else say "WARNING: the restored v$PREV does not verify"; fi
             "$DEFAULTS" write \#(bundleID) update.badVersions -array-add "$NEW"
             applog "v$NEW $why, rolled back to v$PREV"
