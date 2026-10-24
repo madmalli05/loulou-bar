@@ -209,7 +209,7 @@ let kFamily = !CommandLine.arguments.contains("--no-family")
 /// Self-updates from GitHub Releases (Updater.swift): her login agent (never a test run started with `open -n`) checks
 /// 2 min after launch, every 3 h and after a wake, and installs a verified release at a quiet moment; a watchdog puts
 /// the previous version back if the new one is not healthy. `--no-update` turns the checks off, and so does
-/// `defaults write ca.loulou.touchbar updatesPaused -bool YES`.
+/// `defaults write ca.loulou.touchbar updatesPaused -bool YES` (read at every check, so NO resumes without a restart).
 let kUpdate = !CommandLine.arguments.contains("--no-update")
 
 /// --probe-touches: every 15 s for 3 minutes, log what each way of hearing touches on the Touch Bar has heard
@@ -371,7 +371,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     private var codeBlueArmed = true
     /// A camera on means a call: no moment then. A stored property (CoreMediaIO holds its listeners unretained).
     private let callCamera = CameraWatch()
-    /// Self-updates (Updater.swift): her login agent only, nil in a test run.
+    /// Self-updates (Updater.swift): checks and installs in her login agent only; a test run only proves a
+    /// just-installed version healthy.
     private var updater: Updater?
     /// The easter egg (--disco): the last taps on the mug (within 2 s), each with what it wore just before.
     private var mugTaps: [(t: CFTimeInterval, before: MugOutfit)] = []
@@ -550,15 +551,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in self?.keys.simulateTyping(wpm: w, seconds: 30) }
             }
         }
-        if Updater.isLoginAgent(), let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
-           UpdateRules.components(v) != nil {
+        if let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String, UpdateRules.components(v) != nil {
             let u = Updater(running: v)
-            u.onRestart = { [weak self] in self?.teardown(); exit(0) }      // like SIGTERM: the Control Strip slot first
             updater = u
-            // state.json is read off the main thread: the greeting waits for it (milliseconds), because a launch right
-            // after a background update restarts her bar without one
-            u.start(checks: kUpdate && !UserDefaults.standard.bool(forKey: Updater.Key.paused)) { [weak self] justInstalled in
-                if !justInstalled { self?.greet() }
+            if Updater.isLoginAgent() {
+                u.onRestart = { [weak self] in self?.teardown(); exit(0) }      // like SIGTERM: the Control Strip slot first
+                // state.json is read off the main thread: the greeting waits for it (milliseconds), because a launch
+                // right after a background update restarts her bar without one. updatesPaused is read at every check
+                // and tick (not here), so setting it back to NO resumes without a restart.
+                u.start(checks: kUpdate) { [weak self] justInstalled in
+                    if !justInstalled { self?.greet() }
+                }
+            } else {
+                // a test run never checks or installs; if it is the version just installed it proves it healthy too
+                u.startHealthOnly()
+                greet()
             }
         } else {
             greet()

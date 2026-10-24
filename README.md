@@ -379,43 +379,72 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
 
 ## Self-updates (src/Updater.swift)
 Her Mac updates itself from this repo's GitHub Releases, so finished releases reach her in Beirut without ssh
-(Tailscale is for tests and debugging). Only her login agent does it (launchd sets XPC_SERVICE_NAME=ca.loulou.touchbar);
-a test run started with `open -n -a ... --args ...` never checks or installs anything.
+(Tailscale is for tests and debugging). Only her login agent checks and installs (launchd sets
+XPC_SERVICE_NAME=ca.loulou.touchbar); a test run started with `open -n -a ... --args ...` never does. A test run of a
+version that was just installed does prove it healthy, though (see Health).
 
   - **When**: 2 min after launch, every 3 h, and after a wake if the last check was over 30 min ago. All network,
-    file, signature and launchctl work is on a private queue; never the main thread.
+    file, unpacking, signature and launchctl work is on a private queue; never the main thread.
   - **Check**: `GET /repos/madmalli05/loulou-bar/releases/latest` (drafts and prereleases never come back from it).
     The tag must be `vX.Y[.Z[.W]]` and newer than what runs, and not in `update.badVersions`. The release needs
-    exactly `LoulouBar-v<ver>.tar.gz` (50 MB max) and `LoulouBar-v<ver>.tar.gz.sha256`. Both are downloaded into
-    `~/Library/Application Support/LoulouBar/update/`; the token goes only to api.github.com, never to the storage host
-    GitHub redirects to.
-  - **Verify**: SHA-256; tar gives exactly one real `LoulouBar.app`; its signature satisfies
+    exactly `LoulouBar-v<ver>.tar.gz` (50 MB max) and `LoulouBar-v<ver>.tar.gz.sha256`. Both are downloaded into a
+    fresh `download-<uuid>` folder in `~/Library/Application Support/LoulouBar/update/`; the token goes only to
+    api.github.com, never to the storage host GitHub redirects to.
+  - **Verify**: complete download (the size GitHub announced); SHA-256; gzip only, unpacked by `gzip -dc` and cut off
+    past 200 MB, then a plain tar whose first entry is LoulouBar.app (tar would otherwise take any compressor under
+    `-xzf` and write without limit: a few KB of bzip2 can fill the disk); tar into a fresh `extract-<uuid>` folder
+    gives exactly one real `LoulouBar.app`; its signature satisfies
     `identifier "ca.loulou.touchbar" and certificate root = H"4d6cdd...638d"` (Ahmad's identity, build.sh); its sealed
-    Info.plist says ca.loulou.touchbar at exactly that version (an old build relabeled as new fails). A copy goes to
-    `~/Documents/loulou/releases/` so rollback.sh keeps working. Log: `update: v<ver> downloaded and verified`.
+    Info.plist says ca.loulou.touchbar at exactly that version (an old build relabeled as new fails). Work folders are
+    always removed, whatever modes tar gave them. A copy goes to `~/Documents/loulou/releases/` so rollback.sh keeps
+    working. Log: `update: v<ver> downloaded and verified`. An upload that fails verification is remembered in
+    `update.rejected` (`<ver>:<asset id>`) and not downloaded again until Ahmad uploads a new file (a cut connection
+    or a full disk is not remembered: it is tried again at the next check).
+  - **Staged is not installed yet**: the staged copy (`update/staged/`, with its `release.json`) goes in only while a
+    check in this run says it is still exactly the latest release (same version, same upload). Pull the release
+    (delete it, or make it a prerelease), re-upload a fixed file, or mark the version bad, and the staged copy is
+    dropped at the next check; a 404 (no release at all) drops it too. A copy staged before a restart waits for a check.
   - **Install, at a quiet moment**: nothing running (greeting, disco, moment, full-bar game, Mug Run run, mode switch,
     pomodoro), no camera on, Touch Bar untouched for 10 min, nobody at the Mac for 5 min (or the display asleep), on
     the charger or above 20%. Then: verify the staged copy again, write `state.json`, start the watchdog (its own
-    launchd job, `~/Library/LaunchAgents/ca.loulou.touchbar.update-watchdog.plist`), swap the new app into
+    launchd job, `~/Library/LaunchAgents/ca.loulou.touchbar.update-watchdog.plist`) and wait until it is actually
+    running (it touches `update/watchdog-up-<ver>`; launchd can accept a job it never runs), swap the new app into
     `/Applications/LoulouBar.app` atomically (renamex_np RENAME_SWAP: the app is never missing, even on a power cut),
-    keep the old one in `update/previous/`, log `update: installed v<ver>, restarting` and exit; launchd starts the new one.
+    keep the old one in `update/previous/` (the backup before it is only deleted once the new backup is in place), log
+    `update: installed v<ver>, restarting` and exit; launchd starts the new one. A version that fails to install 3
+    times (an hour apart) is left alone until a newer release (`update.installFailures`).
+  - **The watchdog in Login Items**: each install adds that plist, so macOS may show Layal "Background Items Added".
+    Its program is /bin/bash; the plist names LoulouBar (`AssociatedBundleIdentifiers`) so Login Items can show it
+    under LoulouBar. Tell her to leave it on: switched off, the watchdog never starts, so nothing is installed (and
+    after 3 tries the version is left alone).
   - **Health**: the new version skips the launch greeting (her bar should not greet her out of nowhere), and after
-    120 s of awake time with a working main thread writes `update/healthy-<ver>` (`update: v<ver> healthy`).
+    120 s of awake time with a working main thread writes `update/healthy-<ver>` (`update: v<ver> healthy`). Any run
+    of that version does it, a test run with `open -n` included, so testing the new version by hand in the first
+    10 minutes does not get it rolled back.
   - **Rollback (automatic)**: the watchdog checks every 5 s for 120 checks (~10 min awake; sleep does not count). No
-    healthy marker by then: it unloads the agent, swaps the previous app back, `codesign --verify`s it, adds the bad
-    version to `update.badVersions` (never installed again), appends
-    `update: v<ver> not healthy after 10 min awake, rolled back to v<prev>` to the app log and loads the agent again. If
-    the installed version changes under it (an ssh deploy) it leaves everything alone. It removes itself when done.
+    healthy marker by then: it checks the kept previous app first (`codesign --verify --deep --strict` and its
+    version; a damaged copy is never swapped in), unloads the agent, kills LoulouBar (SIGKILL if a hung main thread
+    ignored the SIGTERM), swaps the previous app back, `codesign --verify`s it, adds the bad version to
+    `update.badVersions` (never installed again), restarts ControlStrip (the killed version never released its Control
+    Strip item, as in rollback.sh), appends `update: v<ver> not healthy after 10 min awake, rolled back to v<prev>` to
+    the app log and loads the agent again. It leaves everything alone if the installed app changes under it (an ssh
+    deploy, even a rebuild of the same version), or if the login agent is not loaded when it decides (someone
+    testing by hand). It removes itself when done. Not covered: a version that passes its first 2 minutes and
+    crashes later (say when a moment fires at 22:30) is not rolled back automatically: use rollback.sh.
 
 Install the token (once, Ahmad, while her Mac is reachable). Create a **fine-grained** personal access token on
 GitHub: Repository access "Only select repositories" -> `madmalli05/loulou-bar`; Repository permissions -> Contents:
-**Read-only** (Metadata read-only comes with it); nothing else. Then run this, paste the token, press Enter, then Ctrl-D:
+**Read-only** (Metadata read-only comes with it); nothing else. Give it the longest expiry GitHub offers and put the
+expiry date in your calendar: when it expires her Mac stops updating, and the only sign is one line in her log
+(`GitHub refused the token`). Then run this, paste the token, press Enter, then Ctrl-D:
 
     ssh layalmalli@Layals-MacBook-Pro.local 'umask 077; mkdir -p "$HOME/Library/Application Support/LoulouBar"; cat > "$HOME/Library/Application Support/LoulouBar/github-token"'
 
+That name only resolves on the same network. To renew it once she is in Beirut, run the same thing over Tailscale,
+with her Mac's Tailscale name in place of `Layals-MacBook-Pro.local` (for example `ssh layalmalli@<her-tailscale-name> '...'`).
+
 The app refuses a token file that is missing, not hers, a symlink, or readable by anyone else (mode must be 600 or
-400), says so once in the log, and does not check. The token is never logged and never put in a URL. When it
-expires, install a new one the same way (the log says `GitHub refused the token`).
+400), says so once in the log, and does not check. The token is never logged and never put in a URL.
 
 Publish (on Ahmad's Mac, canonical checkout, branch main, clean tree, VERSION already bumped and committed):
 
@@ -424,21 +453,42 @@ Publish (on Ahmad's Mac, canonical checkout, branch main, clean tree, VERSION al
     bash tools/release.sh 1.45.1 "try this first" --prerelease      # a prerelease: never reaches her Mac
 
 It refuses a version not greater than the latest tag, a VERSION file that disagrees, a dirty tree, another branch,
-and a build not signed by Ahmad's identity (build.sh's ad-hoc fallback on another Mac). Outputs
-`LoulouBar-v<ver>.tar.gz` and `.sha256` in the repo root (git-ignored). A release goes out within ~3 h of her Mac being
-awake, at the next quiet moment.
+and a build not signed by Ahmad's identity (build.sh's ad-hoc fallback on another Mac), and checks the tarball the way
+her Mac will. Outputs `LoulouBar-v<ver>.tar.gz` and `.sha256` in the repo root (git-ignored). A release goes out within
+~3 h of her Mac being awake, at the next quiet moment. To pull a release that has not gone in yet, delete it or make it
+a prerelease: a staged copy is dropped at her next check.
 
 On her Mac (over Tailscale):
 
-    defaults write ca.loulou.touchbar updatesPaused -bool YES      # stop checks and installs (YES -> NO to resume)
+    defaults write ca.loulou.touchbar updatesPaused -bool YES      # stop checks and installs; NO resumes them at the
+                                                                   # next check (no restart needed)
     defaults write ca.loulou.touchbar update.fastOnce -bool YES    # test hook, one shot: at the next launch, check
                                                                    # after 15 s and install as soon as nothing runs
+                                                                   # (only for what that first check finds)
     pkill -x LoulouBar                                             # restart the app (KeepAlive starts it again)
     defaults delete ca.loulou.touchbar update.badVersions          # forget versions the watchdog rolled back
+    defaults delete ca.loulou.touchbar update.rejected             # try a refused upload again
+    defaults delete ca.loulou.touchbar update.installFailures      # try a version that failed to install again
     grep ' update: ' ~/Library/Logs/LoulouBar.log                  # what the updater did
     cat ~/Library/Application\ Support/LoulouBar/update/watchdog.log   # what the watchdog did
     bash ~/Documents/loulou/rollback.sh 1.44                       # manual rollback still works (pause first, or
                                                                    # the next check reinstalls the latest)
+
+Manual work in the 10 minutes after an install: a test run of the new version proves it healthy, and the watchdog
+stands down if the agent is unloaded when it decides. To be sure, stand it down first:
+
+    launchctl bootout gui/$(id -u)/ca.loulou.touchbar.update-watchdog; rm -f ~/Library/LaunchAgents/ca.loulou.touchbar.update-watchdog.plist
+
+Test the rollback on her Mac once, before relying on it (it has only run against shims): publish a throwaway release
+(say v1.45.1 of the same code), then over Tailscale
+
+    defaults write ca.loulou.touchbar update.failHealthOnce -bool YES   # one shot: the next just-installed version
+    defaults write ca.loulou.touchbar update.fastOnce -bool YES         # will NOT report healthy
+    pkill -x LoulouBar
+
+It installs within a minute, never reports healthy, and ~10 min later the watchdog puts the previous version back
+(`rolled back to v...` in the app log; the bar and its Control Strip working). Then
+`defaults delete ca.loulou.touchbar update.badVersions` and publish the next real release above the throwaway one.
 
 `--no-update` in the agent's arguments also turns checks off. The health check of a just-installed version runs
 even when paused, so a pause never makes the watchdog roll back a good version.

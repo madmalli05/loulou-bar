@@ -7,8 +7,8 @@
 # than the latest vX.Y tag, VERSION already says it, the tree is clean and the branch is main. Then: build.sh; refuses
 # a build that is not signed by his identity (that also catches build.sh's ad-hoc fallback, which her Mac would
 # refuse); packs LoulouBar-v<ver>.tar.gz and LoulouBar-v<ver>.tar.gz.sha256; checks that tarball the way the app
-# will (checksum, one LoulouBar.app, signature, the version in its Info.plist); tags v<ver> (annotated), pushes the
-# tag and creates the GitHub release with both files.
+# will (checksum, gzip, unpacked size, a tar whose first entry is LoulouBar.app, one LoulouBar.app, signature, the
+# version in its Info.plist); tags v<ver> (annotated), pushes the tag and creates the GitHub release with both files.
 #   --prerelease  a GitHub prerelease: releases/latest skips prereleases, so it never reaches her Mac
 #   --dry-run     everything except the tag and the release (nothing is created, pushed or published)
 # If the push or the release fails after the tag was made, run the same command again: it carries on from the tag.
@@ -18,6 +18,7 @@ REQ='identifier "ca.loulou.touchbar" and certificate root = H"4d6cdd609a0571520e
 REPO="madmalli05/loulou-bar"
 VERSION_RE='^[0-9]+(\.[0-9]+){1,3}$'
 MAX_BYTES=$((50 * 1024 * 1024))
+MAX_UNPACKED=$((200 * 1024 * 1024))      # UpdateRules.maxUnpacked
 
 die() { echo "release: $*" >&2; exit 1; }
 usage() { echo "usage: bash tools/release.sh <version> \"<notes>\" [--prerelease] [--dry-run]" >&2; exit 2; }
@@ -93,8 +94,8 @@ codesign --verify --deep --strict -R "=$REQ" LoulouBar.app \
 TAR="LoulouBar-v$VER.tar.gz"
 SUM="$TAR.sha256"
 rm -f "$TAR" "$SUM"
-# one top-level entry, LoulouBar.app, and no AppleDouble or extended-attribute baggage
-COPYFILE_DISABLE=1 tar --no-mac-metadata -czf "$TAR" LoulouBar.app
+# one top-level entry, LoulouBar.app, and no AppleDouble, extended-attribute, ACL or flag baggage
+COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --no-acls --no-fflags -czf "$TAR" LoulouBar.app
 HASH="$(shasum -a 256 "$TAR" | cut -d' ' -f1)"
 printf '%s  %s\n' "$HASH" "$TAR" > "$SUM"
 
@@ -104,13 +105,23 @@ SIZE="$(stat -f %z "$TAR")"
 CHECK="$(mktemp -d "${TMPDIR:-/tmp}/loulou-release.XXXXXX")"
 trap 'rm -rf "$CHECK"' EXIT
 [ "$(shasum -a 256 "$TAR" | cut -d' ' -f1)" = "$(cut -d' ' -f1 "$SUM")" ] || die "the .sha256 does not match"
-tar -xzf "$TAR" -C "$CHECK"
-[ "$(ls -A "$CHECK")" = "LoulouBar.app" ] || die "$TAR must hold exactly LoulouBar.app"
-[ -d "$CHECK/LoulouBar.app" ] && [ ! -L "$CHECK/LoulouBar.app" ] || die "LoulouBar.app in $TAR is not a real folder"
-codesign --verify --deep --strict -R "=$REQ" "$CHECK/LoulouBar.app" || die "the app in $TAR does not verify"
-[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$CHECK/LoulouBar.app/Contents/Info.plist")" = "$VER" ] \
+# the app gunzips under a cap and only then runs tar on the plain tar (Updater.swift, UpdateRules.gunzip/isAppTar)
+[ "$(head -c 3 "$TAR" | xxd -p)" = "1f8b08" ] || die "$TAR is not gzip: the app would refuse it"
+gzip -dc "$TAR" > "$CHECK/payload.tar"
+UNPACKED="$(stat -f %z "$CHECK/payload.tar")"
+[ "$UNPACKED" -le $MAX_UNPACKED ] || die "$TAR unpacks to $UNPACKED bytes: the app refuses anything over 200 MB"
+FIRST="$(head -c 23 "$CHECK/payload.tar" | tr -d '\0')"
+MAGIC="$(dd if="$CHECK/payload.tar" bs=1 skip=257 count=5 2>/dev/null)"
+[[ $MAGIC == ustar && ( $FIRST == LoulouBar.app* || $FIRST == PaxHeader/LoulouBar.app* ) ]] \
+  || die "$TAR does not start with LoulouBar.app: the app would refuse it"
+mkdir "$CHECK/x"
+tar -xf "$CHECK/payload.tar" -C "$CHECK/x" --no-same-owner --no-acls --no-fflags --no-xattrs --no-mac-metadata
+[ "$(ls -A "$CHECK/x")" = "LoulouBar.app" ] || die "$TAR must hold exactly LoulouBar.app"
+[ -d "$CHECK/x/LoulouBar.app" ] && [ ! -L "$CHECK/x/LoulouBar.app" ] || die "LoulouBar.app in $TAR is not a real folder"
+codesign --verify --deep --strict -R "=$REQ" "$CHECK/x/LoulouBar.app" || die "the app in $TAR does not verify"
+[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$CHECK/x/LoulouBar.app/Contents/Info.plist")" = "$VER" ] \
   || die "the app in $TAR is not v$VER"
-echo "release: $TAR ($SIZE bytes) verified: sha256 $HASH"
+echo "release: $TAR ($SIZE bytes, $UNPACKED unpacked) verified: sha256 $HASH"
 
 # ---- publish ---------------------------------------------------------------------------------------------------
 PRE_FLAG=""
