@@ -2,13 +2,16 @@ import Cocoa
 
 // ===========================================================================
 // THE FAMILY HOUSE, LIVE: a cut-away dollhouse across the whole bar. The Lebanese apartment, room by room (Loulou's
-// room, Yasso's room, Baba & Mama's room, the kitchen, the dining room, the living room, the balcony over the sea), then
-// a little stretch of sea and sky with the plane going back and forth, then AHMAD'S ROOM IN MONTREAL (red brick, a
-// radiator under the window), on Montreal time. Everybody lives in REAL TIME from the clock:
+// room, Yasso's room, Baba & Mama's room, the kitchen, the dining room, the living room, the balcony over the sea),
+// then BABA'S GARDEN (a real plot of soil past the balcony's railing, OUTSIDE the building itself: no ceiling, no
+// walls, just the open sky, a low fence at its gate - raised beds, a trellis of climbing beans, a potting bench, a
+// wheelbarrow, a hose, a compost corner; no trees), then a little stretch of sea and sky with the plane going back
+// and forth, then AHMAD'S ROOM IN MONTREAL (red brick, a radiator under the window), on Montreal time. Everybody
+// lives in REAL TIME from the clock:
 //
-//   BABA    coffee on the balcony at dawn, a little work in his garden corner (tomatoes on their stakes, a row of
-//           mint), the paper, the news, a book, lunch, his afternoon nap on the sofa, the evening news at eight,
-//           TV with Mama, bed at eleven
+//   BABA    coffee on the balcony at dawn, then out to his garden (raised beds, tomatoes on their stakes, a row of
+//           mint, herbs, beans on the trellis), the paper, the news, a book, lunch, his afternoon nap on the sofa,
+//           the evening news at eight, TV with Mama, bed at eleven
 //   MAMA    makes the coffee, waters her plants, cooks (the day's dish), chops parsley, washes up, talks on the phone
 //           (with Ahmad, from the balcony, when he is free in Montreal: the signal goes over the sea), lunch, TV
 //   LOULOU  at the hospital on weekday daytimes (her room empty, her white coat gone from its hook), otherwise studying
@@ -33,7 +36,7 @@ import Cocoa
 // MARK: - Rooms and the things in them
 
 enum HouseRoom: String, CaseIterable {
-    case loulou, yasso, parents, kitchen, dining, living, balcony, ahmad
+    case loulou, yasso, parents, kitchen, dining, living, balcony, garden, ahmad
     /// Ahmad's slot while he is at the gym.
     case gym
 
@@ -46,11 +49,14 @@ enum HouseRoom: String, CaseIterable {
         case .dining:  return "The dining room"
         case .living:  return "The living room"
         case .balcony: return "The balcony"
+        case .garden:  return "The garden"
         case .ahmad:   return "Ahmad's room"
         case .gym:     return "The gym"
         }
     }
     var inMontreal: Bool { self == .ahmad || self == .gym }
+    /// Open to the sky, no interior walls or ceiling of its own (the balcony, the garden beyond it).
+    var outdoors: Bool { self == .balcony || self == .garden }
 }
 
 /// A thing in a room. Its width is fixed (pt); where it stands comes from the plan.
@@ -61,7 +67,9 @@ enum HouseThing: String {
     // standing
     case bed, doubleBed, nightstand, wardrobe, dresser, desk, vanity, skeleton, plant, smallPlant, floorLamp, speaker, radiator
     case dumbbells, sofa, armchair, tv, rug, diningTable, buffet, fridge, counter, stove, sink
-    case balconyView, balconyChair, balconyTable, flowerPots, lemonTree, laundry, railing, gardenBed
+    case balconyView, balconyChair, balconyTable, flowerPots, lemonTree, laundry, railing
+    // the garden, beyond the balcony
+    case gardenBed, herbBed, trellis, wheelbarrow, pottingBench, wateringCan, hose, compostBin, gardenFence
     case gymRack, gymBench, gymMirror
 
     var width: CGFloat {
@@ -116,6 +124,14 @@ enum HouseThing: String {
         case .laundry: return 14
         case .railing: return 1              // the whole room
         case .gardenBed: return 12
+        case .herbBed: return 12
+        case .trellis: return 10
+        case .wheelbarrow: return 9
+        case .pottingBench: return 16
+        case .wateringCan: return 5
+        case .hose: return 6
+        case .compostBin: return 10
+        case .gardenFence: return 8
         case .gymRack: return 26
         case .gymBench: return 18
         case .gymMirror: return 54
@@ -134,7 +150,7 @@ struct HousePiece {
     var id = 0
 }
 
-enum HouseFloor { case wood, cementTiles, checker, terracotta, oak, rubber }
+enum HouseFloor { case wood, cementTiles, checker, terracotta, oak, rubber, soil }
 
 /// A room's walls: two tones top to bottom and a pattern.
 struct HouseWalls {
@@ -156,10 +172,14 @@ struct HouseRoomPlan {
 /// takes its place while he is there). Rearrange rooms or furniture here; everything else follows.
 struct HousePlan {
     var beirut: [HouseRoomPlan]
+    /// The garden: open air just past the balcony's edge, OUTSIDE the Beirut building itself (no wall of its own,
+    /// no ceiling slab over it - it sits beyond `beirutEnd`, under the same sky as the balcony and the sea).
+    var garden: HouseRoomPlan
     var sea: CGFloat
     var montreal: HouseRoomPlan
     var gym: HouseRoomPlan
-    /// Neighbours you walk between straight through the wall (the living room's French door to the balcony).
+    /// Neighbours you walk between straight through the wall (the living room's French door to the balcony), or,
+    /// for the balcony and the garden, straight through the open air with no wall between them at all.
     var openings: [(HouseRoom, HouseRoom)]
 
     static let wall: CGFloat = 2.4
@@ -205,7 +225,7 @@ struct HousePlan {
                           pieces: [HousePiece(thing: .clock, at: 0.06), HousePiece(thing: .plates, at: 0.215),
                                    HousePiece(thing: .seaPainting, at: 0.64), HousePiece(thing: .door, at: 0.885),
                                    HousePiece(thing: .chandelier, at: 0.42), HousePiece(thing: .diningTable, at: 0.42)]),
-            HouseRoomPlan(room: .living, width: 112,
+            HouseRoomPlan(room: .living, width: 128,
                           walls: HouseWalls(top: rgb(0.99, 0.86, 0.72), bottom: rgb(0.95, 0.76, 0.62), pattern: .panels),
                           floor: .cementTiles,
                           pieces: [HousePiece(thing: .rug, at: 0.56), HousePiece(thing: .painting, at: 0.12),
@@ -213,15 +233,34 @@ struct HousePlan {
                                    HousePiece(thing: .tv, at: 0.12), HousePiece(thing: .floorLamp, at: 0.29),
                                    HousePiece(thing: .sofa, at: 0.56), HousePiece(thing: .armchair, at: 0.86),
                                    HousePiece(thing: .plant, at: 0.965)]),
-            HouseRoomPlan(room: .balcony, width: 100,
+            // the balcony: just Mama's own little planter (flowerPots) and the lemon tree, as it always was -
+            // Baba's real garden is its own dedicated space, past the railing (see `garden` below)
+            HouseRoomPlan(room: .balcony, width: 84,
                           walls: HouseWalls(top: rgb(0.5, 0.7, 0.9), bottom: rgb(0.6, 0.8, 0.95), pattern: .plain),
                           floor: .terracotta,
                           pieces: [HousePiece(thing: .balconyView, at: 0.5), HousePiece(thing: .awning, at: 0.5),
-                                   HousePiece(thing: .laundry, at: 0.101), HousePiece(thing: .balconyChair, at: 0.277),
-                                   HousePiece(thing: .balconyChair, at: 0.512, flip: true, id: 1), HousePiece(thing: .lemonTree, at: 0.622),
-                                   HousePiece(thing: .flowerPots, at: 0.756), HousePiece(thing: .balconyTable, at: 0.395),
-                                   HousePiece(thing: .gardenBed, at: 0.916), HousePiece(thing: .railing, at: 0.5)]),
+                                   HousePiece(thing: .laundry, at: 0.12), HousePiece(thing: .balconyChair, at: 0.33),
+                                   HousePiece(thing: .balconyChair, at: 0.61, flip: true, id: 1), HousePiece(thing: .lemonTree, at: 0.74),
+                                   HousePiece(thing: .flowerPots, at: 0.90), HousePiece(thing: .balconyTable, at: 0.47),
+                                   HousePiece(thing: .railing, at: 0.5)]),
         ],
+        // Baba's real garden: a dedicated plot past the balcony's railing, outside the building altogether (see
+        // `HouseRoom.outdoors` and `beirutEnd`) - raised beds of real soil, a trellis of climbing beans, a potting
+        // bench, a wheelbarrow, a watering can, a coiled hose, a compost corner, pots of flowers, a low fence at
+        // the gate from the balcony. No trees.
+        garden: HouseRoomPlan(room: .garden, width: 140,
+                              walls: HouseWalls(top: rgb(0.5, 0.7, 0.9), bottom: rgb(0.6, 0.8, 0.95), pattern: .plain),
+                              floor: .soil,
+                              pieces: [HousePiece(thing: .gardenFence, at: 0.036),
+                                       HousePiece(thing: .pottingBench, at: 0.143),
+                                       HousePiece(thing: .wateringCan, at: 0.239),
+                                       HousePiece(thing: .compostBin, at: 0.314),
+                                       HousePiece(thing: .gardenBed, at: 0.418),
+                                       HousePiece(thing: .herbBed, at: 0.529),
+                                       HousePiece(thing: .trellis, at: 0.632),
+                                       HousePiece(thing: .flowerPots, at: 0.75),
+                                       HousePiece(thing: .hose, at: 0.854),
+                                       HousePiece(thing: .wheelbarrow, at: 0.929)]),
         sea: 46,
         montreal: HouseRoomPlan(room: .ahmad, width: 108,
                                 walls: HouseWalls(top: rgb(0.66, 0.74, 0.86), bottom: rgb(0.55, 0.63, 0.77), pattern: .plain),
@@ -237,17 +276,19 @@ struct HousePlan {
                            pieces: [HousePiece(thing: .gymMirror, at: 0.5), HousePiece(thing: .door, at: 0.92),
                                     HousePiece(thing: .ceilingLight, at: 0.3), HousePiece(thing: .ceilingLight, at: 0.72, id: 1),
                                     HousePiece(thing: .gymRack, at: 0.17), HousePiece(thing: .gymBench, at: 0.76)]),
-        openings: [(.kitchen, .dining), (.dining, .living), (.living, .balcony)])
+        openings: [(.kitchen, .dining), (.dining, .living), (.living, .balcony), (.balcony, .garden)])
 
     /// Walls: the Beirut building's outer wall, one between each pair of its rooms (the last, the living room's
-    /// facade onto the balcony), then the Montreal building's two.
+    /// facade onto the balcony), then the Montreal building's two. The garden adds no wall of its own - it is open
+    /// air past the balcony's railing, outside the building altogether, so just its width is added here.
     var naturalWidth: CGFloat {
-        beirut.reduce(0) { $0 + $1.width } + sea + montreal.width + HousePlan.wall * CGFloat(beirut.count + 2)
+        beirut.reduce(0) { $0 + $1.width } + garden.width + sea + montreal.width + HousePlan.wall * CGFloat(beirut.count + 2)
     }
 
     func plan(for room: HouseRoom) -> HouseRoomPlan? {
         if room == .ahmad { return montreal }
         if room == .gym { return gym }
+        if room == .garden { return garden }
         return beirut.first { $0.room == room }
     }
 
@@ -306,6 +347,13 @@ struct HouseLayout {
             if i < plan.beirut.count - 1 { wall(r.room, plan.beirut[i + 1].room) }   // the last one: the facade onto the balcony
         }
         beirutEnd = x
+        // the garden: past the building's own edge, no wall at all (just the balcony's railing and, in the garden
+        // itself, its own low fence) - it is laid out exactly like a room, but it is not part of `beirutEnd`, so it
+        // never gets a ceiling slab or facade: it reads as open ground, not another room of the apartment
+        let gw = (plan.garden.width * stretch).rounded()
+        rooms[.garden] = NSRect(x: x, y: top, width: gw, height: bottom - top)
+        order.append(.garden)
+        x += gw
         let mw = (plan.montreal.width * stretch).rounded()
         let seaW = w - x - mw - 2 * HousePlan.wall
         sea = NSRect(x: x, y: 0, width: seaW, height: HouseArt.height)
@@ -585,7 +633,7 @@ enum HouseSchedule {
         case .dishes: return (.kitchen, .sink)
         case .help: return (.kitchen, .counter2)
         case .water: return (.balcony, .plants)
-        case .garden: return (.balcony, .garden)
+        case .garden: return (.garden, .garden)
         case .phone: return (.living, .middle)
         case .serve: return (.dining, .tableEnd)
         case .call: return m == .ahmad ? (.ahmad, .bedEdge) : (.balcony, .railing)
@@ -1093,11 +1141,11 @@ extension HouseArt {
         g.saveGState()
         g.clip(to: NSRect(x: r.minX, y: ceiling, width: r.width, height: floorFront - ceiling))
         if layer == .back {
-            if room != .balcony { drawWalls(r, plan, room) }
+            if !room.outdoors { drawWalls(r, plan, room) }
             drawFloor(r, plan.floor, room)
         }
         for p in L.placed[room] ?? [] { drawPiece(p, in: room, r, s, L, layer) }
-        if layer == .back && room != .balcony {
+        if layer == .back && !room.outdoors {
             // a little depth: shade under the ceiling and into the corners
             g.drawLinearGradient(cgGradient([rgb(0.1, 0.05, 0.2, 0.22), rgb(0.1, 0.05, 0.2, 0)]),
                                  start: P(0, ceiling), end: P(0, ceiling + 2.6), options: [])
@@ -1251,6 +1299,25 @@ extension HouseArt {
             fill(f, rgb(0.20, 0.20, 0.23))
             rgb(0.45, 0.45, 0.5, 0.6).setFill()
             for i in 0..<Int(f.width / 1.6) { dot(P(f.minX + CGFloat(i) * 1.6 + noise(i, 1) * 1.2, f.minY + noise(i, 2) * f.height), 0.15).fill() }
+        case .soil:
+            // real dirt: a mottled, tilled bed of brown earth - irregular clumps, not a repeating plank pattern
+            // (which is exactly what evenly-spaced stripes would read as at this size)
+            vgrad(NSBezierPath(rect: f), rgb(0.40, 0.28, 0.18), rgb(0.27, 0.18, 0.11))
+            var i = 0, x = f.minX
+            while x < f.maxX {
+                let w = 1.6 + noise(i, 84) * 2.4
+                mix(rgb(0.52, 0.38, 0.23), rgb(0.20, 0.13, 0.08), noise(i, 85)).withAlphaComponent(0.6).setFill()
+                let dip = noise(i, 86) * 0.5
+                NSRect(x: x, y: f.minY + dip, width: w, height: f.height - dip).fill()
+                x += w + 0.25 + noise(i, 87) * 0.4
+                i += 1
+            }
+            // a few darker clods breaking up the texture further
+            for i in 0..<max(1, Int(f.width / 5)) {
+                rgb(0.14, 0.09, 0.05, 0.4).setFill()
+                dot(P(f.minX + CGFloat(i) * 5 + noise(i, 88) * 3, f.minY + 0.5 + noise(i, 89) * (f.height - 1)), 0.4 + noise(i, 90) * 0.3).fill()
+            }
+            fill(NSRect(x: f.minX, y: f.minY, width: f.width, height: 0.3), rgb(0, 0, 0, 0.14))
         }
         fill(NSRect(x: f.minX, y: f.maxY - 0.35, width: f.width, height: 0.35), rgb(0.1, 0.05, 0.15, 0.25))
     }
@@ -1488,6 +1555,14 @@ extension HouseArt {
         case (.lemonTree, .back): drawLemonTree(p, n)
         case (.laundry, .back): drawLaundry(p, n)
         case (.gardenBed, .back): drawGardenBed(p, n)
+        case (.herbBed, .back): drawHerbBed(p, n)
+        case (.trellis, .back): drawTrellis(p, n)
+        case (.wheelbarrow, .back): drawWheelbarrow(p, n)
+        case (.pottingBench, .back): drawPottingBench(p, n)
+        case (.wateringCan, .back): drawStandingWateringCan(p, n)
+        case (.hose, .back): drawHose(p, n)
+        case (.compostBin, .back): drawCompostBin(p, n)
+        case (.gardenFence, .back): drawGardenFence(p, n)
         case (.railing, .front): drawRailing(r, n)
         case (.gymMirror, .back): drawGymMirror(p)
         case (.gymRack, .back): drawGymRack(p)
@@ -2695,6 +2770,114 @@ extension HouseArt {
         for i in 0..<4 { oval(P(p.minX + 1.8 + CGFloat(i) * (p.width - 3.6) / 3, F - 4.6 - noise(i, 72) * 0.7), 0.65, 0.5).fill() }
     }
 
+    // MARK: The garden (beyond the balcony)
+
+    /// A second raised bed: rows of lettuce and basil, green and leafy - no stakes, no trees.
+    static func drawHerbBed(_ p: PlacedPiece, _ n: CGFloat) {
+        let crate = box(p.minX, F - 4.6, p.width, 4.6, 0.6)
+        solid(crate, night(wood, n * 0.5), night(woodDark, n * 0.5), line: 0.4)
+        night(rgb(0.30, 0.22, 0.15), n * 0.5).setFill()
+        NSRect(x: p.minX + 0.6, y: F - 4.1, width: p.width - 1.2, height: 1.3).fill()
+        for i in 0..<4 {
+            let x = p.minX + 2.2 + CGFloat(i) * (p.width - 4.4) / 3
+            night(rgb(0.56, 0.80, 0.40), n * 0.5).setFill()
+            for (ddx, ddy) in [(-0.6, -5.4), (0.6, -5.6), (0.0, -6.4), (-0.3, -4.8)] as [(CGFloat, CGFloat)] {
+                oval(P(x + ddx + noise(i, 73) * 0.3, F + ddy), 0.6, 0.5).fill()
+            }
+            night(rgb(0.24, 0.46, 0.24), n * 0.5).setFill()
+            oval(P(x, F - 4.2 - noise(i, 74) * 0.5), 0.55, 0.42).fill()
+        }
+    }
+
+    /// A trellis of crossed laths against the back, beans climbing it - height without a tree.
+    static func drawTrellis(_ p: PlacedPiece, _ n: CGFloat) {
+        let wd = night(rgb(0.62, 0.44, 0.28), n * 0.5)
+        for dx in [CGFloat(-1), 1] { line([P(p.x + dx * (p.width / 2 - 0.6), F - 0.4), P(p.x + dx * (p.width / 2 - 0.6), F - 17.0)], 0.55, wd) }
+        var up = true
+        for y in stride(from: F - 2.2, to: F - 16.6, by: 2.6) {
+            line([P(p.minX + 0.6, y), P(p.maxX - 0.6, y - (up ? 2.2 : -2.2))], 0.3, wd)
+            up.toggle()
+        }
+        night(leaf, n * 0.5).setFill()
+        for i in 0..<6 { oval(P(p.minX + 1.0 + noise(i, 75) * (p.width - 2.0), F - 2.0 - CGFloat(i) * 2.4), 1.1, 0.8).fill() }
+        night(rgb(0.32, 0.56, 0.24), n * 0.5).setFill()
+        for (dx, dy) in [(1.2, -6.0), (-1.6, -10.0), (0.6, -14.0)] as [(CGFloat, CGFloat)] { oval(P(p.x + dx, F + dy), 0.4, 1.3).fill() }
+    }
+
+    /// A wheelbarrow, half full of soil, parked by the beds.
+    static func drawWheelbarrow(_ p: PlacedPiece, _ n: CGFloat) {
+        let metal = night(rgb(0.62, 0.66, 0.70), n * 0.5), metalDark = night(rgb(0.42, 0.46, 0.50), n * 0.5)
+        let tray = NSBezierPath()
+        tray.move(to: P(p.minX, F - 3.0)); tray.line(to: P(p.maxX, F - 3.0))
+        tray.line(to: P(p.maxX - 1.2, F - 6.2)); tray.line(to: P(p.minX + 1.2, F - 6.2)); tray.close()
+        solid(tray, metal, metalDark, line: 0.4)
+        night(rgb(0.36, 0.25, 0.16), n * 0.5).setFill(); oval(P(p.x, F - 6.0), p.width / 2 - 1.4, 1.1).fill()
+        solid(dot(P(p.minX - 0.4, F - 1.4), 1.5), night(rgb(0.18, 0.17, 0.20), n * 0.5), line: 0.3)
+        night(rgb(0.52, 0.52, 0.56), n * 0.5).setFill(); dot(P(p.minX - 0.4, F - 1.4), 0.5).fill()
+        for dx in [CGFloat(0.8), p.width - 0.8] { line([P(p.minX + dx, F - 3.4), P(p.minX + dx, F - 0.6)], 0.45, metalDark) }
+        for dy in [CGFloat(-0.8), 0.8] { line([P(p.maxX - 1.0, F - 5.6 + dy), P(p.maxX + 2.2, F - 1.0 + dy * 0.6)], 0.4, night(wood, n * 0.5)) }
+    }
+
+    /// A waist-high potting bench: stacked terracotta pots, a lower shelf, a trowel lying on top.
+    static func drawPottingBench(_ p: PlacedPiece, _ n: CGFloat) {
+        let wd = night(wood, n * 0.5), wdd = night(woodDark, n * 0.5)
+        let top = F - 9.0
+        solid(box(p.minX, top, p.width, 1.2, 0.2), wd, wdd, line: 0.35)
+        for dx in [CGFloat(1.0), p.width - 1.0] { line([P(p.minX + dx, top + 1.2), P(p.minX + dx, F - 0.4)], 0.6, wdd) }
+        solid(box(p.minX + 0.6, F - 3.4, p.width - 1.2, 0.8, 0.15), wd, wdd, line: 0.3)
+        for (dx, rr) in [(2.2, 1.3), (5.2, 1.0), (7.6, 0.8)] as [(CGFloat, CGFloat)] {
+            solid(box(p.minX + dx - rr, top - rr * 1.7, rr * 2, rr * 1.7, 0.3), night(terracotta, n * 0.5), night(terracottaDark, n * 0.5), line: 0.3)
+        }
+        solid(box(p.minX + p.width - 5.0, F - 3.4 - 1.6, 2.6, 1.6, 0.3), night(terracotta, n * 0.5), night(terracottaDark, n * 0.5), line: 0.25)
+        // the trowel, lying across the bench top
+        let tro = P(p.minX + p.width - 2.6, top - 0.5)
+        line([P(tro.x - 2.6, tro.y + 0.6), P(tro.x, tro.y)], 0.4, night(rgb(0.60, 0.42, 0.26), n * 0.5))
+        night(rgb(0.78, 0.80, 0.84), n * 0.5).setFill()
+        let blade = NSBezierPath(); blade.move(to: P(tro.x, tro.y - 0.4)); blade.line(to: P(tro.x + 1.6, tro.y - 0.1)); blade.line(to: P(tro.x + 0.8, tro.y + 1.0)); blade.close()
+        blade.fill()
+    }
+
+    /// A watering can standing by the beds, ready to use.
+    static func drawStandingWateringCan(_ p: PlacedPiece, _ n: CGFloat) {
+        let c = night(rgb(0.56, 0.60, 0.64), n * 0.5), cd = night(rgb(0.40, 0.44, 0.48), n * 0.5)
+        solid(box(p.x - 2.0, F - 4.2, 4.0, 4.2, 0.8), c, cd, line: 0.35)
+        line([P(p.x + 2.0, F - 3.2), P(p.x + 4.4, F - 5.6)], 0.8, cd); line([P(p.x + 2.0, F - 3.2), P(p.x + 4.4, F - 5.6)], 0.45, c)
+        let handle = NSBezierPath(); handle.appendArc(withCenter: P(p.x, F - 4.6), radius: 1.6, startAngle: 190, endAngle: 350)
+        handle.lineWidth = 0.45; cd.setStroke(); handle.stroke()
+    }
+
+    /// The garden hose, coiled on the ground.
+    static func drawHose(_ p: PlacedPiece, _ n: CGFloat) {
+        let c = night(rgb(0.24, 0.56, 0.30), n * 0.5)
+        for rr in stride(from: CGFloat(2.6), through: CGFloat(0.8), by: -0.9) {
+            let coil = oval(P(p.x, F - 2.2), rr, rr * 0.55); coil.lineWidth = 0.6; c.setStroke(); coil.stroke()
+        }
+        line([P(p.x + 2.6, F - 2.2), P(p.x + 4.6, F - 3.4)], 0.5, c)
+        night(rgb(0.70, 0.70, 0.74), n * 0.5).setFill(); dot(P(p.x + 4.6, F - 3.4), 0.5).fill()
+    }
+
+    /// A compost corner: a slatted wooden bin, dark compost heaped inside.
+    static func drawCompostBin(_ p: PlacedPiece, _ n: CGFloat) {
+        let wdd = night(woodDark, n * 0.5)
+        solid(box(p.minX, F - 6.0, p.width, 6.0, 0.4), night(wood, n * 0.5), wdd, line: 0.4)
+        for y in stride(from: F - 5.2, to: F - 0.8, by: 1.3) { line([P(p.minX + 0.4, y), P(p.maxX - 0.4, y)], 0.3, wdd) }
+        night(rgb(0.22, 0.16, 0.10), n * 0.5).setFill(); oval(P(p.x, F - 6.0), p.width / 2 - 0.8, 1.3).fill()
+        night(rgb(0.30, 0.22, 0.14), n * 0.5).setFill()
+        for i in 0..<3 { dot(P(p.minX + 2.0 + CGFloat(i) * (p.width - 4.0) / 2, F - 6.4 - noise(i, 76) * 0.5), 0.5).fill() }
+    }
+
+    /// The garden's own gate, right where you step in from the balcony: two low wooden posts and a few pickets
+    /// between them, knee height - its boundary (not an interior door), small enough to sit beside the potting
+    /// bench without crowding anything.
+    static func drawGardenFence(_ p: PlacedPiece, _ n: CGFloat) {
+        let wd = night(rgb(0.62, 0.44, 0.28), n * 0.5), wdd = night(rgb(0.46, 0.30, 0.18), n * 0.5)
+        let top = F - 5.2, bottom = F - 0.4
+        for gx in [p.minX + 0.6, p.maxX - 0.6] { solid(box(gx - 0.6, top, 1.2, bottom - top, 0.3), wd, wdd, line: 0.3) }
+        for y in [top + 1.0, bottom - 1.0] { line([P(p.minX + 1.2, y), P(p.maxX - 1.2, y)], 0.4, wdd) }
+        wd.setFill()
+        for x in stride(from: p.minX + 2.0, to: p.maxX - 1.3, by: 2.0) { NSRect(x: x - 0.35, y: top + 0.7, width: 0.7, height: bottom - top - 1.3).fill() }
+    }
+
     static func drawRailing(_ r: NSRect, _ n: CGFloat) {
         let top = F - 8.8, bottom = F - 1.2
         let c = night(rgb(0.20, 0.17, 0.26), n * 0.4), hi = night(rgb(0.50, 0.46, 0.58), n * 0.4)
@@ -2781,14 +2964,14 @@ extension HouseArt {
             let pieces = L.placed[room] ?? []
             switch s.lighting(room) {
             case .off:
-                fill(rect, veil.withAlphaComponent((room == .balcony ? 0.32 : 0.60) * n))
+                fill(rect, veil.withAlphaComponent((room.outdoors ? 0.32 : 0.60) * n))
                 // the night outside still shows through the windows
                 for p in pieces where p.thing == .window { clear(at: P(p.x, windowGlass(p).midY), radius: 7.5, strength: 0.45 * n) }
                 if let p = pieces.first(where: { $0.thing == .archWindow }) { clear(at: P(p.x, 11), radius: 14, strength: 0.4 * n) }
             case .on:
                 let lamp = pieces.first { $0.thing == .ceilingLight || $0.thing == .chandelier }
                 let c = P(lamp?.x ?? r.midX, ceiling + 2)
-                if room == .balcony {
+                if room.outdoors {
                     glow(at: P(r.minX + 5.2, 9), radius: 26, alpha: 0.30 * n)
                 } else {
                     glow(at: c, radius: max(40, r.width * 0.75), alpha: 0.16 * n)
@@ -3367,8 +3550,9 @@ final class FamilyHouseView: NSButton, BarGame {
     static let preferredWidth: CGFloat = 988
     static let idleWidth: CGFloat = 572
     static let fps: Double = 60
-    /// The idle screen's camera: one slow trip along the house and back.
-    static let panPeriod: Double = 150
+    /// The idle screen's camera: one slow trip along the house and back (the real garden makes the house wider, so
+    /// this is longer than before, to cross it at the same gentle speed).
+    static let panPeriod: Double = 320
     /// The zoom: how much bigger the room comes, how long it takes, and when it goes back by itself.
     static let zoom: CGFloat = 1.18
     static let zoomTime: Double = 0.35
