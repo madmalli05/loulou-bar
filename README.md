@@ -355,6 +355,21 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     the app does; the app refuses a game view that `gameWiringProblem` (GameHost.swift) finds unwired, and the menu's
     preview checks every game through makeView(). To find this kind of thing on her Mac: `/usr/bin/log show
     --predicate 'process == "LoulouBar" AND eventMessage BEGINSWITH "sendAction"'` (zsh has its own `log`).
+  - MOMENTS, EXPLORE, AMBULANCE DASH AND THE FAMILY (default since v1.44; `--no-moments`, `--no-explore`,
+    `--no-ambulance`, `--no-family` turn each off). Moments (Moments.swift, MomentTriggers.swift): a few seconds on the
+    whole bar for Ahmad's plane note, her screenshots, the charger, 100%, <7% (the cable), secret words, special days,
+    and with the family: Sunday lunch (Sun 13:00-14:30), the dabke (her 4th pomodoro of the day), good night
+    (22:30-23:30), the mountain trip (Fri 18:00-20:00); lunch and the trip flow into their game when they end on their
+    own. Never while anyone touches the bar (BarTouchWatch, MultitouchSupport contact frames), on a call, on the lock
+    screen or over something she is using. Explore (✨): Anatomy, Piano, Breathe, Two Cities. The family (FamilyArt.swift:
+    Baba, Mama, Ahmad, Loulou, Yasso) adds Coffee Rush, Manakish, Family Photo, Lunch and Mountains to 🎮 (the menu
+    slides when crowded). THE IDLE SCREEN with the family rotates house / hospital / house / hospital / helix (the
+    house and hospital on the whole bar, the helix beside the Control Strip); a long press pins one (UserDefaults
+    idleScreen.kind). It comes after 45 s with nobody touching the Touch Bar WHATEVER is on it (Chrome's video controls
+    included: those used to own the bar and the idle never came); a tap gives the bar back to what was there.
+    `--fake-hour N` sets the doctor's, the house's and the hospital's clocks. All animation is 60 fps only while
+    something moves, and every cached image is at 2x or more whatever the context reports (v1.41.1's Two Cities was
+    pixelated on the real bar because its caches took the 1x a Touch Bar context reports).
   - Going back: every build is archived on her Mac. `bash ~/Documents/loulou/rollback.sh 1.10`
     reinstalls v1.10 (exercised for real on 2026-10-21); with no argument it lists versions.
   - To test the pomodoro quickly without touching the login agent: unload it,

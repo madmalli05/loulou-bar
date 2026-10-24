@@ -192,19 +192,19 @@ let kGames = !CommandLine.arguments.contains("--no-games")
 /// menu (a log-only check on her bar: each game drawn at the bar's width, and its way back). It leaves the tiles' NEW
 /// badges and the last-played rim alone.
 let kGamesDemo = kGames && CommandLine.arguments.contains("--games-demo")
-/// --explore: a ✨ mode with things to explore on the whole bar (Anatomy's journeys through the body, a piano, a
-/// breathing coach, Two Cities). A tap on the globe bar's little sky opens Two Cities; during a pomodoro break a 🫁 on
-/// the pomodoro bar opens the breathing coach. Off by default until Ahmad has tried them on the real bar.
-let kExplore = CommandLine.arguments.contains("--explore")
-/// --ambulance: Ambulance Dash on the 🎮 menu. Off by default until Ahmad has tried it on the real bar.
-let kAmbulance = CommandLine.arguments.contains("--ambulance")
-/// --family: Baba, Mama, Ahmad, Loulou and Yasso on the bar. Coffee Rush, Manakish Bakery, Family Photo and Sunday
-/// Lunch join the 🎮 menu; Sunday Lunch also plays itself as a moment at lunchtime on Sundays (--moments too); the
-/// idle screen rotates between the DNA helix, the live family house and the hospital (helix the rarest of the three)
-/// instead of always the helix, and it comes whenever nobody has touched the Touch Bar for 45 s, even with another
-/// app's bar up (Chrome's video controls): a tap gives the bar back to that app. Off by default until Ahmad has tried
-/// it on the real bar.
-let kFamily = CommandLine.arguments.contains("--family")
+/// The ✨ mode with things to explore on the whole bar (Anatomy's journeys through the body, a piano, a breathing
+/// coach, Two Cities). A tap on the globe bar's little sky opens Two Cities; during a pomodoro break a 🫁 on the
+/// pomodoro bar opens the breathing coach. Default since v1.44; `--no-explore` turns it off (`--explore` is ignored).
+let kExplore = !CommandLine.arguments.contains("--no-explore")
+/// Ambulance Dash on the 🎮 menu. Default since v1.44; `--no-ambulance` hides it (`--ambulance` is ignored).
+let kAmbulance = !CommandLine.arguments.contains("--no-ambulance")
+/// Baba, Mama, Ahmad, Loulou and Yasso on the bar. Coffee Rush, Manakish Bakery, Family Photo, Lunch and Mountains
+/// join the 🎮 menu; Sunday lunch, the dabke, good night and the Friday mountain trip play themselves (with the
+/// moments); the idle screen rotates between the DNA helix, the live family house and the hospital (helix the rarest)
+/// and comes whenever nobody has touched the Touch Bar for 45 s, even with another app's bar up (Chrome's video
+/// controls): a tap gives the bar back to that app. Default since v1.44; `--no-family` turns it all off (`--family`
+/// is ignored).
+let kFamily = !CommandLine.arguments.contains("--no-family")
 
 /// --probe-touches: every 15 s for 3 minutes, log what each way of hearing touches on the Touch Bar has heard
 /// (BarTouchWatch: hid, mt, idle). Moments must never take the bar while anyone is touching it.
@@ -214,8 +214,9 @@ let kProbeTouches = CommandLine.arguments.contains("--probe-touches")
 /// when his note lands, a camera flash and a polaroid of her own screenshot, lightning when the charger goes in, the
 /// mug flexing at 100%, the doctor dragging a cable at 5%, secret words, Lebanon's Independence Day, her birthday, New
 /// Year. NEVER while anyone is touching the bar (BarTouchWatch), on a call, on the lock screen or over something she
-/// is using; a tap ends one at once; her bar comes back exactly as it was. Off by default until Ahmad has tried them.
-let kMoments = CommandLine.arguments.contains("--moments")
+/// is using; a tap ends one at once; her bar comes back exactly as it was. Default since v1.44; `--no-moments` turns
+/// them off (`--moments` is ignored).
+let kMoments = !CommandLine.arguments.contains("--no-moments")
 /// --moment-now <key>: also play that moment 15 s after launch (plane, snap, surge, fullcharge, codeblue, word-<show>,
 /// independence, birthday, newyear, newyear-countdown), to see it on the real bar without waiting for the real thing.
 let kMomentNow: String? = {
