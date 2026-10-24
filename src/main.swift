@@ -201,7 +201,9 @@ let kAmbulance = CommandLine.arguments.contains("--ambulance")
 /// --family: Baba, Mama, Ahmad, Loulou and Yasso on the bar. Coffee Rush, Manakish Bakery, Family Photo and Sunday
 /// Lunch join the 🎮 menu; Sunday Lunch also plays itself as a moment at lunchtime on Sundays (--moments too); the
 /// idle screen rotates between the DNA helix, the live family house and the hospital (helix the rarest of the three)
-/// instead of always the helix. Off by default until Ahmad has tried it on the real bar.
+/// instead of always the helix, and it comes whenever nobody has touched the Touch Bar for 45 s, even with another
+/// app's bar up (Chrome's video controls): a tap gives the bar back to that app. Off by default until Ahmad has tried
+/// it on the real bar.
 let kFamily = CommandLine.arguments.contains("--family")
 
 /// --probe-touches: every 15 s for 3 minutes, log what each way of hearing touches on the Touch Bar has heard
@@ -423,6 +425,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     private var hospitalIdleView: HospitalView?
     /// Which idle screen is up right now (picked when checkIdle() opens it; .helix when --family is off).
     private var currentIdleKind: IdleScreenKind = .helix
+    /// The idle screen took the bar from another app or the Control Strip (her own bar was not up): a tap gives it back.
+    private var idleTookBar = false
+    /// When the idle screen's bar was last opened (the system needs a moment before isVisible is true).
+    private var idleOpenedAt = Date.distantPast
+    private var watchersStarted = false
     /// The idle screen (the DNA helix, or with --family the house or the hospital) is showing instead of the mode's bar.
     private var showingIdle = false
     /// When she last touched anything on the bar: the idle screen waits for kIdleSeconds of nothing.
@@ -501,6 +508,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         if kAmbulance { GameKind.enabled.insert(.ambulance) }
         if kExplore { GameKind.enabled.formUnion(GameKind.explore) }
         if kFamily { GameKind.enabled.formUnion([.coffee, .manakish, .familyPhoto, .familyLunch, .mountainTrip]) }
+        if kFamily && !kProbeTouches { startWatchers() }   // the idle screen hears touches on any app's bar
         if kMoments && !kProbeTouches { startMoments() }
         if kProbeTouches {
             barTouches.start(probe: true)
@@ -902,6 +910,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             : items(for: mode)
         fullBar = bar
         idleHeldBackLogged = false
+        if showingIdle { idleOpenedAt = Date() }
         isPresented = TouchBarBridge.presentFullBar(bar, from: kTrayItem, placement: showingDisco || game != nil || moment != nil || idleFull ? 1 : kPlacement)
         Log.write("bar opened (\(showingDisco ? "disco, the whole bar" : (showingGreeting ? "greeting" : (showingIdle ? "idle: \(currentIdleKind.rawValue)" : (moment.map { "moment: \($0.key), the whole bar" } ?? game.map { "game: \($0.key), the whole bar" } ?? "\(mode)")))))")
         if kTransition, !showingGreeting, !showingIdle, game == nil, moment == nil {
@@ -990,13 +999,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             guard let self, kNotes, let n = self.notes.pending, self.notes.shownCount == 0 else { return nil }
             return n
         }
-        barTouches.start()
-        callCamera.start()
+        startWatchers()
         power.onChange = { [weak self] old, new in self?.powerChanged(old, new) }
         power.start()
         screenshots.onShot = { [weak self] in self?.snapImage = nil; self?.requestMoment(.snap) }
         screenshots.onImage = { [weak self] img in self?.snapArrived(img) }
         secretWords = SecretWordMatcher(words: secretWordTriggers())
+        if let k = kMomentNow { DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in self?.momentNow(k) } }
+        Log.write("moments: on (\(secretWords.words.count) secret words)")
+    }
+
+    /// What the moments and the idle screen need to know before taking the bar: touches on the Touch Bar (any app's),
+    /// the camera (a call), the lock screen. Once.
+    private func startWatchers() {
+        guard !watchersStarted else { return }
+        watchersStarted = true
+        barTouches.start()
+        callCamera.start()
         DistributedNotificationCenter.default().addObserver(
             forName: NSNotification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in self?.screenLocked = true }
         DistributedNotificationCenter.default().addObserver(
@@ -1004,8 +1023,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self?.barTouches.restartAfterWake() }
         }
-        if let k = kMomentNow { DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in self?.momentNow(k) } }
-        Log.write("moments: on (\(secretWords.words.count) secret words)")
     }
 
     /// --moment-now: one moment on demand, to see it on the real bar (the plane carries a test line, never a real note).
@@ -2063,21 +2080,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     /// Something touched the bar: the idle screen waits again from now.
     private func touch() { lastInteraction = Date() }
 
-    /// The bar has been open and untouched for a while, with nothing running: let it settle into the helix.
+    /// Nobody has touched the Touch Bar for kIdleSeconds and nothing is running: the idle screen. With --family the
+    /// bar itself not being touched is what counts, whatever is on it (her own bar, or another app's, like Chrome's
+    /// video controls); without it, as before, only her own open bar settles into the idle screen.
     private func checkIdle() {
-        guard kIdleHelix, isPresented, !showingGreeting, !showingIdle, !showingDisco, showingMoment == nil else { return }
+        if showingIdle { checkIdleStillUp(); return }
+        guard kIdleHelix, !showingGreeting, !showingDisco, showingMoment == nil else { return }
         guard !pomo.isRunning, gameView?.engine.phase != .running, fullGame == nil else { idleClockFrom = Date(); return }
         guard Date().timeIntervalSince(max(lastInteraction, idleClockFrom)) >= kIdleSeconds else { return }
-        // isPresented goes stale when the SYSTEM closes the bar (its close box, another app...). The helix must
-        // never pop a bar back up that she has put away, so it also needs the bar to really be on screen.
-        guard fullBar?.isVisible == true else {
-            if !idleHeldBackLogged { idleHeldBackLogged = true; Log.write("idle: held back, the bar is not on screen") }
-            return
+        let ownBarUp = isPresented && fullBar?.isVisible == true
+        // hears touches on any app's bar, so a tap on Chrome's controls keeps the idle screen away too
+        let anywhere = kFamily && !barTouches.methods.isEmpty
+        if anywhere {
+            guard barTouches.secondsSinceTouch() >= kIdleSeconds else { return }
         }
+        if !ownBarUp {
+            // isPresented goes stale when the SYSTEM closes the bar (its close box, another app...): without
+            // --family the idle screen never pops a bar back up that she has put away
+            guard anywhere else {
+                if !idleHeldBackLogged { idleHeldBackLogged = true; Log.write("idle: held back, the bar is not on screen") }
+                return
+            }
+            if let why = idleTakeoverBlocker() {
+                if !idleHeldBackLogged { idleHeldBackLogged = true; Log.write("idle: held back, \(why)") }
+                return
+            }
+            isPresented = false                            // stale if the system closed her bar: nothing to minimize
+        }
+        idleTookBar = !ownBarUp
         showingIdle = true
         currentIdleKind = pickIdleScreen()
-        Log.write("idle: \(currentIdleKind.rawValue)")
+        Log.write("idle: \(currentIdleKind.rawValue)\(idleTookBar ? " (took the bar: untouched for \(Int(kIdleSeconds)) s)" : "")")
         openBar()
+    }
+
+    /// Never take the bar from another app over a closed lid, the lock screen or a video call.
+    private func idleTakeoverBlocker() -> String? {
+        if !Self.builtInDisplayOn() { return "the lid is closed or the screen is asleep" }
+        if screenLocked || Self.screenIsLocked() { return "the screen is locked" }
+        if callCamera.cameraOn { return "a camera is on" }
+        return nil
+    }
+
+    /// The idle screen is up as far as we know: if the system has put it away (another app took the bar, its close
+    /// box), let go of it, so the next idle can come.
+    private func checkIdleStillUp() {
+        guard Date().timeIntervalSince(idleOpenedAt) > 2, fullBar?.isVisible != true else { return }
+        Log.write("idle: \(currentIdleKind.rawValue) was put away by the system")
+        showingIdle = false
+        idleTookBar = false
+        isPresented = false
+        idleClockFrom = Date()                             // not a touch of hers: the idle waits from now
+        syncMascot()
     }
 
     /// What she has pinned (UserDefaults "idleScreen.kind"), or .auto to keep rotating.
@@ -2121,11 +2175,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         cycleIdleScreen()
     }
 
-    /// A tap on the helix (after it has replicated, or a second tap): back to wherever she was.
+    /// A tap on the idle screen: back to wherever she was. If it took the bar from another app (or from the Control
+    /// Strip), the bar goes back to that, not to her own bar.
     private func wakeFromIdle() {
         guard showingIdle else { return }
         showingIdle = false
         touch()
+        if idleTookBar {
+            idleTookBar = false
+            Log.write("idle: woke up, the bar goes back to what was there")
+            putBarAway()
+            return
+        }
         Log.write("idle: woke up")
         openBar()
     }
