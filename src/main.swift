@@ -431,6 +431,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     private var skyView: SkyView?
     private var gameView: MugRunView?
     private var modeScrubber: ModeScrubber?
+    /// What the bar showed lately, for the 🐞 bug marks (BugMark.swift): in memory only, never written by itself.
+    private var barHistory = BarHistory()
     private var helixView: HelixView?
     private var houseIdleView: FamilyHouseView?
     private var hospitalIdleView: HospitalView?
@@ -941,7 +943,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         idleHeldBackLogged = false
         if showingIdle { idleOpenedAt = Date() }
         isPresented = TouchBarBridge.presentFullBar(bar, from: kTrayItem, placement: showingDisco || game != nil || moment != nil || idleFull ? 1 : kPlacement)
-        Log.write("bar opened (\(showingDisco ? "disco, the whole bar" : (showingGreeting ? "greeting" : (showingIdle ? "idle: \(currentIdleKind.rawValue)" : (moment.map { "moment: \($0.key), the whole bar" } ?? game.map { "game: \($0.key), the whole bar" } ?? "\(mode)")))))")
+        let opened = "bar opened (\(showingDisco ? "disco, the whole bar" : (showingGreeting ? "greeting" : (showingIdle ? "idle: \(currentIdleKind.rawValue)" : (moment.map { "moment: \($0.key), the whole bar" } ?? game.map { "game: \($0.key), the whole bar" } ?? "\(mode)")))))"
+        Log.write(opened); shown(opened)
         if kTransition, !showingGreeting, !showingIdle, game == nil, moment == nil {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.measureRoom() }
         }
@@ -1171,6 +1174,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         momentLastPlayed[r.key] = Date()
         if let day = r.specialDay { UserDefaults.standard.set(Self.dayStamp(), forKey: "moments.celebrated.\(day.rawValue)") }
         Log.write("moments: \(r.key) plays (the bar was \(momentReturn.rawValue))")
+        shown("moments: \(r.key) plays")
         openBar()
     }
 
@@ -1184,6 +1188,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         momentWidth = nil
         v?.stop()
         Log.write("moments: \(r.key) over (\(why); \(v?.framesDrawn ?? 0) frames at \(Int(v?.bounds.width ?? 0)) pt)")
+        shown("moments: \(r.key) over (\(why))")
         // her note counts as read only if the real plane got to unroll it (the letter lands at 3.8 s) and drew it
         if case .plane(nil) = r, kNotes {
             // on screen until now for a tap or its end, until the last tick that saw it for anything else (the system's X)
@@ -1334,12 +1339,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
         if !k.fullBar {
             Log.write("games: mug run, in the game bar")
+            shown("games: mug run, in the game bar")
             playingMugRun = true
             fullBar?.defaultItemIdentifiers = items(for: .game)
             syncMascot()
             return
         }
         Log.write("games: \(k.key), the whole bar")
+        shown("games: \(k.key), the whole bar")
         fullGame = k
         fullGameSince = Date()
         openBar()
@@ -1414,6 +1421,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         guard kGames, mode == .game, playingMugRun else { return }
         playingMugRun = false
         Log.write("games: back to the menu from mug run")
+        shown("games: back to the menu from mug run")
         gameMenu?.reload()
         fullBar?.defaultItemIdentifiers = items(for: .game)
         syncMascot()
@@ -1428,6 +1436,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         fullGameView = nil                                 // nothing may unpause it again (a Memory round would replay)
         fullGameWidth = nil
         Log.write("games: left \(k.key) (\(why); \(v?.framesDrawn ?? 0) frames at \(Int(v?.bounds.width ?? 0)) pt)")
+        shown("games: left \(k.key) (\(why))")
         touch()
         gameMenu?.reload()                                 // the tile shows her new best
         if reopen { openBar() } else { syncMascot() }       // the menu, with the mode slide and the Control Strip
@@ -1584,6 +1593,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         isPresented = false
         showingIdle = false
         Log.write("bar closed by us")
+        shown("bar closed by us")
         syncMascot()
         // Re-assert our Control Strip slot in case the system dropped it while
         // the bar was up. (Never on a timer: that fights Apple's own items.)
@@ -1602,6 +1612,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         playingMugRun = false                          // the 🎮 bar opens on its menu again
         let from = mode
         mode = m
+        if m != from { shown("mode: \(from) -> \(m)") }
         greetTimer?.invalidate()
         if kTransition {
             let now = Date()
@@ -1728,6 +1739,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         refresh()
     }
 
+    // MARK: - Bug marks (🐞, the mode slide's last cell)
+
+    /// Something the bar showed, for the bug marks' history (the same short words the log uses).
+    private func shown(_ what: String) { barHistory.record(what) }
+
+    /// What the bar is showing now, in the bug mark's words.
+    private var bugShowing: String {
+        if showingDisco { return "disco" }
+        if showingGreeting { return "greeting" }
+        if showingIdle { return "idle: \(currentIdleKind.rawValue)" }
+        if let r = showingMoment { return "moment: \(r.key)" }
+        if let k = fullGame { return "game: \(k.key)" }
+        var s = "mode bar: \(mode)"
+        if mode == .game && kGames { s += playingMugRun ? ", mug run" : ", game menu" }
+        if kTransition && transitionView.isPlaying { s += ", transition playing" }
+        if !(isPresented && fullBar?.isVisible == true) { s += ", not on screen" }
+        return s
+    }
+
+    /// Layal tapped 🐞: a haptic, and ONE block in the log starting "BUG MARK #n" with what her bar showed lately and
+    /// what is on it now (BugMark.text builds it: nothing personal, the front app's name only). The bar does not change.
+    /// Written on the main thread like every other log line (Log.write appends synchronously; one writer, no interleaving).
+    private func bugMarked() {
+        touch()
+        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
+        let n = BugMark.nextNumber()
+        let p = PowerMonitor.read()
+        let input = BugMark.inputAges()                    // keys and pointer: the tap itself resets the HID idle time
+        let snap = BugSnapshot(
+            number: n,
+            version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?",
+            mode: "\(mode)", showing: bugShowing, history: barHistory.entries, now: Date(),
+            frontApp: NSWorkspace.shared.frontmostApplication?.localizedName,
+            barTouchesBefore: barTouches.methods.isEmpty ? nil : barTouches.touchesBefore(),   // the tap is a touch too
+            sinceKey: input.key, sincePointer: input.pointer,
+            batteryPercent: p.percent, onAC: p.onAC, charging: p.charging, displayAsleep: displayAsleep,
+            bootedAt: BugMark.bootDate(), macAwake: ProcessInfo.processInfo.systemUptime,
+            launchedAt: NSRunningApplication.current.launchDate)
+        Log.write(BugMark.text(snap))
+        shown("bug marked (#\(n))")
+    }
+
     // MARK: - Items
 
     func touchBar(_ touchBar: NSTouchBar,
@@ -1739,6 +1792,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             if kScrollModes {
                 let ms = ModeScrubber(modes: visibleModes, selected: mode)
                 ms.onSelect = { [weak self] m in self?.selectMode(m) }
+                ms.onBug = { [weak self] in self?.bugMarked() }    // 🐞, the slide's last cell: not a mode
                 ms.scrubber.translatesAutoresizingMaskIntoConstraints = false
                 ms.scrubber.widthAnchor.constraint(equalToConstant: ModeScrubber.preferredWidth).isActive = true
                 ms.scrubber.heightAnchor.constraint(equalToConstant: 30).isActive = true
@@ -2140,6 +2194,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         showingIdle = true
         currentIdleKind = pickIdleScreen()
         Log.write("idle: \(currentIdleKind.rawValue)\(idleTookBar ? " (took the bar: untouched for \(Int(kIdleSeconds)) s)" : "")")
+        shown("idle: \(currentIdleKind.rawValue)\(idleTookBar ? " (took the bar)" : "")")
         openBar()
     }
 
@@ -2156,6 +2211,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     private func checkIdleStillUp() {
         guard Date().timeIntervalSince(idleOpenedAt) > 2, fullBar?.isVisible != true else { return }
         Log.write("idle: \(currentIdleKind.rawValue) was put away by the system")
+        shown("idle: \(currentIdleKind.rawValue) was put away by the system")
         showingIdle = false
         idleTookBar = false
         isPresented = false
@@ -2213,10 +2269,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         if idleTookBar {
             idleTookBar = false
             Log.write("idle: woke up, the bar goes back to what was there")
+            shown("idle: woke up, the bar goes back to what was there")
             putBarAway()
             return
         }
         Log.write("idle: woke up")
+        shown("idle: woke up")
         openBar()
     }
 
