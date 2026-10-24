@@ -18,6 +18,10 @@ enum MomentRequest: Equatable {
     case independence                  // 22 November
     case birthday
     case newYear(year: Int, countdown: Bool)
+    case familyLunch                   // Sunday, lunchtime
+    case familyDabke(sessions: Int)    // her 4th pomodoro of the day
+    case goodNight                     // her bedtime
+    case mountainTrip                  // Friday evening: up to the mountains
 
     var key: String {
         switch self {
@@ -30,6 +34,10 @@ enum MomentRequest: Equatable {
         case .independence: return "independence"
         case .birthday: return "birthday"
         case .newYear(_, let c): return c ? "newyear-countdown" : "newyear"
+        case .familyLunch: return "familylunch"
+        case .familyDabke: return "familydabke"
+        case .goodNight: return "goodnight"
+        case .mountainTrip: return "mountaintrip"
         }
     }
 
@@ -73,6 +81,10 @@ enum MomentRequest: Equatable {
         case .word: return 3
         case .independence, .birthday: return 4 * 3600
         case .newYear(_, let countdown): return countdown ? 2 : 4 * 3600
+        case .familyLunch: return 45 * 60                      // most of her lunch, in case she is at the table a while
+        case .familyDabke: return 20 * 60                      // the glow of just finishing a session
+        case .goodNight: return 60 * 60                        // her own bedtime window
+        case .mountainTrip: return 90 * 60                     // the Friday evening window
         }
     }
 
@@ -86,6 +98,10 @@ enum MomentRequest: Equatable {
         case .codeBlue: return 10 * 60                        // and asked again while she stays below 7%
         case .word: return 10 * 60
         case .independence, .birthday, .newYear: return 12 * 3600
+        case .familyLunch: return 20 * 3600                    // once that Sunday; the next one is a week away anyway
+        case .familyDabke: return 20 * 3600                    // once a day (the count only reaches 4 once anyway)
+        case .goodNight: return 20 * 3600                      // once a night
+        case .mountainTrip: return 6 * 24 * 3600                // once that Friday; the next one is a week away anyway
         }
     }
 }

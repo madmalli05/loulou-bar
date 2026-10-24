@@ -81,6 +81,20 @@ let kIdleSeconds: TimeInterval = {
     return 45
 }()
 
+/// What the idle screen can show. With --family it rotates (the helix the rarest of the three) unless she has pinned
+/// one; a long press on the idle screen itself cycles to the next and pins it (a quick tap still just wakes the bar).
+enum IdleScreenKind: String, CaseIterable {
+    case auto, helix, house, hospital
+
+    /// Rotation when nothing is pinned: house and hospital turn about, the helix only one turn in five.
+    static let autoCycle: [IdleScreenKind] = [.house, .hospital, .house, .hospital, .helix]
+
+    var next: IdleScreenKind {
+        let all = Self.allCases
+        return all[(all.firstIndex(of: self)! + 1) % all.count]
+    }
+}
+
 /// The mug wardrobe (default since v1.23; Ahmad tried it on the real bar: "works very well"): tap the mug on the
 /// pomodoro bar to change its outfit (glasses, headphones, scrub cap, surgeon, stethoscope, graduation cap); it wears
 /// it in the greeting and in Mug Run too, remembered across launches. `--no-wardrobe` turns it off (the mug wears
@@ -181,6 +195,11 @@ let kGamesDemo = kGames && CommandLine.arguments.contains("--games-demo")
 let kExplore = CommandLine.arguments.contains("--explore")
 /// --ambulance: Ambulance Dash on the 🎮 menu. Off by default until Ahmad has tried it on the real bar.
 let kAmbulance = CommandLine.arguments.contains("--ambulance")
+/// --family: Baba, Mama, Ahmad, Loulou and Yasso on the bar. Coffee Rush, Manakish Bakery, Family Photo and Sunday
+/// Lunch join the 🎮 menu; Sunday Lunch also plays itself as a moment at lunchtime on Sundays (--moments too); the
+/// idle screen rotates between the DNA helix, the live family house and the hospital (helix the rarest of the three)
+/// instead of always the helix. Off by default until Ahmad has tried it on the real bar.
+let kFamily = CommandLine.arguments.contains("--family")
 
 /// --probe-touches: every 15 s for 3 minutes, log what each way of hearing touches on the Touch Bar has heard
 /// (BarTouchWatch: hid, mt, idle). Moments must never take the bar while anyone is touching it.
@@ -389,7 +408,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     private var gameView: MugRunView?
     private var modeScrubber: ModeScrubber?
     private var helixView: HelixView?
-    /// The idle screen (the DNA helix) is showing instead of the mode's bar.
+    private var houseIdleView: FamilyHouseView?
+    private var hospitalIdleView: HospitalView?
+    /// Which idle screen is up right now (picked when checkIdle() opens it; .helix when --family is off).
+    private var currentIdleKind: IdleScreenKind = .helix
+    /// The idle screen (the DNA helix, or with --family the house or the hospital) is showing instead of the mode's bar.
     private var showingIdle = false
     /// When she last touched anything on the bar: the idle screen waits for kIdleSeconds of nothing.
     private var lastInteraction = Date()
@@ -426,7 +449,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             // trackpad haptics: the Touch Bar has no haptic engine, but this does.
             NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
             // a finished session earns confetti; a finished break, a happy hop
-            if phase == .work { self?.pomoView?.mascot.celebrate(); self?.doctorPill?.director.trigger(.cheer) } else { self?.pomoView?.mascot.stretch() }
+            if phase == .work {
+                self?.pomoView?.mascot.celebrate(); self?.doctorPill?.director.trigger(.cheer)
+                if kFamily { self?.sessionFinishedToday() }
+            } else { self?.pomoView?.mascot.stretch() }
             self?.refresh()
         }
 
@@ -463,6 +489,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         }
         if kAmbulance { GameKind.enabled.insert(.ambulance) }
         if kExplore { GameKind.enabled.formUnion(GameKind.explore) }
+        if kFamily { GameKind.enabled.formUnion([.coffee, .manakish, .familyPhoto, .familyLunch, .mountainTrip]) }
         if kMoments && !kProbeTouches { startMoments() }
         if kProbeTouches {
             barTouches.start(probe: true)
@@ -889,8 +916,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         // a full-bar game ticks only while it has the bar
         fullGameView?.paused = !(isPresented && fullGame != nil && !showingGreeting && !showingIdle && !showingDisco && showingMoment == nil
                                  && !displayAsleep)
-        // the helix turns only while the idle screen is up
-        helixView?.paused = !(isPresented && showingIdle && !displayAsleep)   // a dark Touch Bar draws nothing
+        // whichever idle screen is up turns only while it is actually what she is looking at
+        let idleLive = isPresented && showingIdle && !displayAsleep          // a dark Touch Bar draws nothing
+        helixView?.paused = !(idleLive && currentIdleKind == .helix)
+        houseIdleView?.paused = !(idleLive && currentIdleKind == .house)
+        hospitalIdleView?.paused = !(idleLive && currentIdleKind == .hospital)
     }
 
     // MARK: - The easter egg (--disco)
@@ -1106,6 +1136,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             }
         }
         if case .snap = r { snapImage = nil }
+        // the moment finished on its own (not a tap, not interrupted): she can keep playing with what it led into
+        if why == "done", restore, fullBar?.isVisible == true {
+            if case .familyLunch = r { Log.write("moments: familylunch flows into the table"); startGame(.familyLunch); return }
+            if case .mountainTrip = r { Log.write("moments: mountaintrip flows into the drive"); startGame(.mountainTrip); return }
+        }
         guard restore else { syncMascot(); return }
         guard fullBar?.isVisible == true else { isPresented = false; syncMascot(); return }
         switch momentReturn {
@@ -1190,6 +1225,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     static func dayStamp(_ d: Date = Date()) -> String {
         let c = Calendar.current.dateComponents([.year, .month, .day], from: d)
         return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+    }
+
+    /// Sunday, 13:00-14:30: the family gathers for lunch. `cooldown` (20 h) keeps it to once that Sunday.
+    private func checkFamilyLunch() {
+        let c = Calendar.current.dateComponents([.weekday, .hour, .minute], from: Date())
+        guard c.weekday == 1, let h = c.hour else { return }                 // Sunday (1), lunchtime
+        guard h == 13 || (h == 14 && (c.minute ?? 0) < 30) else { return }
+        requestMoment(.familyLunch)
+    }
+
+    /// A pomodoro session just finished: on her 4th of the day, the family dances (the count resets with the day).
+    private func sessionFinishedToday() {
+        let d = UserDefaults.standard
+        let stamp = Self.dayStamp()
+        var count = d.string(forKey: "pomoSessions.day") == stamp ? d.integer(forKey: "pomoSessions.count") : 0
+        count += 1
+        d.set(stamp, forKey: "pomoSessions.day")
+        d.set(count, forKey: "pomoSessions.count")
+        if count == 4 { requestMoment(.familyDabke(sessions: count)) }
+    }
+
+    /// 22:30-23:30: her bedtime. `cooldown` (20 h) keeps it to once that night.
+    private func checkGoodNight() {
+        let c = Calendar.current.dateComponents([.hour, .minute], from: Date())
+        guard let h = c.hour, let m = c.minute else { return }
+        guard (h == 22 && m >= 30) || h == 23 else { return }
+        requestMoment(.goodNight)
+    }
+
+    /// Friday, 18:00-20:00: up to the mountains for the weekend.
+    private func checkMountainTrip() {
+        let c = Calendar.current.dateComponents([.weekday, .hour], from: Date())
+        guard c.weekday == 6, let h = c.hour, h >= 18, h < 20 else { return }         // Friday (6), evening
+        requestMoment(.mountainTrip)
     }
 
     // MARK: - The games (--games)
@@ -1879,13 +1948,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { Log.write("quiz is \(Int(q.frame.width)) pt wide (asked for \(Int(QuizBar.preferredWidth)))") }
 
         case kHelixItem:
-            let h = HelixView()
-            h.translatesAutoresizingMaskIntoConstraints = false
-            h.widthAnchor.constraint(equalToConstant: HelixView.preferredWidth).isActive = true
-            h.heightAnchor.constraint(equalToConstant: 30).isActive = true
-            h.onWake = { [weak self] in self?.wakeFromIdle() }
-            helixView = h
-            item.view = h
+            switch currentIdleKind {
+            case .helix, .auto:
+                let h = HelixView()
+                h.translatesAutoresizingMaskIntoConstraints = false
+                h.widthAnchor.constraint(equalToConstant: HelixView.preferredWidth).isActive = true
+                h.heightAnchor.constraint(equalToConstant: 30).isActive = true
+                h.onWake = { [weak self] in self?.wakeFromIdle() }
+                helixView = h
+                item.view = h
+                addIdleLongPress(to: h)
+            case .house:
+                let v = FamilyHouseView()
+                v.asIdleScreen = true
+                v.translatesAutoresizingMaskIntoConstraints = false
+                v.widthAnchor.constraint(equalToConstant: FamilyHouseView.idleWidth).isActive = true
+                v.heightAnchor.constraint(equalToConstant: 30).isActive = true
+                v.onWake = { [weak self] in self?.wakeFromIdle() }
+                houseIdleView = v
+                item.view = v
+                addIdleLongPress(to: v)
+            case .hospital:
+                let v = HospitalView()
+                v.asIdleScreen = true
+                v.translatesAutoresizingMaskIntoConstraints = false
+                v.widthAnchor.constraint(equalToConstant: HospitalView.idleWidth).isActive = true
+                v.heightAnchor.constraint(equalToConstant: 30).isActive = true
+                v.onWake = { [weak self] in self?.wakeFromIdle() }
+                hospitalIdleView = v
+                item.view = v
+                addIdleLongPress(to: v)
+            }
             syncMascot()
 
         case kGameItem:
@@ -1962,8 +2055,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             return
         }
         showingIdle = true
-        Log.write("idle: the helix")
+        currentIdleKind = pickIdleScreen()
+        Log.write("idle: \(currentIdleKind.rawValue)")
         openBar()
+    }
+
+    /// What she has pinned (UserDefaults "idleScreen.kind"), or .auto to keep rotating.
+    private var idleScreenPick: IdleScreenKind {
+        get { IdleScreenKind(rawValue: UserDefaults.standard.string(forKey: "idleScreen.kind") ?? "") ?? .auto }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "idleScreen.kind") }
+    }
+
+    /// Which idle screen to show now: her pin, or the next turn of the rotation (--family only; always the helix
+    /// otherwise, since the house and the hospital are built for this but never shown without it).
+    private func pickIdleScreen() -> IdleScreenKind {
+        guard kFamily else { return .helix }
+        let pinned = idleScreenPick
+        guard pinned == .auto else { return pinned }
+        let cycle = IdleScreenKind.autoCycle
+        let i = UserDefaults.standard.integer(forKey: "idleScreen.autoIndex")
+        UserDefaults.standard.set(i + 1, forKey: "idleScreen.autoIndex")
+        return cycle[((i % cycle.count) + cycle.count) % cycle.count]
+    }
+
+    /// A long press on the idle screen: pin the next kind (cycling past auto), and show it right away.
+    private func cycleIdleScreen() {
+        guard showingIdle else { return }
+        let next = idleScreenPick.next
+        idleScreenPick = next
+        currentIdleKind = next == .auto ? pickIdleScreen() : next
+        Log.write("idle: pinned to \(next.rawValue)\(next == .auto ? " (showing \(currentIdleKind.rawValue))" : "")")
+        openBar()
+    }
+
+    /// A long press (0.6 s) anywhere on the idle screen pins the next kind; a plain tap still falls through to its
+    /// own action (wakeFromIdle) since a gesture recognizer that does not recognize never consumes the click.
+    private func addIdleLongPress(to view: NSView) {
+        let g = NSPressGestureRecognizer(target: self, action: #selector(idleLongPressed(_:)))
+        g.minimumPressDuration = 0.6
+        view.addGestureRecognizer(g)
+    }
+
+    @objc private func idleLongPressed(_ g: NSPressGestureRecognizer) {
+        guard g.state == .began else { return }
+        cycleIdleScreen()
     }
 
     /// A tap on the helix (after it has replicated, or a second tap): back to wherever she was.
@@ -1984,6 +2119,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             if SpecialDay.countdownStarts(Date()) {
                 requestMoment(.newYear(year: Calendar.current.component(.year, from: Date()) + 1, countdown: true))
             }
+            if kFamily { checkFamilyLunch(); checkGoodNight(); checkMountainTrip() }
         }
         pomo.update()
         updateDoctor()

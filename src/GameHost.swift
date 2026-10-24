@@ -52,6 +52,11 @@ extension GameKind {
         case .piano: return PianoView()
         case .breathe: return BreatheView()
         case .twoCities: return TwoCitiesView()
+        case .coffee: return CoffeeRushView()
+        case .manakish: return ManakishView()
+        case .familyPhoto: return FamilyPhotoView()
+        case .familyLunch: return SundayLunchView()
+        case .mountainTrip: return MountainTripView()
         case .mugRun: return nil
         }
     }

@@ -78,7 +78,6 @@ func magnify(_ rep: NSBitmapImageRep, _ k: Int) -> NSBitmapImageRep {
 
 let outPath = CommandLine.arguments[1]
 let outDir = (outPath as NSString).deletingLastPathComponent
-let n = GameKind.games.count
 let TW = GameMenuView.slideTileWidth, gap = GameMenuArt.gap
 /// Every kind there is, games first: the "more games are coming" rows (7 and 9 tiles).
 let everything = GameKind.games + GameKind.explore
@@ -157,10 +156,13 @@ func state(_ kinds: [GameKind] = GameKind.games, new: Bool, last: GameKind? = ni
         GameMenuState.Tile(kind: $0, progress: (new && $0 != .mugRun) ? nil : progress[$0], isNew: new && $0 != .mugRun)
     }, last: last, pressed: pressed, flash: flash)
 }
-let firstLook = state(new: true, last: .mugRun)
-let played = state(new: false, last: .germs)
-let picking = state(new: false, last: .germs, pressed: 2, flash: 0.5)
-var noScore = state(new: false)
+// The "today" illustrative scenarios are pinned to exactly 5 of the games (the row's original, clean-division
+// width: 5 x 84 + 4 x 4 = 436 pt), not however many this build happens to have added to GameKind.games since.
+let five = Array(GameKind.games.prefix(5))
+let firstLook = state(five, new: true, last: .mugRun)
+let played = state(five, new: false, last: .germs)
+let picking = state(five, new: false, last: .germs, pressed: 2, flash: 0.5)
+var noScore = state(five, new: false)
 noScore.tiles[2].progress = nil
 let today4 = state(Array(GameKind.games.prefix(4)), new: false, last: .labSort)       // her 🎮 today (no --ambulance)
 let explore = state(GameKind.explore, new: true, last: nil)
@@ -168,7 +170,9 @@ let seven = state(Array(everything.prefix(7)), new: false, last: .germs)
 var sevenNew = state(Array(everything.prefix(7)), new: false, last: .memory)
 for i in 4..<7 { sevenNew.tiles[i].isNew = true; sevenNew.tiles[i].progress = nil }
 let nine = state(everything, new: false, last: .breathe)                            // last played far along the row
-let ninePicking = state(everything, new: false, last: .breathe, pressed: 7, flash: 0.5)
+/// Wherever .breathe actually sits in `everything` (games first, however many games this build has, then explore).
+let breatheIndex = everything.firstIndex(of: .breathe)!
+let ninePicking = state(everything, new: false, last: .breathe, pressed: breatheIndex, flash: 0.5)
 
 // ============================================================ 0. when the row slides
 print("0. spread or slide")
@@ -193,7 +197,7 @@ do {
     let v4 = makeMenu(today4, width: 402), v7 = makeMenu(seven, width: 402)
     check("a 4-tile menu shows the spread row and hides the slide", !v4.slides && !v4.spread.isHidden && v4.slide.isHidden)
     check("a 7-tile menu shows the slide and hides the spread row", v7.slides && v7.spread.isHidden && !v7.slide.isHidden)
-    let v5 = makeMenu(state(new: false), width: 402)
+    let v5 = makeMenu(state(Array(GameKind.games.prefix(5)), new: false), width: 402)
     let at402 = v5.slides
     v5.frame.size.width = 374; let at374 = v5.slides
     v5.frame.size.width = 402; let back = v5.slides
@@ -382,8 +386,8 @@ do {   // the spread row: a tap at x, as before
     v.onPick = { picks.append($0) }
     check("no timer while the menu just sits there", v.flashTimer == nil)
     let t0 = CACurrentMediaTime()
-    v.pick(at: GameMenuArt.tileRect(1, width: 402, count: n).midX)
-    v.pick(at: GameMenuArt.tileRect(3, width: 402, count: n).midX)       // a second tap during the flash
+    v.pick(at: GameMenuArt.tileRect(1, width: 402, count: five.count).midX)
+    v.pick(at: GameMenuArt.tileRect(3, width: 402, count: five.count).midX)       // a second tap during the flash
     check("spread: a pick starts the flash", v.flashTimer != nil && v.shown.pressed == 1)
     while CACurrentMediaTime() - t0 < 0.5 { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
     check("spread: the flash opens exactly the game tapped, once", picks == [.germs], "\(picks)")
@@ -399,25 +403,25 @@ do {   // the slide: what the scrubber calls on her tap (on release), through th
     v.didBeginInteracting(with: v.slide); v.didFinishInteracting(with: v.slide)
     check("slide: a swipe counts as a touch (the idle clock) and picks nothing", touches == 2 && picks.isEmpty && v.flashTimer == nil)
     let t0 = CACurrentMediaTime()
-    v.slide.selectedIndex = 7                                           // what the scrubber does on the tap...
-    v.scrubber(v.slide, didSelectItemAt: 7)                             // ...and tells its delegate
+    v.slide.selectedIndex = breatheIndex                                // what the scrubber does on the tap...
+    v.scrubber(v.slide, didSelectItemAt: breatheIndex)                  // ...and tells its delegate
     v.scrubber(v.slide, didSelectItemAt: 2)                             // a second tap during the flash
-    check("slide: a tap starts the flash on that tile", v.flashTimer != nil && v.shown.pressed == 7 && touches == 4)
+    check("slide: a tap starts the flash on that tile", v.flashTimer != nil && v.shown.pressed == breatheIndex && touches == 4)
     var midPress: CGFloat = 0, others: CGFloat = 0, onScreen: CGFloat = 0
     while CACurrentMediaTime() - t0 < 0.5 {
         RunLoop.main.run(until: Date().addingTimeInterval(0.01))
-        if v.shown.pressed == 7, v.shown.flash > 0.35, v.shown.flash < 0.65 {
-            midPress = max(midPress, (v.scrubber(v.slide, viewForItemAt: 7) as? GameTileItemView)?.press ?? 0)
-            onScreen = max(onScreen, (v.slide.itemViewForItem(at: 7) as? GameTileItemView)?.press ?? 0)
-            others = max(others, (v.scrubber(v.slide, viewForItemAt: 6) as? GameTileItemView)?.press ?? 0)
+        if v.shown.pressed == breatheIndex, v.shown.flash > 0.35, v.shown.flash < 0.65 {
+            midPress = max(midPress, (v.scrubber(v.slide, viewForItemAt: breatheIndex) as? GameTileItemView)?.press ?? 0)
+            onScreen = max(onScreen, (v.slide.itemViewForItem(at: breatheIndex) as? GameTileItemView)?.press ?? 0)
+            others = max(others, (v.scrubber(v.slide, viewForItemAt: breatheIndex - 1) as? GameTileItemView)?.press ?? 0)
         }
     }
     check("slide: mid-flash the tapped tile glows (made afresh and the one on screen), its neighbour does not",
           midPress > 0.8 && onScreen > 0.8 && others == 0, "press \(f1(midPress)) / on screen \(f1(onScreen)) / neighbour \(f1(others))")
     check("slide: the flash opens exactly the game tapped, once", picks == [.breathe], "\(picks)")
     check("slide: the timer is gone and nothing is left selected", v.flashTimer == nil && v.shown.pressed == nil && v.slide.selectedIndex == -1)
-    v.slide.selectedIndex = 7
-    v.scrubber(v.slide, didSelectItemAt: 7)
+    v.slide.selectedIndex = breatheIndex
+    v.scrubber(v.slide, didSelectItemAt: breatheIndex)
     let t1 = CACurrentMediaTime()
     while CACurrentMediaTime() - t1 < 0.4 { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
     check("slide: the same tile picks again next time (her last game is the likeliest tap)", picks == [.breathe, .breathe], "\(picks)")

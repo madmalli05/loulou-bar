@@ -66,7 +66,8 @@ var currentNoteForPlane: () -> String? = { nil }
 /// Whether this build has a scene for the moment (a moment without one is never queued: no empty bar, ever).
 func momentAvailable(_ r: MomentRequest) -> Bool {
     switch r {
-    case .plane, .snap, .surge, .fullCharge, .codeBlue, .independence, .birthday, .newYear: return true
+    case .plane, .snap, .surge, .fullCharge, .codeBlue, .independence, .birthday, .newYear, .familyLunch,
+         .familyDabke, .goodNight, .mountainTrip: return true
     case .word(let w): return WordShow(rawValue: w) != nil
     }
 }
@@ -107,5 +108,15 @@ func makeMomentView(_ r: MomentRequest) -> MomentView? {
         v.year = year
         v.countdown = countdown
         return v
+    case .familyLunch:
+        return SundayLunchScene()
+    case .familyDabke(let sessions):
+        let v = FamilyDabkeScene()
+        v.sessions = sessions
+        return v
+    case .goodNight:
+        return GoodNightScene()
+    case .mountainTrip:
+        return MountainTripScene()
     }
 }

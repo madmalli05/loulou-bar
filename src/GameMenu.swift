@@ -20,8 +20,9 @@ enum GameKind: Int, CaseIterable {
     // fixed numbers: GameKind.last is saved as one (2 was Heartbeat, removed in v1.38.1)
     case mugRun = 0, germs = 1, labSort = 3, memory = 4, ambulance = 5
     case anatomy = 6, piano = 7, breathe = 8, twoCities = 9
+    case coffee = 10, manakish = 11, familyPhoto = 12, familyLunch = 13, mountainTrip = 14
 
-    static let games: [GameKind] = [.mugRun, .germs, .labSort, .memory, .ambulance]
+    static let games: [GameKind] = [.mugRun, .germs, .labSort, .memory, .ambulance, .coffee, .manakish, .familyPhoto, .familyLunch, .mountainTrip]
     static let explore: [GameKind] = [.anatomy, .piano, .breathe, .twoCities]
     var shelf: GameShelf { GameKind.explore.contains(self) ? .explore : .games }
 
@@ -39,6 +40,11 @@ enum GameKind: Int, CaseIterable {
         case .piano:     return "Piano"
         case .breathe:   return "Breathe"
         case .twoCities: return "Two Cities"
+        case .coffee:      return "Coffee Rush"
+        case .manakish:    return "Manakish"
+        case .familyPhoto: return "Family Photo"
+        case .familyLunch: return "Lunch"
+        case .mountainTrip: return "Mountains"
         }
     }
 
@@ -57,6 +63,11 @@ enum GameKind: Int, CaseIterable {
         case .piano:     return "piano"
         case .breathe:   return "breathe"
         case .twoCities: return "twocities"
+        case .coffee:      return "coffee"
+        case .manakish:    return "manakish"
+        case .familyPhoto: return "familyphoto"
+        case .familyLunch: return "familylunch"
+        case .mountainTrip: return "mountaintrip"
         }
     }
 
@@ -72,6 +83,11 @@ enum GameKind: Int, CaseIterable {
         case .piano:     return "🎹"
         case .breathe:   return "🫁"
         case .twoCities: return "🌍"
+        case .coffee:      return "🥤"
+        case .manakish:    return "🫓"
+        case .familyPhoto: return "📸"
+        case .familyLunch: return "🍽️"
+        case .mountainTrip: return "🏔️"
         }
     }
 
@@ -87,6 +103,11 @@ enum GameKind: Int, CaseIterable {
         case .piano:     return NSColor(srgbRed: 1.00, green: 0.84, blue: 0.40, alpha: 1)
         case .breathe:   return NSColor(srgbRed: 0.45, green: 0.90, blue: 0.85, alpha: 1)
         case .twoCities: return NSColor(srgbRed: 0.45, green: 0.65, blue: 1.00, alpha: 1)
+        case .coffee:      return NSColor(srgbRed: 0.55, green: 0.36, blue: 0.22, alpha: 1)
+        case .manakish:    return NSColor(srgbRed: 0.90, green: 0.60, blue: 0.25, alpha: 1)
+        case .familyPhoto: return NSColor(srgbRed: 0.95, green: 0.75, blue: 0.30, alpha: 1)
+        case .familyLunch: return NSColor(srgbRed: 0.85, green: 0.42, blue: 0.30, alpha: 1)
+        case .mountainTrip: return NSColor(srgbRed: 0.45, green: 0.58, blue: 0.70, alpha: 1)
         }
     }
 
@@ -106,6 +127,9 @@ enum GameKind: Int, CaseIterable {
             let n = (d.array(forKey: "anatomy.done") ?? []).count
             return n > 0 ? "\(n) explored" : nil
         case .piano, .breathe, .twoCities: return nil
+        case .coffee:      let b = d.integer(forKey: CoffeeRushView.bestKey); return b > 0 ? "best \(b)" : nil
+        case .manakish:    let b = d.integer(forKey: ManakishView.bestKey); return b > 0 ? "best \(b)" : nil
+        case .familyPhoto, .familyLunch, .mountainTrip: return nil
         }
     }
 
