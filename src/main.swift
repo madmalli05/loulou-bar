@@ -16,6 +16,9 @@ let kPowerItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.power")
 let kSkyItem   = NSTouchBarItem.Identifier("ca.loulou.touchbar.sky")
 let kGameItem  = NSTouchBarItem.Identifier("ca.loulou.touchbar.game")
 let kHelixItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.helix")
+/// The house/hospital idle screens, full bar (placement 1, like a moment): the helix stays beside the Control Strip
+/// (it is a thin strip, not a dense scene), but a scene that is meant to fill the bar should actually fill it.
+let kIdleFullItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.idlefull")
 let kQuizItem  = NSTouchBarItem.Identifier("ca.loulou.touchbar.quiz")
 let kGreetItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.greet")
 let kHorizonItem = NSTouchBarItem.Identifier("ca.loulou.touchbar.horizon")
@@ -240,12 +243,20 @@ let kDoctorReel = CommandLine.arguments.contains("--doctor-reel")
 /// and spends her free time mostly studying and listening to patients. (`--doctor-live`, from the test phase, is ignored.)
 let kDoctorLive = !kEmojiPill && !kDoctorReel
 
-/// --fake-hour N: the doctor's clock (her window, and sleeping at night) pretends it is N o'clock. For testing.
+/// --fake-hour N: the doctor's clock (her window, and sleeping at night), and the house's and the hospital's own
+/// clocks, pretend it is N o'clock today. For testing: see every time of day without waiting for it.
 let kFakeHour: Int? = {
     let a = CommandLine.arguments
     if let i = a.firstIndex(of: "--fake-hour"), i + 1 < a.count, let v = Int(a[i + 1]), (0...23).contains(v) { return v }
     return nil
 }()
+
+/// Today, at `hour`, on the wall clock: for --fake-hour wherever a view takes a `date: () -> Date` of its own.
+func fakeHourDate(_ hour: Int) -> Date {
+    var c = Calendar.current.dateComponents([.year, .month, .day], from: Date())
+    c.hour = hour; c.minute = 0; c.second = 0
+    return Calendar.current.date(from: c) ?? Date()
+}
 
 /// --always-defib makes EVERY greeting (wake, unlock, login) the defibrillator one. For demos.
 let kAlwaysDefib = CommandLine.arguments.contains("--always-defib")
@@ -881,16 +892,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         bar.delegate = self
         let moment = showingDisco || showingGreeting || showingIdle ? nil : showingMoment   // a moment, if that is what opens
         let game = showingDisco || showingGreeting || showingIdle || moment != nil ? nil : fullGame   // a full-bar game
+        let idleFull = showingIdle && currentIdleKind != .helix
         bar.defaultItemIdentifiers = showingDisco ? [kDiscoItem]
             : showingGreeting ? [.flexibleSpace, kECGItem, .flexibleSpace]
+            : idleFull ? [kIdleFullItem]
             : showingIdle ? [.flexibleSpace, kHelixItem, .flexibleSpace]
             : moment != nil ? [kMomentItem]
             : game != nil ? [kFullGameItem]
             : items(for: mode)
         fullBar = bar
         idleHeldBackLogged = false
-        isPresented = TouchBarBridge.presentFullBar(bar, from: kTrayItem, placement: showingDisco || game != nil || moment != nil ? 1 : kPlacement)
-        Log.write("bar opened (\(showingDisco ? "disco, the whole bar" : (showingGreeting ? "greeting" : (showingIdle ? "idle: helix" : (moment.map { "moment: \($0.key), the whole bar" } ?? game.map { "game: \($0.key), the whole bar" } ?? "\(mode)")))))")
+        isPresented = TouchBarBridge.presentFullBar(bar, from: kTrayItem, placement: showingDisco || game != nil || moment != nil || idleFull ? 1 : kPlacement)
+        Log.write("bar opened (\(showingDisco ? "disco, the whole bar" : (showingGreeting ? "greeting" : (showingIdle ? "idle: \(currentIdleKind.rawValue)" : (moment.map { "moment: \($0.key), the whole bar" } ?? game.map { "game: \($0.key), the whole bar" } ?? "\(mode)")))))")
         if kTransition, !showingGreeting, !showingIdle, game == nil, moment == nil {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.measureRoom() }
         }
@@ -1948,21 +1961,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { Log.write("quiz is \(Int(q.frame.width)) pt wide (asked for \(Int(QuizBar.preferredWidth)))") }
 
         case kHelixItem:
+            // the thin strip beside the Control Strip: just the helix (house/hospital use kIdleFullItem instead)
+            let h = HelixView()
+            h.translatesAutoresizingMaskIntoConstraints = false
+            h.widthAnchor.constraint(equalToConstant: HelixView.preferredWidth).isActive = true
+            h.heightAnchor.constraint(equalToConstant: 30).isActive = true
+            h.onWake = { [weak self] in self?.wakeFromIdle() }
+            helixView = h
+            item.view = h
+            addIdleLongPress(to: h)
+            syncMascot()
+
+        case kIdleFullItem:
+            // the dense scenes, filling the whole bar (placement 1): still no ‹, any tap wakes it, same as the helix
             switch currentIdleKind {
-            case .helix, .auto:
-                let h = HelixView()
-                h.translatesAutoresizingMaskIntoConstraints = false
-                h.widthAnchor.constraint(equalToConstant: HelixView.preferredWidth).isActive = true
-                h.heightAnchor.constraint(equalToConstant: 30).isActive = true
-                h.onWake = { [weak self] in self?.wakeFromIdle() }
-                helixView = h
-                item.view = h
-                addIdleLongPress(to: h)
             case .house:
                 let v = FamilyHouseView()
                 v.asIdleScreen = true
+                if let h = kFakeHour { v.date = { fakeHourDate(h) } }
                 v.translatesAutoresizingMaskIntoConstraints = false
-                v.widthAnchor.constraint(equalToConstant: FamilyHouseView.idleWidth).isActive = true
+                v.widthAnchor.constraint(equalToConstant: FamilyHouseView.preferredWidth).isActive = true
                 v.heightAnchor.constraint(equalToConstant: 30).isActive = true
                 v.onWake = { [weak self] in self?.wakeFromIdle() }
                 houseIdleView = v
@@ -1971,13 +1989,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             case .hospital:
                 let v = HospitalView()
                 v.asIdleScreen = true
+                if let h = kFakeHour { v.date = { fakeHourDate(h) } }
                 v.translatesAutoresizingMaskIntoConstraints = false
-                v.widthAnchor.constraint(equalToConstant: HospitalView.idleWidth).isActive = true
+                v.widthAnchor.constraint(equalToConstant: HospitalView.preferredWidth).isActive = true
                 v.heightAnchor.constraint(equalToConstant: 30).isActive = true
                 v.onWake = { [weak self] in self?.wakeFromIdle() }
                 hospitalIdleView = v
                 item.view = v
                 addIdleLongPress(to: v)
+            case .helix, .auto: break   // never reached: idleFull is only true for .house/.hospital
             }
             syncMascot()
 
