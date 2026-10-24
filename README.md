@@ -19,6 +19,7 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     src/Clinical.swift         dose aid + lab reference
     src/ECG.swift              the heartbeat greeting
     src/Log.swift              ~/Library/Logs/LoulouBar.log
+    src/BugMark.swift          the 🐞 bug mark: the block it writes to the log (pure, tested by tools/preview/bugmark.swift)
     src/Sky.swift              two-city sky: Beirut + Montreal, real sun/moon, tap for times
     src/Mascot.swift           the mascot's drawing (a coffee mug; the v1.9 heart is behind MascotArt.style): a pose in, pixels out (no state, no clock)
     src/MascotAnimator.swift   its timeline: event-driven, injectable clock, pausable
@@ -40,6 +41,27 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     pill      weight slider + dose readout (STUDY AID ONLY - not a clinical tool)
     tube      lab reference scrubber, lookup only
     globe     power, two-city sky (tap: both clock times), greeting
+
+## Bug marks (🐞): Layal marks a moment, Ahmad reads it
+What she does: when something goes wrong (or is great), she swipes the mode slide to its end and taps 🐞, the
+last cell after 🧠. The trackpad gives a tap, the cell says a green ✓ "noted" for 1.5 s, and that is all: her
+mode, her bar and the selection stay exactly as they were. (The slide only: the old `--classic-modes` row has
+no 🐞.)
+
+Finding the marks, over SSH:
+
+    grep "BUG MARK" -A 20 ~/Library/Logs/LoulouBar.log            # each mark and what came just before it
+    sed -n '/BUG MARK #3 /,/end of bug mark #3$/p' ~/Library/Logs/LoulouBar.log   # all of mark #3
+    defaults read ca.loulou.touchbar bugMarks.count               # how many she has made, ever
+
+A mark is ONE block in the log: "BUG MARK #n" and the app version, then her mode, what the bar is showing now
+(the mode bar, the game menu, Mug Run...), the frontmost app's name, how long since the Touch Bar was touched
+and since any input at all, battery % and charging, display awake or asleep, the Mac's and the app's uptime,
+and what the bar showed in the last 3 minutes (at most 40 entries, newest first, each "N s ago": bar opened /
+closed, mode switches, moments, games and the idle screen starting and ending, in the log's own words), then
+"end of bug mark #n". The history is kept in memory only (nothing is written until she taps). Nothing personal
+is recorded: no window titles, URLs, typed text, file names or contacts; the front app's NAME is the only thing
+about what she is doing. The log is still deleted at launch once it passes ~200 KB, so read marks soon after.
 
 ## Hard-won notes
   - Custom NSViews do NOT receive Touch Bar taps. Subclass NSButton.
@@ -74,6 +96,9 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     moon returns at once in Notes while a video plays, so hide-then-show was not
     needed. While Safari is in front the moon can still be displaced (accepted;
     switching to any other app brings it back).
+  - An NSScrubberTextItemView's label needs its cell's size (the text plus ~7 pt of the label's own insets) inside
+    its 38 pt field (a 40 pt cell): "✓ noted" on one line measured 33 pt of text at 8 pt and still drew "✓ not…" ("✓ no…" at 8.5).
+    The 🐞 cell's "noted" is two lines (a ✓ over the word); tools/preview/bugmark.swift checks cellSize, not the text.
   - Do NOT call Process.waitUntilExit() (or anything else that spins the run
     loop) on the main thread while a bar is being presented. AppKit's Touch Bar
     code runs re-entrantly and aborts with "collection mutated while being
