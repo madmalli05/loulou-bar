@@ -208,7 +208,8 @@ let kFamily = !CommandLine.arguments.contains("--no-family")
 
 /// Self-updates from GitHub Releases (Updater.swift): her login agent (never a test run started with `open -n`) checks
 /// 2 min after launch, every 3 h and after a wake, and installs a verified release at a quiet moment; a watchdog puts
-/// the previous version back if the new one is not healthy. `--no-update` turns the checks off, and so does
+/// the previous version back if the new one is not healthy or crash-loops in its first 24 h awake (its launchd job is
+/// permanent, made sure of at each launch of the login agent). `--no-update` turns the checks off, and so does
 /// `defaults write ca.loulou.touchbar updatesPaused -bool YES` (read at every check, so NO resumes without a restart).
 let kUpdate = !CommandLine.arguments.contains("--no-update")
 

@@ -11,7 +11,9 @@ import Security
 // version in the signed Info.plist) and keeps it staged. At a quiet moment (nothing playing, nobody at the Mac), and
 // only once a check in this run has confirmed it is still the latest release, it swaps it into /Applications
 // atomically and exits; launchd (KeepAlive) starts the new version, which proves itself by running 120 s awake with
-// a working main thread. A separate launchd job, the watchdog, puts the previous version back if it does not.
+// a working main thread. A separate launchd job, the watchdog, puts the previous version back if it does not, or if
+// it crash-loops in its first 24 h awake. That job is permanent and the same for every version (registered once,
+// while the laptop is still with Ahmad), so macOS never shows Layal a Background Items notice with an update.
 //
 // Only her login agent (XPC_SERVICE_NAME) checks and installs, never a test run (a test run of a just-installed
 // version only proves it healthy). Never on the main thread: the network, files, the signature checks, gzip, tar
@@ -55,6 +57,9 @@ struct UpdaterPaths {
     /// The backup from the update before, moved aside during an install and deleted once the new backup is in place.
     var olderApp: URL { stateDir.appendingPathComponent("previous-older/LoulouBar.app", isDirectory: true) }
     var stateFile: URL { stateDir.appendingPathComponent("state.json") }
+    /// The watchdog's own progress through a watch (awake seconds, crash times), saved every minute so a reboot or a
+    /// logout resumes it. Only the watchdog writes it.
+    var watchProgress: URL { stateDir.appendingPathComponent("watch-progress") }
     var watchdogScript: URL { stateDir.appendingPathComponent("watchdog.sh") }
     var watchdogLog: URL { stateDir.appendingPathComponent("watchdog.log") }
     var watchdogPlist: URL { launchAgentsDir.appendingPathComponent("\(UpdateRules.watchdogLabel).plist") }
@@ -63,10 +68,20 @@ struct UpdaterPaths {
     func watchdogUpMarker(_ version: String) -> URL { stateDir.appendingPathComponent("watchdog-up-\(version)") }
 }
 
-/// What state.json says: the updater is installing `installing` over `previous`.
+/// What state.json says: the updater is installing `installing` over `previous`. It is all the watchdog reads (its
+/// launchd job has no per-install arguments). `id` names this one install, so the watchdog never resumes another
+/// install's progress; every install writes one (nil only in a record written by hand).
 struct InstallRecord: Codable, Equatable {
     var installing: String
     var previous: String
+    var id: String? = nil
+
+    /// Sorted keys: the same bytes every time, and easy for the watchdog's bash to read.
+    func encoded() throws -> Data {
+        let e = JSONEncoder()
+        e.outputFormatting = [.sortedKeys]
+        return try e.encode(self)
+    }
 }
 
 /// What is staged: the version and the release upload it came from. A staged copy is installed only while a check
@@ -116,6 +131,9 @@ enum QuietDecision: Equatable {
     case discardStaged(String)
     /// It failed to install too many times: left alone until a newer release (or Ahmad) starts over.
     case gaveUp
+    /// The watchdog's launchd job cannot be loaded (switched off in Login Items?): no install without it. Said once
+    /// when it was found off, not at every tick.
+    case safetyNetOff
     case wait(String)
     case install
 }
@@ -136,9 +154,21 @@ struct StageFailure: Error, Equatable, CustomStringConvertible {
 }
 
 /// How an install attempt ended. `superseded`: what was staged changed under it (a newer release staged meanwhile,
-/// or the release was pulled); nothing was touched and it does not count as a failure.
+/// or the release was pulled); `safetyNetOff`: the watchdog's job cannot be loaded. In both, nothing was touched and
+/// it does not count as a failure.
 enum InstallOutcome: Equatable {
-    case installed, failed, superseded
+    case installed, failed, superseded, safetyNetOff
+}
+
+/// What making sure of the watchdog's launchd job found (Updater.ensureWatchdogJob).
+enum SafetyNet: Equatable {
+    /// Loaded already, its plist exactly as it should be: nothing was touched.
+    case alreadyOn
+    /// Loaded now: what had to be done (its plist written, or the job bootstrapped).
+    case setUp(String)
+    /// It cannot be loaded: why (for the harness; the log says one fixed line).
+    case off(String)
+    var isOn: Bool { if case .off = self { return false }; return true }
 }
 
 /// The updater's rules, all pure (or touching only the paths they are given): the harness proves each one.
@@ -159,6 +189,18 @@ enum UpdateRules {
     static let untouchedBar: Double = 600
     static let idleMac: Double = 300
     static let minBattery = 20
+
+    // The watchdog's clock, all in awake seconds (sleep does not count). The script's defaults; its environment
+    // overrides exist only for the harness.
+    /// The new version must write healthy-<version> within this (looked for every `healthCheckEvery`).
+    static let healthBudget = 600
+    static let healthCheckEvery = 5
+    /// Then it stays armed this long after the install, one `launchctl print` of the login agent every `pollEvery`.
+    static let watchBudget = 24 * 3600
+    static let pollEvery = 30
+    /// A crash loop: this many abnormal exits of the login agent within `crashWindow`.
+    static let crashLimit = 5
+    static let crashWindow = 600
 
     // MARK: versions
 
@@ -407,13 +449,14 @@ enum UpdateRules {
     // MARK: the quiet moment
 
     /// Install now, wait, or drop the staged copy? Fed every few seconds by main.swift's tick while one is staged.
-    /// Fast mode (update.fastOnce) only waits for nothing to be running.
+    /// Fast mode (update.fastOnce) only waits for nothing to be running. `safetyNet`: the watchdog's job is loaded.
     static func quietDecision(staged: String?, running: String, fast: Bool, badVersions: [String] = [],
-                              failedInstalls: Int = 0, _ q: QuietInputs) -> QuietDecision {
+                              failedInstalls: Int = 0, safetyNet: Bool = true, _ q: QuietInputs) -> QuietDecision {
         guard let staged else { return .nothing }
         guard isNewer(staged, than: running) else { return .discardStaged("not newer than v\(running)") }
         if badVersions.contains(staged) { return .discardStaged("rolled back once (update.badVersions)") }
         if failedInstalls >= maxInstallAttempts { return .gaveUp }
+        if !safetyNet { return .safetyNetOff }
         if let b = q.busy { return .wait(b) }
         if fast { return .install }
         if q.cameraOn { return .wait("a camera is on") }
@@ -425,12 +468,15 @@ enum UpdateRules {
 
     // MARK: the watchdog
 
-    /// The launchd job that outlives the app (see the script's header).
-    static func watchdogPlist(_ p: UpdaterPaths, new: String, previous: String) -> Data? {
-        guard components(new) != nil, components(previous) != nil else { return nil }
+    /// The watchdog's launchd job (see the script's header). The same bytes for every version and every install: no
+    /// arguments (what to watch is in state.json), so the plist is written once and never rewritten, and macOS shows
+    /// Layal its Background Items notice once, when Ahmad registers it, never with an update. PropertyListSerialization
+    /// writes a dictionary's keys sorted, whatever order Swift's hashing gives them in a process.
+    static func watchdogPlist(_ p: UpdaterPaths) -> Data? {
         let job: [String: Any] = [
             "Label": watchdogLabel,
-            "ProgramArguments": ["/bin/bash", p.watchdogScript.path, new, previous],
+            "ProgramArguments": ["/bin/bash", p.watchdogScript.path],
+            // at every login: a watch cut short by a reboot or a logout resumes; with nothing to watch it exits at once
             "RunAtLoad": true,
             "KeepAlive": false,
             "StandardOutPath": p.watchdogLog.path,
@@ -445,27 +491,37 @@ enum UpdateRules {
     /// A string as one single-quoted shell word.
     static func shellQuoted(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: #"'\''"#) + "'" }
 
-    /// The watchdog script. Versions are validated before they go anywhere near it; paths are single-quoted words.
-    static func watchdogScript(_ p: UpdaterPaths, new: String, previous: String) -> String? {
-        guard components(new) != nil, components(previous) != nil else { return nil }
+    /// The watchdog script: paths and rules only, nothing about any one install (it reads state.json). Paths are
+    /// single-quoted words. Bash 3.2 (/bin/bash on macOS): no associative arrays, no mapfile.
+    static func watchdogScript(_ p: UpdaterPaths) -> String {
         let q = shellQuoted
         return #"""
         #!/bin/bash
-        # LoulouBar's update watchdog, written by Updater.swift for the install of v\#(new) over v\#(previous).
-        # The next install writes a new one: do not edit.
+        # LoulouBar's update watchdog. Updater.swift writes this file right before each install: the version that is
+        # about to install writes it, never the version being watched. Do not edit.
         #
-        # Its own launchd job (\#(watchdogLabel)), never a child of the app: when the app exits, launchd kills
-        # what is left of the app job's process group, and a child would die with it. It uses nothing from either
-        # version of the app.
+        # Its own launchd job (\#(watchdogLabel)): one permanent job whose plist is the same for every version,
+        # with no arguments. It runs at every login (RunAtLoad) and when an install starts it (launchctl kickstart -k).
+        # It is never a child of the app (when the app exits, launchd kills what is left of the app job's process
+        # group) and uses nothing from either version of the app. What to watch is in state.json, which only an install
+        # writes: with none (every ordinary login) it exits at once.
         #
-        # The new version proves itself by writing healthy-<version> after 120 s awake with a working main thread
-        # (any run of it: her login agent, or a test run started by hand). Without that within 120 checks 5 s apart
-        # (sleep does not count while the Mac sleeps: ~10 min awake), the previous version goes back into
-        # /Applications and the bad one is remembered (update.badVersions), never installed again. It leaves
-        # everything alone if the installed app changes under it (an ssh deploy, even of the same version), if the
-        # login agent is not loaded when it decides (someone testing by hand), or if the kept previous version does
-        # not verify. To stand it down by hand: launchctl bootout gui/$(id -u)/\#(watchdogLabel), then remove its
-        # plist from ~/Library/LaunchAgents.
+        # 1. Health. The new version proves itself by writing healthy-<version> after 120 s awake with a working main
+        #    thread (any run of it: her login agent, or a test run started by hand). Without that within 10 min awake
+        #    (looked for every 5 s; a reboot starts the 10 min again), the previous version goes back into
+        #    /Applications and the bad one is remembered (update.badVersions), never installed again.
+        # 2. Crash loops. Once healthy it stays armed until 24 h awake after the install: one `launchctl print` of the
+        #    login agent every 30 s, nothing else. \#(crashLimit) abnormal exits (a signal other than SIGTERM or SIGKILL, or a
+        #    non-zero exit code) within 10 min awake roll it back the same way. Exit 0, SIGTERM and SIGKILL (pkill,
+        #    deploys, the app's own restart for an update), an unloaded agent and anything it cannot read never count.
+        # Awake time is counted in naps (sleep stops while the Mac sleeps) and saved to watch-progress every minute, so
+        # a reboot or a logout resumes the watch where it was. At the end, or after a rollback, it disarms: state.json,
+        # watch-progress and the marker go; previous/ stays as the one manual backup.
+        #
+        # It leaves everything alone if the installed app changes under it (an ssh deploy, even a rebuild of the same
+        # version: looked at once more right before it stops the agent), if the login agent is not loaded when it
+        # decides (someone testing by hand), or if the kept previous version does not verify. To stand a watch down by
+        # hand, remove state.json.
         # The environment overrides exist only for tools/preview/updater.swift: launchd sets none of them.
         set -u
         PATH=/usr/bin:/bin:/usr/sbin:/sbin
@@ -485,47 +541,87 @@ enum UpdateRules {
         PGREP="${PGREP:-/usr/bin/pgrep}"
         PLISTBUDDY="${PLISTBUDDY:-/usr/libexec/PlistBuddy}"
         OSASCRIPT="${OSASCRIPT:-/usr/bin/osascript}"
-        ITERATIONS="${WATCHDOG_ITERATIONS:-120}"
-        NAP="${WATCHDOG_SLEEP:-5}"
-        GRACE="${WATCHDOG_GRACE:-12}"
+        # awake seconds
+        HEALTH_BUDGET="${WATCHDOG_HEALTH_SECONDS:-\#(healthBudget)}"
+        CHECK="${WATCHDOG_CHECK_SECONDS:-\#(healthCheckEvery)}"
+        WATCH_BUDGET="${WATCHDOG_WATCH_SECONDS:-\#(watchBudget)}"
+        POLL="${WATCHDOG_POLL_SECONDS:-\#(pollEvery)}"
+        GRACE="${WATCHDOG_GRACE_SECONDS:-60}"
+        CRASH_LIMIT=\#(crashLimit)
+        CRASH_WINDOW=\#(crashWindow)
+        SAVE_EVERY=60
+        # real seconds. WATCHDOG_NAP: every nap sleeps this instead, while the awake seconds above still count
+        NAP="${WATCHDOG_NAP:-}"
         SETTLE="${WATCHDOG_SETTLE:-1}"
         KILL_WAIT="${WATCHDOG_KILL_WAIT:-2}"
         STRIP_WAIT="${WATCHDOG_STRIP_WAIT:-2}"
 
-        LABEL=\#(watchdogLabel)
-        DOMAIN="gui/$(/usr/bin/id -u)"
-        MAIN_JOB="$DOMAIN/\#(mainLabel)"
+        MAIN_JOB="gui/$UID/\#(mainLabel)"
         APP="$APPS/LoulouBar.app"
         INCOMING="$APPS/.LoulouBar-incoming.app"
         MAIN_PLIST="$AGENTS/\#(mainLabel).plist"
-        SELF_PLIST="$AGENTS/$LABEL.plist"
         RECORD="$STATE/state.json"
+        PROGRESS="$STATE/watch-progress"
         PREVIOUS="$STATE/previous/LoulouBar.app"
         REJECTED="$STATE/rejected/LoulouBar.app"
 
+        VERSION_RE='^[0-9]+(\.[0-9]+){1,3}$'
+        ID_RE='^[0-9A-Fa-f-]{36}$'
+        NUM_RE='^(0|[1-9][0-9]{0,8})$'
+        CRASHES_RE='^(-|(0|[1-9][0-9]{0,8})(,(0|[1-9][0-9]{0,8}))*)$'
+        RE_INSTALLING='"installing":"([^"]*)"'
+        RE_PREVIOUS='"previous":"([^"]*)"'
+        RE_ID='"id":"([^"]*)"'
+
         say() { echo "$(/bin/date '+%Y-%m-%d %H:%M:%S')  $*"; }
         applog() { echo "$(/bin/date '+%H:%M:%S')  update: $*" >> "$APPLOG"; }
+        nap() { /bin/sleep "${NAP:-$1}"; }
 
-        # Last of all: forget this job. Its plist first (so a login does not start it again), then the job itself,
-        # which ends this script.
-        finish() {
-          /bin/rm -f "$SELF_PLIST"
-          "$LAUNCHCTL" bootout "$DOMAIN/$LABEL" >/dev/null 2>&1
-          exit "$1"
+        # state.json -> R_NEW, R_PREV, R_ID, with builtins only (no process). False when it is missing or is not what
+        # an install writes.
+        read_record() {
+          R_NEW="" R_PREV="" R_ID=""
+          [ -f "$RECORD" ] || return 1
+          local s=""
+          IFS= read -r -d '' s < "$RECORD"
+          [[ $s =~ $RE_INSTALLING ]] && R_NEW="${BASH_REMATCH[1]}"
+          [[ $s =~ $RE_PREVIOUS ]] && R_PREV="${BASH_REMATCH[1]}"
+          [[ $s =~ $RE_ID ]] && R_ID="${BASH_REMATCH[1]}"
+          [[ $R_NEW =~ $VERSION_RE && $R_PREV =~ $VERSION_RE && $R_ID =~ $ID_RE ]]
+        }
+        # state.json still names this very install (not removed by the app or by hand, not replaced by a newer install)
+        still_armed() { read_record && [ "$R_ID" = "$ID" ]; }
+
+        # watch-progress: "<install id> <awake seconds> <inode of LoulouBar.app or -> <crash times or ->", the crash
+        # times in awake seconds, comma-separated. Written whole, then renamed into place.
+        save() {
+          printf '%s %s %s %s\n' "$ID" "$AWAKE" "${SEEN_ID:--}" "${CRASHES:--}" > "$PROGRESS.tmp" && /bin/mv -f "$PROGRESS.tmp" "$PROGRESS"
+          SAVED=$AWAKE
+        }
+        save_now_and_then() { if [ $((AWAKE - SAVED)) -ge "$SAVE_EVERY" ]; then save; fi; }
+        drop_progress() {
+          local p_id="" rest=""
+          if [ -f "$PROGRESS" ]; then { read -r p_id rest || :; } < "$PROGRESS"; fi
+          if [ "$p_id" = "$ID" ]; then /bin/rm -f "$PROGRESS"; fi
         }
 
-        NEW="${1:-\#(new)}"
-        PREV="${2:-\#(previous)}"
-        VERSION_RE='^[0-9]+(\.[0-9]+){1,3}$'
-        if ! [[ $NEW =~ $VERSION_RE && $PREV =~ $VERSION_RE ]]; then say "bad arguments"; finish 2; fi
-        MARKER="$STATE/healthy-$NEW"
-        # the install waits for this before it swaps anything: never an update without a watchdog actually running
-        /usr/bin/touch "$STATE/watchdog-up-$NEW"
+        # The watch is over: state.json (only while it still names this install: a newer one may have just replaced
+        # it), this watch's progress and the marker go. previous/ stays.
+        disarm() {
+          if still_armed; then /bin/rm -f "$RECORD"; fi
+          drop_progress
+          /bin/rm -f "$MARKER"
+        }
+        # not ours to judge: nothing is touched but this watch's own files
+        stand_down() { say "$1: leaving everything as it is"; disarm; exit 0; }
+        # state.json was removed (by the app, or by hand) or replaced by a newer install's: that watch is not this one
+        stop() { say "$1: stopping"; drop_progress; exit 0; }
 
         version_of() { "$PLISTBUDDY" -c 'Print :CFBundleShortVersionString' "$1/Contents/Info.plist" 2>/dev/null; }
         installed_version() { version_of "$APP"; }
-        # which folder is at $APP (device:inode): a deploy that replaces it, even with the same version, changes it
-        app_identity() { /usr/bin/stat -f '%d:%i' "$APP" 2>/dev/null; }
+        # which folder is at $APP (its inode, which APFS keeps across reboots and never reuses): a deploy that replaces
+        # it, even with the same version, changes it
+        app_identity() { /usr/bin/stat -f '%i' "$APP" 2>/dev/null; }
 
         # renamex_np(RENAME_SWAP) through JavaScript for Automation (part of macOS): both paths trade places at once.
         swap_paths() {
@@ -556,90 +652,246 @@ enum UpdateRules {
           return 0
         }
 
-        say "watching v$NEW (previous v$PREV): $ITERATIONS checks, ${NAP}s apart"
-        seen=0
-        seen_id=""
-        i=0
-        while [ "$i" -lt "$ITERATIONS" ]; do
-          /bin/sleep "$NAP"
-          i=$((i + 1))
-          if [ -e "$MARKER" ]; then
-            say "v$NEW is healthy"
-            /bin/rm -f "$SELF_PLIST"
-            /bin/rm -f "$RECORD" "$MARKER"
-            finish 0
-          fi
-          now="$(installed_version)"
-          if [ "$now" = "$NEW" ]; then
-            id="$(app_identity)"
-            if [ "$seen" = 0 ]; then
-              seen=1
-              seen_id="$id"
-            elif [ "$id" != "$seen_id" ]; then
-              say "LoulouBar.app was replaced by another v$NEW (an ssh deploy?): leaving everything as it is"
-              finish 0
+        # 113 (no such job): the login agent is not loaded
+        agent_unloaded() { "$LAUNCHCTL" print "$MAIN_JOB" >/dev/null 2>&1; [ "$?" = 113 ]; }
+
+        # One look at the login agent: one `launchctl print`, nothing else. launchd prints `runs = N` (starts so far;
+        # it starts over when the job is loaded again), then `last exit code = 0`, `= N`, `= N: text` or
+        # `= (never exited)`, or `last terminating signal = Segmentation fault: 11` (strsignal), or for a jetsam kill
+        # only `last exit reason = ...`. Sets A_RUNS, A_LAST (ok, crash or unknown) and A_WHAT (for the log).
+        # Returns 0 when read, 1 when the agent is not loaded, 2 when the output cannot be read.
+        NL=$'\n'
+        RE_RUNS="${NL}[[:blank:]]+runs = ([0-9]{1,9})${NL}"
+        RE_SIGNAL="${NL}[[:blank:]]+last terminating signal = ([^${NL}]*)${NL}"
+        RE_CODE="${NL}[[:blank:]]+last exit code = ([^${NL}]*)${NL}"
+        RE_REASON="${NL}[[:blank:]]+last exit reason = ([^${NL}]*)${NL}"
+        RE_SIGNAL_NUMBER=':[[:blank:]]*([0-9]+)$'
+        RE_EXIT_NUMBER='^([0-9]+)(:.*)?$'
+        look_at_agent() {
+          local out rc
+          A_RUNS="" A_LAST="" A_WHAT=""
+          out="$("$LAUNCHCTL" print "$MAIN_JOB" 2>/dev/null)"
+          rc=$?
+          if [ "$rc" = 113 ]; then return 1; fi
+          if [ "$rc" != 0 ]; then A_WHAT="launchctl print answered $rc"; return 2; fi
+          out="$NL$out$NL"
+          if ! [[ $out =~ $RE_RUNS ]]; then A_WHAT="no runs line"; return 2; fi
+          A_RUNS="${BASH_REMATCH[1]}"
+          A_LAST=unknown
+          if [[ $out =~ $RE_SIGNAL ]]; then
+            A_WHAT="signal: ${BASH_REMATCH[1]}"
+            if [[ ${BASH_REMATCH[1]} =~ $RE_SIGNAL_NUMBER ]]; then
+              case "${BASH_REMATCH[1]}" in 9|15) A_LAST=ok ;; *) A_LAST=crash ;; esac
             fi
-          elif [ "$seen" = 1 ] || [ "$now" != "$PREV" ] || [ "$i" -ge "$GRACE" ]; then
-            # someone deployed something else, or the install never happened: not ours to judge
-            say "the installed app is v${now:-?}, not v$NEW: leaving everything as it is"
-            finish 0
+          elif [[ $out =~ $RE_CODE ]]; then
+            A_WHAT="exit code ${BASH_REMATCH[1]}"
+            if [ "${BASH_REMATCH[1]}" = "(never exited)" ]; then
+              A_LAST=ok
+            elif [[ ${BASH_REMATCH[1]} =~ $RE_EXIT_NUMBER ]]; then
+              if [ "${BASH_REMATCH[1]}" = 0 ]; then A_LAST=ok; else A_LAST=crash; fi
+            fi
+          elif [[ $out =~ $RE_REASON ]]; then
+            A_WHAT="exit reason ${BASH_REMATCH[1]}"
+          else
+            A_WHAT="no exit line"
           fi
-        done
-        if [ "$seen" != 1 ]; then say "v$NEW never showed up: leaving everything as it is"; finish 0; fi
+          return 0
+        }
 
-        # The login agent not loaded (113: no such job) means someone is working on this Mac by hand (a test run
-        # with open -n, a deploy): not ours to judge.
-        "$LAUNCHCTL" print "$MAIN_JOB" >/dev/null 2>&1
-        if [ "$?" = 113 ]; then
-          say "the login agent is not loaded (someone working by hand?): not judging v$NEW, leaving everything as it is"
-          applog "v$NEW not proven healthy, but the login agent was not loaded: no rollback"
-          /bin/rm -f "$RECORD"
-          finish 0
-        fi
+        # Crash times older than the window go (and any from the future: a damaged progress file). Sets NCRASH.
+        prune() {
+          local kept="" n=0 t rest="$CRASHES"
+          while [ -n "$rest" ]; do
+            t="${rest%%,*}"
+            if [ "$t" = "$rest" ]; then rest=""; else rest="${rest#*,}"; fi
+            if [ "$t" -le "$AWAKE" ] && [ $((AWAKE - t)) -lt "$CRASH_WINDOW" ]; then kept="${kept:+$kept,}$t"; n=$((n + 1)); fi
+          done
+          CRASHES="$kept"
+          NCRASH=$n
+        }
 
-        say "v$NEW not healthy after $ITERATIONS checks: rolling back to v$PREV"
-        if [ ! -d "$PREVIOUS" ] && [ -d "$INCOMING" ] && [ "$(version_of "$INCOMING")" = "$PREV" ]; then
-          # cut short (a power cut) between the install's swap and keeping the old app: it is still next to the app
-          /bin/mkdir -p "$STATE/previous" && /bin/mv "$INCOMING" "$PREVIOUS" && say "v$PREV found next to the app (an install cut short)"
-        fi
-        if [ ! -d "$PREVIOUS" ]; then
-          say "no previous version kept: cannot roll back"
-          applog "v$NEW not healthy after 10 min awake, no previous version to roll back to"
-          finish 1
-        fi
-        # never swap in a damaged copy: checked before anything is stopped
-        kept="$(version_of "$PREVIOUS")"
-        if [ "$kept" != "$PREV" ] || ! "$CODESIGN" --verify --deep --strict "$PREVIOUS" >/dev/null 2>&1; then
-          say "the kept copy (v${kept:-?}) is not a sound v$PREV: not rolling back"
-          applog "v$NEW not healthy after 10 min awake, but the kept v$PREV does not verify: no rollback"
-          /bin/rm -f "$RECORD"
-          finish 1
-        fi
-        "$LAUNCHCTL" unload "$MAIN_PLIST" >/dev/null 2>&1
-        "$PKILL" -x LoulouBar >/dev/null 2>&1
-        /bin/sleep "$SETTLE"
-        if "$PGREP" -x LoulouBar >/dev/null 2>&1; then
-          # a hung main thread never handles SIGTERM (main.swift handles it on the main queue)
-          /bin/sleep "$KILL_WAIT"
-          "$PKILL" -9 -x LoulouBar >/dev/null 2>&1
+        # Every 30 s once healthy: the starts since the last look, counted as crashes when the last exit was one (a
+        # crash loop under KeepAlive restarts it every ~10 s, so a look sees several). An agent not loaded, or loaded
+        # again (runs started over), or output it cannot read: the next look starts from scratch, nothing counted.
+        BASE=""
+        UNREADABLE=0
+        NCRASH=0
+        poll() {
+          local d k
+          look_at_agent
+          case $? in
+            1) BASE=""; return 0 ;;
+            2) BASE=""
+               if [ "$UNREADABLE" = 0 ]; then UNREADABLE=1; say "cannot read the login agent's launchctl print ($A_WHAT): nothing counts until it can"; fi
+               return 0 ;;
+          esac
+          UNREADABLE=0
+          if [ -z "$BASE" ] || [ "$A_RUNS" -lt "$BASE" ]; then BASE="$A_RUNS"; return 0; fi
+          d=$((A_RUNS - BASE))
+          BASE="$A_RUNS"
+          [ "$d" -gt 0 ] || return 0
+          case "$A_LAST" in
+            crash)
+              if [ "$d" -gt "$CRASH_LIMIT" ]; then d="$CRASH_LIMIT"; fi
+              k=0
+              while [ "$k" -lt "$d" ]; do CRASHES="${CRASHES:+$CRASHES,}$AWAKE"; k=$((k + 1)); done
+              prune
+              save
+              say "the login agent exited abnormally ($A_WHAT), $d time(s): $NCRASH within 10 min awake" ;;
+            unknown)
+              say "the login agent started $d more time(s), last exit unclear ($A_WHAT): not counted" ;;
+          esac
+          return 0
+        }
+
+        roll_back() {
+          local why="$1" kept now
+          # The login agent not loaded when it decides means someone is working on this Mac by hand (a test run with
+          # open -n, a deploy): not ours to judge.
+          if agent_unloaded; then
+            say "the login agent is not loaded (someone working by hand?): not judging v$NEW, leaving everything as it is"
+            applog "v$NEW $why, but the login agent was not loaded: no rollback"
+            disarm
+            exit 0
+          fi
+          say "v$NEW $why: rolling back to v$PREV"
+          if [ ! -d "$PREVIOUS" ] && [ -d "$INCOMING" ] && [ "$(version_of "$INCOMING")" = "$PREV" ]; then
+            # cut short (a power cut) between the install's swap and keeping the old app: it is still next to the app
+            /bin/mkdir -p "$STATE/previous" && /bin/mv "$INCOMING" "$PREVIOUS" && say "v$PREV found next to the app (an install cut short)"
+          fi
+          if [ ! -d "$PREVIOUS" ]; then
+            say "no previous version kept: cannot roll back"
+            applog "v$NEW $why, no previous version to roll back to"
+            disarm
+            exit 1
+          fi
+          # never swap in a damaged copy: checked before anything is stopped
+          kept="$(version_of "$PREVIOUS")"
+          if [ "$kept" != "$PREV" ] || ! "$CODESIGN" --verify --deep --strict "$PREVIOUS" >/dev/null 2>&1; then
+            say "the kept copy (v${kept:-?}) is not a sound v$PREV: not rolling back"
+            applog "v$NEW $why, but the kept v$PREV does not verify: no rollback"
+            disarm
+            exit 1
+          fi
+          # The last moment before it stops anything: an ssh deploy may have landed since it decided (even a rebuild of
+          # the same version), or a newer install replaced state.json. Then it touches nothing at all.
+          now="$(installed_version)"
+          if [ "$now" != "$NEW" ] || [ "$(app_identity)" != "$SEEN_ID" ] || ! still_armed; then
+            say "LoulouBar.app or state.json changed at the last moment (the app is v${now:-?}; an ssh deploy?): not rolling back, leaving everything as it is"
+            exit 0
+          fi
+          "$LAUNCHCTL" unload "$MAIN_PLIST" >/dev/null 2>&1
+          "$PKILL" -x LoulouBar >/dev/null 2>&1
           /bin/sleep "$SETTLE"
+          if "$PGREP" -x LoulouBar >/dev/null 2>&1; then
+            # a hung main thread never handles SIGTERM (main.swift handles it on the main queue)
+            /bin/sleep "$KILL_WAIT"
+            "$PKILL" -9 -x LoulouBar >/dev/null 2>&1
+            /bin/sleep "$SETTLE"
+          fi
+          if restore_previous; then
+            if "$CODESIGN" --verify --deep --strict "$APP" >/dev/null 2>&1; then say "v$PREV restored, its signature verifies"
+            else say "WARNING: the restored v$PREV does not verify"; fi
+            "$DEFAULTS" write \#(bundleID) update.badVersions -array-add "$NEW"
+            applog "v$NEW $why, rolled back to v$PREV"
+          else
+            say "rollback FAILED: v$NEW stays"
+            applog "v$NEW $why, rollback failed"
+          fi
+          # The version that was killed never released its Control Strip item, which can wedge ControlStrip
+          # (brightness, volume, Siri gone): restart it, as rollback.sh does. It respawns in ~2 s.
+          "$PKILL" -x ControlStrip >/dev/null 2>&1
+          /bin/sleep "$STRIP_WAIT"
+          "$LAUNCHCTL" load "$MAIN_PLIST" >/dev/null 2>&1
+          disarm
+          exit 0
+        }
+
+        # ---- what to watch: nothing at an ordinary login ----
+        if ! read_record; then
+          if [ -e "$RECORD" ]; then say "state.json is not an install record: nothing to watch"; fi
+          if [ -e "$PROGRESS" ]; then /bin/rm -f "$PROGRESS"; fi
+          exit 0
         fi
-        if restore_previous; then
-          if "$CODESIGN" --verify --deep --strict "$APP" >/dev/null 2>&1; then say "v$PREV restored, its signature verifies"
-          else say "WARNING: the restored v$PREV does not verify"; fi
-          "$DEFAULTS" write \#(bundleID) update.badVersions -array-add "$NEW"
-          applog "v$NEW not healthy after 10 min awake, rolled back to v$PREV"
+        NEW="$R_NEW"
+        PREV="$R_PREV"
+        ID="$R_ID"
+        MARKER="$STATE/healthy-$NEW"
+        # the install waits for this before it swaps anything: never an update without a watchdog actually running
+        : > "$STATE/watchdog-up-$NEW"
+
+        # ---- where this watch was, if a reboot or a logout cut it short ----
+        AWAKE=0
+        SEEN_ID=""
+        CRASHES=""
+        p_id="" p_awake="" p_app="" p_crashes=""
+        if [ -f "$PROGRESS" ]; then { read -r p_id p_awake p_app p_crashes || :; } < "$PROGRESS"; fi
+        if [ "$p_id" = "$ID" ] && [[ $p_awake =~ $NUM_RE && ( $p_app = - || $p_app =~ $NUM_RE ) && $p_crashes =~ $CRASHES_RE ]]; then
+          AWAKE="$p_awake"
+          if [ "$p_app" != - ]; then SEEN_ID="$p_app"; fi
+          if [ "$p_crashes" != - ]; then CRASHES="$p_crashes"; fi
+          say "resuming the watch of v$NEW (previous v$PREV): ${AWAKE} s awake since the install"
         else
-          say "rollback FAILED: v$NEW stays"
-          applog "v$NEW not healthy after 10 min awake, rollback failed"
+          if [ "$p_id" = "$ID" ]; then say "watch-progress is damaged: starting this watch over"; fi
+          say "watching v$NEW (previous v$PREV)"
         fi
-        # The version that was killed never released its Control Strip item, which can wedge ControlStrip
-        # (brightness, volume, Siri gone): restart it, as rollback.sh does. It respawns in ~2 s.
-        "$PKILL" -x ControlStrip >/dev/null 2>&1
-        /bin/sleep "$STRIP_WAIT"
-        "$LAUNCHCTL" load "$MAIN_PLIST" >/dev/null 2>&1
-        /bin/rm -f "$RECORD" "$MARKER"
-        finish 0
+        prune
+        save
+
+        # ---- 1. health: healthy-<version> within 10 min awake ----
+        if [ ! -e "$MARKER" ]; then
+          t=0
+          while :; do
+            nap "$CHECK"
+            t=$((t + CHECK))
+            AWAKE=$((AWAKE + CHECK))
+            still_armed || stop "state.json no longer names this install"
+            if [ -e "$MARKER" ]; then break; fi
+            now="$(installed_version)"
+            if [ "$now" = "$NEW" ]; then
+              id="$(app_identity)"
+              if [ -z "$SEEN_ID" ]; then
+                SEEN_ID="$id"
+                save
+              elif [ "$id" != "$SEEN_ID" ]; then
+                stand_down "LoulouBar.app was replaced by another v$NEW (an ssh deploy?)"
+              fi
+            elif [ -n "$SEEN_ID" ] || [ "$now" != "$PREV" ] || [ "$t" -ge "$GRACE" ]; then
+              # someone deployed something else, or the install never happened: not ours to judge
+              stand_down "the installed app is v${now:-?}, not v$NEW"
+            fi
+            save_now_and_then
+            if [ "$t" -ge "$HEALTH_BUDGET" ]; then break; fi
+          done
+          if [ ! -e "$MARKER" ]; then
+            if [ -z "$SEEN_ID" ]; then stand_down "v$NEW never showed up"; fi
+            roll_back "not healthy after 10 min awake"
+          fi
+          say "v$NEW is healthy: watching for a crash loop until $WATCH_BUDGET s awake after the install"
+        fi
+
+        # ---- 2. crash loops, until 24 h awake after the install ----
+        now="$(installed_version)"
+        if [ "$now" != "$NEW" ]; then stand_down "the installed app is v${now:-?}, not v$NEW"; fi
+        id="$(app_identity)"
+        if [ -z "$SEEN_ID" ]; then
+          SEEN_ID="$id"
+        elif [ "$id" != "$SEEN_ID" ]; then
+          stand_down "LoulouBar.app was replaced by another v$NEW (an ssh deploy?)"
+        fi
+        save
+        poll
+        while [ "$AWAKE" -lt "$WATCH_BUDGET" ]; do
+          nap "$POLL"
+          AWAKE=$((AWAKE + POLL))
+          still_armed || stop "state.json no longer names this install"
+          poll
+          if [ "$NCRASH" -ge "$CRASH_LIMIT" ]; then roll_back "crash-looped after it was healthy ($NCRASH crashes within 10 min awake)"; fi
+          save_now_and_then
+        done
+        say "v$NEW watched for $AWAKE s awake: done, disarmed"
+        disarm
+        exit 0
 
         """#
     }
@@ -790,7 +1042,7 @@ final class Updater {
     var uid: uid_t = getuid()
     /// What a release may unpack to (injectable: the harness proves the cap without writing 200 MB).
     var maxUnpacked = UpdateRules.maxUnpacked
-    /// How long an install waits for the watchdog it bootstrapped to show it is running (it takes milliseconds).
+    /// How long an install waits for the watchdog it started to show it is running (it takes milliseconds).
     var watchdogStartWait: TimeInterval = 15
     /// After a verified install, on main: main.swift's teardown and exit(0). launchd (KeepAlive) starts the new version.
     var onRestart: (() -> Void)?
@@ -809,8 +1061,12 @@ final class Updater {
     private var gaveUpLogged: String?
     private var timer: DispatchSourceTimer?
     private var wakeObserver: NSObjectProtocol?
+    /// The watchdog's launchd job is loaded (ensureWatchdogJob): no install without it. False until it has looked.
+    private(set) var safetyNetOn = false
 
     // updater queue
+    /// What the last look at the watchdog's job found (nil: not looked yet).
+    private var qSafetyNet: Bool?
     private var qStaged: StagedRelease?
     /// qStaged was confirmed as the latest release by a check in this run (a copy found at launch is not, yet).
     private var qConfirmed = false
@@ -829,8 +1085,9 @@ final class Updater {
     /// At launch, on main, in her login agent. `checks`: may it look for and install updates at all (false only with
     /// --no-update)? updatesPaused is read at every check and every tick, so setting it back to NO resumes without a
     /// restart. The health check of a version it just installed runs either way (or the watchdog would roll a good
-    /// version back). `launchState` gets true when this launch is such an install (main.swift skips the greeting
-    /// then), on main, within half a second even if the disk is slow.
+    /// version back), and so does making sure of the watchdog's launchd job (a watch may be running). `launchState`
+    /// gets true when this launch is such an install (main.swift skips the greeting then), on main, within half a
+    /// second even if the disk is slow.
     func start(checks: Bool, launchState: @escaping (_ justInstalled: Bool) -> Void) {
         launchedAt = clock()
         checksOn = checks
@@ -868,6 +1125,8 @@ final class Updater {
                 }
                 answer(justInstalled)
             }
+            // after the launch record: a record whose watchdog is gone is cleared first (readLaunchRecord)
+            self.ensureWatchdogJob()
             guard checks else { return }
             self.findStaged()
         }
@@ -913,12 +1172,15 @@ final class Updater {
         let record = try? JSONDecoder().decode(InstallRecord.self, from: data)
         if let record, record.installing == running {
             if fm.fileExists(atPath: paths.healthyMarker(running).path) {
-                // Proven already. Its watchdog may not have seen the marker yet (it looks every 5 s awake, and its
-                // plist starts it again at login): the marker is its only sign of success, so it stays for the
-                // watchdog to clean up. Only with no watchdog left are the two ours to clear.
+                // Proven already, and still watched: the watchdog stays armed until 24 h awake after the install (a
+                // crash loop rolls it back), and this launch may be its restart after a crash, a pkill or a reboot.
+                // state.json arms it, the marker tells it the first 10 minutes are over, watch-progress is how far it
+                // got: all three stay, the watchdog disarms itself at the end. Only with no watchdog job left at all
+                // (its plist gone) are they ours to clear.
                 if !fm.fileExists(atPath: paths.watchdogPlist.path) {
                     try? fm.removeItem(at: paths.stateFile)
                     try? fm.removeItem(at: paths.healthyMarker(running))
+                    try? fm.removeItem(at: paths.watchProgress)
                 }
                 return false
             }
@@ -1002,6 +1264,8 @@ final class Updater {
     /// One check (updater queue), then main learns what may be installed. Fast mode lasts one check, unless that check
     /// leaves a confirmed update staged: then it lasts until the first install attempt.
     private func check(reason: String) {
+        // switched back on in Login Items since? (while it is on, the install looks again right before it goes)
+        if qSafetyNet == false { ensureWatchdogJob() }
         runCheck(reason: reason)
         publish()
         DispatchQueue.main.async {
@@ -1156,6 +1420,80 @@ final class Updater {
         }
     }
 
+    // MARK: the safety net
+
+    /// The watchdog's launchd job, made sure of (updater queue: at launch, before each install, and at each check
+    /// while it is off). It is one permanent job with the same plist for every version: macOS shows Layal its
+    /// Background Items notice once, when Ahmad registers it by deploying this version, never with an update. The
+    /// plist is written only when it is missing or its bytes differ (an identical one is never rewritten: that could
+    /// bring the notice back), and the job is bootstrapped only when `launchctl print` says it is not loaded. When it
+    /// cannot be loaded (switched off in Login Items?) it says so once and nothing is installed (checks may still
+    /// stage); her running app is never touched. True when the job is loaded.
+    @discardableResult
+    func ensureWatchdogJob() -> Bool {
+        let found = setUpWatchdogJob()
+        let was = qSafetyNet
+        qSafetyNet = found.isOn
+        switch found {
+        case .alreadyOn:
+            if was == false { log("update: the update safety net is back on, updates resume") }
+        case .setUp(let what):
+            log(was == false ? "update: the update safety net is back on (\(what)), updates resume" : "update: the update safety net: \(what)")
+        case .off:
+            if was != false { log("update: the update safety net is off (Login Items?), updates are paused") }
+        }
+        let on = found.isOn
+        DispatchQueue.main.async { self.safetyNetOn = on }
+        return on
+    }
+
+    /// What ensureWatchdogJob does, and found (the harness checks each case).
+    func setUpWatchdogJob() -> SafetyNet {
+        let fm = FileManager.default
+        let plist = paths.watchdogPlist
+        let job = "gui/\(uid)/\(UpdateRules.watchdogLabel)"
+        guard let want = UpdateRules.watchdogPlist(paths) else { return .off("no plist") }
+        var did: [String] = []
+        if (try? Data(contentsOf: plist)) != want {
+            let had = fm.fileExists(atPath: plist.path)
+            do {
+                try fm.createDirectory(at: paths.launchAgentsDir, withIntermediateDirectories: true)
+                try want.write(to: plist, options: .atomic)
+            } catch { return .off("cannot write its plist") }
+            did.append(had ? "its plist was not as it should be: rewritten" : "its plist written")
+        }
+        // launchd refuses a plist that others can write
+        if let mode = (try? fm.attributesOfItem(atPath: plist.path))?[.posixPermissions] as? Int, mode != 0o644 {
+            guard chmod(plist.path, 0o644) == 0 else { return .off("cannot chmod its plist") }
+        }
+        // The script, only when there is none and nothing is being watched, so the job has something to run at
+        // registration and at each login. Otherwise only an install writes it (the version that is about to install),
+        // never a version whose own watch may be running.
+        if !fm.fileExists(atPath: paths.watchdogScript.path) && !fm.fileExists(atPath: paths.stateFile.path) {
+            do {
+                try makeDir(paths.stateDir)
+                try Data(UpdateRules.watchdogScript(paths).utf8).write(to: paths.watchdogScript, options: .atomic)
+                guard chmod(paths.watchdogScript.path, 0o700) == 0 else { throw UpdateError(why: "chmod") }
+            } catch { return .off("cannot write its script") }
+        }
+        var loaded = launchctl(["print", job]) == 0
+        if loaded && !did.isEmpty {
+            // still running its old definition: out and in again (a watch it was running resumes, RunAtLoad)
+            _ = launchctl(["bootout", job])
+            loaded = false
+        }
+        if !loaded {
+            if launchctl(["bootstrap", "gui/\(uid)", plist.path]) != 0 {
+                Thread.sleep(forTimeInterval: 1)                     // a bootout takes a moment to finish
+                _ = launchctl(["bootstrap", "gui/\(uid)", plist.path])
+            }
+            // bootstrap also fails for a job that is loaded already: what counts is whether it is loaded now
+            guard launchctl(["print", job]) == 0 else { return .off("launchctl bootstrap failed") }
+            did.append("its launchd job loaded (macOS may say Background Items Added)")
+        }
+        return did.isEmpty ? .alreadyOn : .setUp(did.joined(separator: ", "))
+    }
+
     // MARK: installing
 
     /// Every second from main.swift's tick: the health check of a version just installed, and, while a confirmed
@@ -1171,9 +1509,9 @@ final class Updater {
         guard !defaults.bool(forKey: Key.paused) else { return }
         let bad = defaults.stringArray(forKey: Key.badVersions) ?? []
         switch UpdateRules.quietDecision(staged: s, running: running, fast: fast, badVersions: bad,
-                                         failedInstalls: installFailures(s), inputs()) {
-        case .nothing:
-            return
+                                         failedInstalls: installFailures(s), safetyNet: safetyNetOn, inputs()) {
+        case .nothing, .safetyNetOff:
+            return                                          // the safety net said so once, when it found it off
         case .discardStaged(let why):
             staged = nil
             queue.async { self.dropStaged(why) }
@@ -1204,7 +1542,7 @@ final class Updater {
         case .installed:
             log("update: installed v\(v), restarting")      // on main: written to the file before the exit
             if let restart = onRestart { restart() } else { exit(0) }
-        case .superseded:
+        case .superseded, .safetyNetOff:
             installing = false
             staged = left                                   // the next tick looks at what is staged now
         case .failed:
@@ -1243,7 +1581,7 @@ final class Updater {
         let fm = FileManager.default
         let staged = paths.stagedApp, live = paths.installedApp, incoming = paths.incomingApp
         let previous = paths.previousApp, older = paths.olderApp
-        let domain = "gui/\(uid)", job = "gui/\(uid)/\(UpdateRules.watchdogLabel)"
+        let job = "gui/\(uid)/\(UpdateRules.watchdogLabel)"
         func fail(_ why: String) -> InstallOutcome { log("update: install of v\(v) aborted (\(why))"); return .failed }
 
         // a. still what is staged and confirmed (a check may have staged a newer one, or dropped it, since the main
@@ -1263,49 +1601,61 @@ final class Updater {
             return fail("the staged copy no longer verifies: \(why)")
         }
         guard UpdateRules.bundleVersion(live) == running else { return fail("the app in Applications is not the running v\(running)") }
+        // never an install without the safety net: the watchdog's job loaded (it is permanent; this looks, and loads
+        // it again if it was not, but nothing is rewritten when it is as it should be)
+        guard ensureWatchdogJob() else {
+            log("update: v\(v) not installed: the update safety net is off")
+            return .safetyNetOff
+        }
 
-        // b. what the new version reads at launch (and no stale marker from an earlier run, which the watchdog would
-        // take for this launch proving itself)
+        // b. what the new version reads at launch, and all the watchdog reads (and no stale marker from an earlier
+        // run, which the watchdog would take for this launch proving itself)
         try? fm.removeItem(at: paths.healthyMarker(v))
+        // the watch of this running version, if its 24 h are not over: an install that stops short puts it back
+        let earlier = (try? Data(contentsOf: paths.stateFile)).flatMap { d in
+            (try? JSONDecoder().decode(InstallRecord.self, from: d))?.installing == running ? d : nil
+        }
+        let record = InstallRecord(installing: v, previous: running, id: UUID().uuidString)
         do {
             try makeDir(paths.stateDir)
-            try JSONEncoder().encode(InstallRecord(installing: v, previous: running)).write(to: paths.stateFile, options: .atomic)
+            try record.encoded().write(to: paths.stateFile, options: .atomic)
         } catch { return fail("cannot write state.json") }
-        func forgetRecord() { try? fm.removeItem(at: paths.stateFile) }
+        // only while it is still this install's
+        func forgetRecord() {
+            guard let d = try? Data(contentsOf: paths.stateFile), (try? JSONDecoder().decode(InstallRecord.self, from: d)) == record else { return }
+            if let earlier, (try? earlier.write(to: paths.stateFile, options: .atomic)) != nil {
+                _ = launchctl(["kickstart", "-k", job])  // that watch goes on (from its start, if its progress is gone)
+            } else {
+                try? fm.removeItem(at: paths.stateFile)
+            }
+        }
 
-        // c. the watchdog, a launchd job of its own (a child of the app would die with it)
-        guard let script = UpdateRules.watchdogScript(paths, new: v, previous: running),
-              let plist = UpdateRules.watchdogPlist(paths, new: v, previous: running) else { forgetRecord(); return fail("bad versions") }
+        // c. the watchdog: this version's script (the one judging the new version is always the old version's code),
+        // then its permanent job (re)started: -k ends a watch of an earlier install, if one is running
         do {
-            try Data(script.utf8).write(to: paths.watchdogScript, options: .atomic)
+            try Data(UpdateRules.watchdogScript(paths).utf8).write(to: paths.watchdogScript, options: .atomic)
             guard chmod(paths.watchdogScript.path, 0o700) == 0 else { throw UpdateError(why: "chmod") }
-            try fm.createDirectory(at: paths.launchAgentsDir, withIntermediateDirectories: true)
-            try plist.write(to: paths.watchdogPlist, options: .atomic)
-            guard chmod(paths.watchdogPlist.path, 0o644) == 0 else { throw UpdateError(why: "chmod") }
         } catch {
-            try? fm.removeItem(at: paths.watchdogPlist)
             forgetRecord()
             return fail("cannot write the watchdog")
         }
-        _ = launchctl(["bootout", job])                  // a leftover from an earlier run, if any
         let up = paths.watchdogUpMarker(v)
         try? fm.removeItem(at: up)
-        var booted = launchctl(["bootstrap", domain, paths.watchdogPlist.path]) == 0
-        if !booted { Thread.sleep(forTimeInterval: 1); booted = launchctl(["bootstrap", domain, paths.watchdogPlist.path]) == 0 }
-        guard booted else {
-            try? fm.removeItem(at: paths.watchdogPlist)
+        var started = launchctl(["kickstart", "-k", job]) == 0
+        if !started { Thread.sleep(forTimeInterval: 1); started = launchctl(["kickstart", "-k", job]) == 0 }
+        guard started else {
             forgetRecord()
-            return fail("launchctl bootstrap of the watchdog failed")
+            return fail("launchctl kickstart of the watchdog failed")
         }
         // the backup from the update before goes back where it was if this install stops short
         func restoreOlder() {
             if fm.fileExists(atPath: older.path) && !fm.fileExists(atPath: previous.path) { try? fm.moveItem(at: older, to: previous) }
         }
+        // The job stays (it is permanent): with state.json no longer this install's, a watchdog that did start for it
+        // stops at its next look.
         func undo(_ why: String) -> InstallOutcome {
-            _ = launchctl(["bootout", job])
-            try? fm.removeItem(at: paths.watchdogPlist)
-            forgetRecord()
             restoreOlder()
+            forgetRecord()
             return fail(why)
         }
         // launchd can accept the job and still never run it (its background item switched off in Login Items): no

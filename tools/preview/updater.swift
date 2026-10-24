@@ -9,10 +9,18 @@ import CryptoKit
 // LoulouBar.app, work folders that are always fresh and always removed), a whole check with the network injected
 // (a pulled or re-uploaded release drops the staged copy, a refused upload is not downloaded again), the install
 // (stage -> atomic swap -> previous kept, and failures that leave /Applications as it was, a newer release staged
-// meanwhile), the generated watchdog run for real with shim tools (healthy, rollback with ControlStrip restarted and a
-// hung app killed, a damaged backup, a power cut mid-install, the agent unloaded, someone else's version or the same
-// version redeployed, an install that never happened, bad arguments), the quiet-moment table, the plist, and the
-// health check after a launch (any run of the new version, the rollback test hook).
+// meanwhile), the watchdog's permanent launchd job (its plist byte-identical for every version and install, never
+// rewritten; made sure of at launch: missing, different, identical, not loaded, and a job that cannot be loaded, which
+// pauses installs and touches nothing), the generated watchdog run for real with shim tools (nothing to watch at
+// login; state.json the only input; the 10 health minutes: healthy, rollback with ControlStrip restarted and a hung
+// app killed, a damaged backup, a power cut mid-install, the agent unloaded, someone else's version or the same version
+// redeployed, an install that never happened; then 24 h of crash-loop watching against launchctl print's real format:
+// 5 abnormal exits in 10 awake minutes roll back, 4 do not, SIGTERM/SIGKILL/exit 0 never count, a reload's runs reset,
+// output it cannot read never counts, progress resumed after a reboot, disarmed at the end, and a deploy that lands at
+// the last moment makes it stand down), the quiet-moment table, and the health check after a launch (any run of the new
+// version, the rollback test hook, nothing the watchdog needs deleted during its 24 h).
+//
+// No launchctl here is ever the real one: every Updater gets a FakeLaunchd, and the watchdog runs with a shim.
 //
 // Every app it signs with Ahmad's identity is a 0.x version, so none of them could ever be newer than a real install
 // (and its files are called harness-...); they are deleted at the end even when a check fails.
@@ -55,6 +63,7 @@ final class Lines {
     func contains(where f: (String) -> Bool) -> Bool { all.contains(where: f) }
     func count(_ f: (String) -> Bool) -> Int { all.filter(f).count }
 }
+let logs = Lines()
 func inode(_ u: URL) -> UInt64? { (try? fm.attributesOfItem(atPath: u.path))?[.systemFileNumber] as? UInt64 }
 func exists(_ u: URL) -> Bool { fm.fileExists(atPath: u.path) }
 func size(_ u: URL) -> Int { (try? fm.attributesOfItem(atPath: u.path))?[.size] as? Int ?? 0 }
@@ -159,18 +168,60 @@ func writeSum(for tar: URL, name: String) -> URL {
     write("\(UpdateRules.sha256(of: tar) ?? "")  \(name)\n", to: sum)
     return sum
 }
-/// launchctl as the install sees it: every call recorded, and a bootstrap starts the watchdog (which touches its
-/// watchdog-up marker as soon as it runs) unless `starts` is false (launchd took the job but never ran it).
-func fakeLaunchctl(_ P: UpdaterPaths, starts: Bool = true, record: @escaping ([String]) -> Void = { _ in }) -> ([String]) -> Int32 {
-    { args in
-        record(args)
-        if starts, args.first == "bootstrap", let job = (try? Data(contentsOf: URL(fileURLWithPath: args[2])))
-            .flatMap({ try? PropertyListSerialization.propertyList(from: $0, format: nil) as? [String: Any] }),
-           let v = (job["ProgramArguments"] as? [String])?.dropFirst(2).first {
-            write("", to: P.watchdogUpMarker(v))
+/// launchd as the updater sees it: the watchdog's job (loaded or not) and every call recorded. A bootstrap (RunAtLoad)
+/// or a kickstart starts the watchdog, which touches watchdog-up-<the version state.json names> as soon as it runs,
+/// unless `starts` is false (launchd took the job but never runs it: its background item switched off).
+final class FakeLaunchd {
+    let P: UpdaterPaths
+    var loaded: Bool
+    var bootstrapWorks = true
+    var kickstartWorks = true
+    var starts = true
+    private let lock = NSLock()
+    private var log: [[String]] = []
+    var calls: [[String]] { lock.lock(); defer { lock.unlock() }; return log }
+    func count(_ verb: String) -> Int { calls.filter { $0.first == verb }.count }
+    init(_ P: UpdaterPaths, loaded: Bool = false) { self.P = P; self.loaded = loaded }
+    func run(_ args: [String]) -> Int32 {
+        lock.lock(); log.append(args); lock.unlock()
+        switch args.first {
+        case "print": return loaded ? 0 : 113
+        case "bootstrap":
+            guard bootstrapWorks else { return 5 }
+            loaded = true
+            started()
+            return 0
+        case "bootout": loaded = false; return 0
+        case "kickstart":
+            guard loaded else { return 113 }
+            guard kickstartWorks else { return 5 }
+            started()
+            return 0
+        default: return 0
         }
-        return 0
     }
+    private func started() {
+        guard starts, let d = try? Data(contentsOf: P.stateFile), let r = try? JSONDecoder().decode(InstallRecord.self, from: d) else { return }
+        write("", to: P.watchdogUpMarker(r.installing))
+    }
+}
+/// The watchdog's job as Ahmad's registration leaves it: its plist written (0644). Pair with FakeLaunchd(loaded: true).
+func registerJob(_ P: UpdaterPaths) {
+    try? fm.createDirectory(at: P.launchAgentsDir, withIntermediateDirectories: true)
+    try! UpdateRules.watchdogPlist(P)!.write(to: P.watchdogPlist)
+    chmod(P.watchdogPlist.path, 0o644)
+}
+/// Every Updater the harness makes: never the real launchctl (a bootstrap would register a job on this Mac).
+func makeUpdater(_ running: String, _ P: UpdaterPaths, _ d: UserDefaults? = nil, launchd: FakeLaunchd? = nil) -> Updater {
+    let u = Updater(running: running, paths: P, defaults: d ?? memoryDefaults())
+    u.launchctl = (launchd ?? FakeLaunchd(P)).run
+    u.log = { logs.add($0) }
+    return u
+}
+/// What a file is right now: its bytes, inode and modification date (a rewrite changes at least one).
+func fileState(_ u: URL) -> String {
+    let a = try? fm.attributesOfItem(atPath: u.path)
+    return "\((try? Data(contentsOf: u)).map { SHA256.hash(data: $0).map { String(format: "%02x", $0) }.joined() } ?? "none") \(inode(u) ?? 0) \((a?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)"
 }
 /// A staged copy as an earlier launch left it: the app and its release.json.
 func stageByHand(_ P: UpdaterPaths, _ v: String, asset: Int, signing: Signing = .ahmad) {
@@ -178,7 +229,6 @@ func stageByHand(_ P: UpdaterPaths, _ v: String, asset: Int, signing: Signing = 
     try! JSONEncoder().encode(StagedRelease(version: v, asset: asset, sha256: "")).write(to: P.stagedRecord)
 }
 
-let logs = Lines()
 let fakeToken = "github_pat_HARNESS_not_a_real_token_0123456789"
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -372,8 +422,7 @@ do {
 }
 let S = sandboxPaths("stage test")
 let sd = memoryDefaults()
-let stager = Updater(running: "0.1", paths: S, defaults: sd)
-stager.log = { logs.add($0) }
+let stager = makeUpdater("0.1", S, sd)
 let staged = stager.stage(tarball: good.tar, checksum: good.sum, version: "0.2", asset: 13)
 check("a good release is staged", staged == nil && UpdateRules.bundleVersion(S.stagedApp) == "0.2" && stager.stagedOnQueue == "0.2", staged?.why ?? "")
 check("the staged copy still verifies", UpdateRules.verifyApp(S.stagedApp, version: "0.2") == nil)
@@ -388,8 +437,7 @@ check("logged: downloaded and verified", logs.contains("update: v0.2 downloaded 
 func stageFails(_ name: String, _ tar: URL, _ sum: URL, version: String = "0.3", expect: String, refused: Bool = true,
                 cap: Int? = nil, then: ((UpdaterPaths, Updater) -> Void)? = nil) {
     let P = sandboxPaths("stage fail \(name)")
-    let u = Updater(running: "0.1", paths: P, defaults: memoryDefaults())
-    u.log = { logs.add($0) }
+    let u = makeUpdater("0.1", P)
     if let cap { u.maxUnpacked = cap }
     let f = u.stage(tarball: tar, checksum: sum, version: version)
     check("\(name): \(refused ? "refused" : "not staged")", f != nil && f!.why.contains(expect) && f!.refused == refused
@@ -459,7 +507,7 @@ check("a newer release replaces the staged one", stager.stage(tarball: newer.tar
 print("9. a whole check, the network injected")
 let C = sandboxPaths("check test")
 let cd = memoryDefaults()
-let checker = Updater(running: "0.1", paths: C, defaults: cd)
+let checker = makeUpdater("0.1", C, cd)
 let checkLogs = Lines()
 checker.log = { checkLogs.add($0); logs.add($0) }
 var requests: [(URLRequest, Int, URL?, TimeInterval)] = []
@@ -575,8 +623,7 @@ check("a new upload of that version is tried, and stages", requests.count == 3 &
 // a cut connection is not a verdict on the release
 let tCut = sandboxPaths("check cut")
 let cutDefaults = memoryDefaults()
-let cutter = Updater(running: "0.1", paths: tCut, defaults: cutDefaults)
-cutter.log = { logs.add($0) }
+let cutter = makeUpdater("0.1", tCut, cutDefaults)
 write("\(fakeToken)\n", to: tCut.tokenFile, mode: 0o600)
 var cutRequests = 0
 cutter.fetch = { req, _, file, _ in
@@ -592,21 +639,30 @@ check("an incomplete download is not staged and not remembered: tried again next
 check("the log never holds the token or a URL", logs.all.allSatisfy { !$0.contains(fakeToken) && !$0.contains("http") && !$0.contains("github.com") })
 
 print("10. installing (stage -> atomic swap -> previous kept)")
-func installSetup(_ name: String, installed: String = "0.1", olderBackup: Bool = false) -> (UpdaterPaths, Updater, () -> [[String]]) {
+let watchdogJob = "gui/501/ca.loulou.touchbar.update-watchdog"
+let offLine = "update: the update safety net is off (Login Items?), updates are paused"
+/// A sandbox ready to install v0.2 over the running v0.1, v0.2 staged and confirmed. `registered`: the watchdog's job
+/// is in place and loaded, as her login agent's launch leaves it.
+func installSetup(_ name: String, installed: String = "0.1", olderBackup: Bool = false, registered: Bool = true) -> (UpdaterPaths, Updater, FakeLaunchd) {
     let P = sandboxPaths(name)
     makeApp(in: P.appsDir, version: installed, signing: .ahmad)
     stageByHand(P, "0.2", asset: 13)
     if olderBackup { makeApp(in: dir(P.previousApp.deletingLastPathComponent()), version: "0.0", signing: .none) }
-    let u = Updater(running: "0.1", paths: P, defaults: memoryDefaults())
+    if registered { registerJob(P) }
+    let launchd = FakeLaunchd(P, loaded: registered)
+    let u = makeUpdater("0.1", P, launchd: launchd)
     u.uid = 501
-    var calls: [[String]] = []
-    u.launchctl = fakeLaunchctl(P) { calls.append($0) }
-    u.log = { logs.add($0) }
     u.adoptStaged(StagedRelease(version: "0.2", asset: 13, sha256: ""))
-    return (P, u, { calls })
+    return (P, u, launchd)
 }
+func installRecord(_ P: UpdaterPaths) -> InstallRecord? {
+    (try? Data(contentsOf: P.stateFile)).flatMap { try? JSONDecoder().decode(InstallRecord.self, from: $0) }
+}
+func perms(_ u: URL) -> Int? { (try? fm.attributesOfItem(atPath: u.path))?[.posixPermissions] as? Int }
+let uuidRE = "^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$"
 do {
-    let (P, u, calls) = installSetup("install ok", olderBackup: true)
+    let (P, u, launchd) = installSetup("install ok", olderBackup: true)
+    let plistBefore = fileState(P.watchdogPlist)
     write("", to: P.healthyMarker("0.2"))           // left by an earlier run that never cleaned up
     let ok = u.install("0.2")
     check("installed", ok == .installed)
@@ -616,58 +672,83 @@ do {
     check("the old v0.1 kept as previous, the older backup (v0.0) gone only now", UpdateRules.bundleVersion(P.previousApp) == "0.1"
           && !exists(P.olderApp) && !exists(P.olderApp.deletingLastPathComponent()))
     check("nothing left at the incoming path or in staged", !exists(P.incomingApp) && !exists(P.stagedDir))
-    let rec = (try? Data(contentsOf: P.stateFile)).flatMap { try? JSONDecoder().decode(InstallRecord.self, from: $0) }
-    check("state.json says installing 0.2 over 0.1", rec == InstallRecord(installing: "0.2", previous: "0.1"))
-    let perms = (try? fm.attributesOfItem(atPath: P.watchdogScript.path))?[.posixPermissions] as? Int
-    check("watchdog.sh written (0700) and bash -n clean", perms == 0o700 && sh("/bin/bash", ["-n", P.watchdogScript.path]).status == 0)
-    check("launchctl: bootout the leftover, then bootstrap the watchdog", calls() == [
-        ["bootout", "gui/501/ca.loulou.touchbar.update-watchdog"], ["bootstrap", "gui/501", P.watchdogPlist.path]], "\(calls())")
-    let plistData = (try? Data(contentsOf: P.watchdogPlist)) ?? Data()
-    let job = (try? PropertyListSerialization.propertyList(from: plistData, format: nil)) as? [String: Any] ?? [:]
-    check("the plist parses and holds the job", job["Label"] as? String == "ca.loulou.touchbar.update-watchdog"
-          && job["ProgramArguments"] as? [String] == ["/bin/bash", P.watchdogScript.path, "0.2", "0.1"]
-          && job["RunAtLoad"] as? Bool == true && job["KeepAlive"] as? Bool == false
-          && job["StandardOutPath"] as? String == P.watchdogLog.path && job["StandardErrorPath"] as? String == P.watchdogLog.path)
-    check("the plist names LoulouBar for Login Items (AssociatedBundleIdentifiers)", job["AssociatedBundleIdentifiers"] as? [String] == ["ca.loulou.touchbar"])
-    check("plutil -lint is happy", sh("/usr/bin/plutil", ["-lint", P.watchdogPlist.path]).status == 0)
-    check("the script path has spaces and survives as one argument",
-          P.watchdogScript.path.contains(" ") && sh("/usr/bin/plutil", ["-extract", "ProgramArguments.1", "raw", P.watchdogPlist.path])
-            .output.trimmingCharacters(in: .newlines) == P.watchdogScript.path)
-    let plistPerms = (try? fm.attributesOfItem(atPath: P.watchdogPlist.path))?[.posixPermissions] as? Int
-    check("the plist is 0644 (launchd refuses group/world-writable ones)", plistPerms == 0o644)
+    let rec = installRecord(P)
+    check("state.json: installing 0.2 over 0.1, with this install's own id", rec?.installing == "0.2" && rec?.previous == "0.1"
+          && rec?.id?.range(of: uuidRE, options: .regularExpression) != nil, "\(String(describing: rec))")
+    let raw = (try? String(contentsOf: P.stateFile, encoding: .utf8)) ?? ""
+    check("state.json is one line with its keys sorted (what the watchdog's bash reads)",
+          raw == #"{"id":"\#(rec?.id ?? "")","installing":"0.2","previous":"0.1"}"#, raw)
+    check("watchdog.sh written (0700): this version's script, bash -n clean", perms(P.watchdogScript) == 0o700
+          && (try? String(contentsOf: P.watchdogScript, encoding: .utf8)) == UpdateRules.watchdogScript(P)
+          && sh("/bin/bash", ["-n", P.watchdogScript.path]).status == 0)
+    check("launchctl: the job looked at, then (re)started with kickstart -k: no bootstrap, no bootout (it is permanent)",
+          launchd.calls == [["print", watchdogJob], ["kickstart", "-k", watchdogJob]], "\(launchd.calls)")
+    check("the job's plist is never rewritten by an install (same bytes, inode and date)", fileState(P.watchdogPlist) == plistBefore)
     check("the watchdog's start marker is not left behind", !exists(P.watchdogUpMarker("0.2")))
+    // the next update, installed by v0.2 within v0.2's own 24 h
+    stageByHand(P, "0.3", asset: 31)
+    let launchd2 = FakeLaunchd(P, loaded: true)
+    let u2 = makeUpdater("0.2", P, launchd: launchd2)
+    u2.uid = 501
+    u2.adoptStaged(StagedRelease(version: "0.3", asset: 31, sha256: ""))
+    check("the next install (v0.3, by v0.2 during its watch): installed", u2.install("0.3") == .installed
+          && UpdateRules.bundleVersion(P.installedApp) == "0.3" && UpdateRules.bundleVersion(P.previousApp) == "0.2")
+    let rec2 = installRecord(P)
+    check("... state.json simply replaced: v0.3 over v0.2, a new id", rec2?.installing == "0.3" && rec2?.previous == "0.2"
+          && rec2?.id != nil && rec2?.id != rec?.id)
+    check("... kickstart -k restarts the watchdog for the newer version", launchd2.calls == [["print", watchdogJob], ["kickstart", "-k", watchdogJob]],
+          "\(launchd2.calls)")
+    check("... and the plist is still the very same file, byte for byte (no new Background Items notice)", fileState(P.watchdogPlist) == plistBefore)
 }
 do {
-    let (P, u, _) = installSetup("install watchdog never starts", olderBackup: true)
-    var calls: [[String]] = []
-    u.launchctl = fakeLaunchctl(P, starts: false) { calls.append($0) }
+    // v0.1 is itself inside its 24 h watch (state.json names it) when its install of v0.2 stops short
+    let (P, u, launchd) = installSetup("install stops short mid-watch", olderBackup: true)
+    let earlier = try! InstallRecord(installing: "0.1", previous: "0.0", id: UUID().uuidString).encoded()
+    try! earlier.write(to: P.stateFile)
+    u.swapItems = { _, _ in false }
+    check("an install that stops short during the running version's own watch: failed", u.install("0.2") == .failed)
+    check("... that watch's state.json put back as it was, and the watchdog restarted for it",
+          (try? Data(contentsOf: P.stateFile)) == earlier && launchd.count("kickstart") == 2, "\(launchd.calls)")
+}
+do {
+    let (P, u, launchd) = installSetup("install watchdog never starts", olderBackup: true)
+    launchd.starts = false
     u.watchdogStartWait = 0.3
-    let before = inode(P.installedApp)
-    check("launchd took the watchdog but never ran it (switched off in Login Items): aborts, no swap without a watchdog",
+    let before = inode(P.installedApp), plistBefore = fileState(P.watchdogPlist)
+    check("launchd took the kickstart but never ran it (switched off in Login Items): aborts, no swap without a watchdog",
           u.install("0.2") == .failed && inode(P.installedApp) == before && UpdateRules.bundleVersion(P.installedApp) == "0.1"
           && UpdateRules.bundleVersion(P.stagedApp) == "0.2" && UpdateRules.bundleVersion(P.previousApp) == "0.0")
-    check("... the job booted out, its plist and state.json removed", calls.last == ["bootout", "gui/501/ca.loulou.touchbar.update-watchdog"]
-          && !exists(P.watchdogPlist) && !exists(P.stateFile))
+    check("... state.json removed; the job and its plist stay exactly as they were (never booted out or deleted)",
+          !exists(P.stateFile) && fileState(P.watchdogPlist) == plistBefore && launchd.loaded && launchd.count("bootout") == 0)
 }
 do {
-    let (P, u, calls) = installSetup("install swap fails", olderBackup: true)
+    let (P, u, launchd) = installSetup("install swap fails", olderBackup: true)
     let before = inode(P.installedApp)
     u.swapItems = { _, _ in false }
     check("a failed swap aborts", u.install("0.2") == .failed)
     check("the original app untouched", inode(P.installedApp) == before && UpdateRules.bundleVersion(P.installedApp) == "0.1")
     check("the new version back in staged, nothing at the incoming path", UpdateRules.bundleVersion(P.stagedApp) == "0.2" && !exists(P.incomingApp))
     check("the older backup back where it was", UpdateRules.bundleVersion(P.previousApp) == "0.0" && !exists(P.olderApp))
-    check("no state.json, no watchdog plist, the watchdog booted out", !exists(P.stateFile) && !exists(P.watchdogPlist)
-          && calls().last == ["bootout", "gui/501/ca.loulou.touchbar.update-watchdog"])
+    check("no state.json; the job still loaded and its plist in place", !exists(P.stateFile) && launchd.loaded && exists(P.watchdogPlist)
+          && launchd.count("bootout") == 0)
 }
 do {
-    let (P, u, _) = installSetup("install bootstrap fails")
+    let (P, u, launchd) = installSetup("install kickstart fails")
+    launchd.kickstartWorks = false
     let before = inode(P.installedApp)
-    u.launchctl = { a in a.first == "bootstrap" ? 5 : 0 }
-    check("launchctl bootstrap failing aborts", u.install("0.2") == .failed)
-    check("the original untouched, the update still staged", inode(P.installedApp) == before && UpdateRules.bundleVersion(P.installedApp) == "0.1"
-          && UpdateRules.bundleVersion(P.stagedApp) == "0.2")
-    check("no state.json, no watchdog plist", !exists(P.stateFile) && !exists(P.watchdogPlist))
+    check("launchctl kickstart failing (twice) aborts", u.install("0.2") == .failed && launchd.count("kickstart") == 2)
+    check("the original untouched, the update still staged, no state.json", inode(P.installedApp) == before
+          && UpdateRules.bundleVersion(P.installedApp) == "0.1" && UpdateRules.bundleVersion(P.stagedApp) == "0.2" && !exists(P.stateFile))
+}
+do {
+    let (P, u, launchd) = installSetup("install safety net off", registered: false)
+    launchd.bootstrapWorks = false
+    let before = inode(P.installedApp)
+    let said = logs.count { $0 == offLine }
+    check("the watchdog's job cannot be loaded: not installed, and not a failed attempt", u.install("0.2") == .safetyNetOff)
+    check("... nothing touched: the app, the staged copy, no state.json, nothing started", inode(P.installedApp) == before
+          && UpdateRules.bundleVersion(P.stagedApp) == "0.2" && !exists(P.stateFile) && launchd.count("kickstart") == 0)
+    check("... said in one clear line", logs.count { $0 == offLine } == said + 1)
 }
 do {
     let (P, u, _) = installSetup("install tampered")
@@ -686,22 +767,19 @@ do {
 }
 do {
     // the main thread decided to install v0.2; a check that was already downloading staged v0.3 first
-    let (P, u, calls) = installSetup("install superseded")
+    let (P, u, launchd) = installSetup("install superseded")
     check("(v0.3 staged meanwhile)", u.stage(tarball: newer.tar, checksum: newer.sum, version: "0.3", asset: 33) == nil)
     let before = inode(P.installedApp)
     check("an install of what is no longer staged: superseded, not a failure", u.install("0.2") == .superseded)
     check("... the newer staged v0.3 kept, nothing touched", UpdateRules.bundleVersion(P.stagedApp) == "0.3" && u.stagedOnQueue == "0.3"
-          && inode(P.installedApp) == before && !exists(P.stateFile) && calls().isEmpty)
+          && inode(P.installedApp) == before && !exists(P.stateFile) && launchd.calls.isEmpty)
 }
 do {
-    let (P, u, _) = installSetup("install bad version")
+    let (P, _, _) = installSetup("install bad version")
     let d = memoryDefaults()
     d.set(["0.2"], forKey: Updater.Key.badVersions)
-    let u2 = Updater(running: "0.1", paths: P, defaults: d)
-    u2.log = { logs.add($0) }
-    u2.launchctl = fakeLaunchctl(P)
+    let u2 = makeUpdater("0.1", P, d, launchd: FakeLaunchd(P, loaded: true))
     u2.adoptStaged(StagedRelease(version: "0.2", asset: 13, sha256: ""))
-    _ = u
     check("a version marked bad after it was staged is never installed, and dropped", u2.install("0.2") == .superseded
           && UpdateRules.bundleVersion(P.installedApp) == "0.1" && !exists(P.stagedDir) && u2.stagedOnQueue == nil)
 }
@@ -712,16 +790,191 @@ do {
           && UpdateRules.bundleVersion(P.installedApp) == "0.1" && UpdateRules.bundleVersion(P.stagedApp) == "0.2")
 }
 
-print("11. the watchdog, run for real in the sandbox (shim launchctl/defaults/codesign/pkill/pgrep)")
+print("11. the update safety net: one permanent launchd job, the same bytes for every version")
+do {
+    let P = sandboxPaths("plist")
+    let plist = UpdateRules.watchdogPlist(P) ?? Data()
+    let golden = """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+    <plist version="1.0">
+    <dict>
+    \t<key>AssociatedBundleIdentifiers</key>
+    \t<array>
+    \t\t<string>ca.loulou.touchbar</string>
+    \t</array>
+    \t<key>KeepAlive</key>
+    \t<false/>
+    \t<key>Label</key>
+    \t<string>ca.loulou.touchbar.update-watchdog</string>
+    \t<key>ProgramArguments</key>
+    \t<array>
+    \t\t<string>/bin/bash</string>
+    \t\t<string>\(P.watchdogScript.path)</string>
+    \t</array>
+    \t<key>RunAtLoad</key>
+    \t<true/>
+    \t<key>StandardErrorPath</key>
+    \t<string>\(P.watchdogLog.path)</string>
+    \t<key>StandardOutPath</key>
+    \t<string>\(P.watchdogLog.path)</string>
+    </dict>
+    </plist>
+
+    """
+    check("the plist is exactly these bytes, keys sorted (the same in every process, whatever Swift's hash seed)",
+          plist == Data(golden.utf8), String(decoding: plist, as: UTF8.self))
+    check("... and the same every time it is made", UpdateRules.watchdogPlist(P) == plist && UpdateRules.watchdogPlist(P) == UpdateRules.watchdogPlist(P))
+    let job = (try? PropertyListSerialization.propertyList(from: plist, format: nil)) as? [String: Any] ?? [:]
+    check("no per-install arguments: /bin/bash and the script, nothing else", job["ProgramArguments"] as? [String] == ["/bin/bash", P.watchdogScript.path])
+    check("RunAtLoad (a watch resumes after a reboot), not KeepAlive; its log; named for Login Items",
+          job["RunAtLoad"] as? Bool == true && job["KeepAlive"] as? Bool == false && job["Label"] as? String == "ca.loulou.touchbar.update-watchdog"
+          && job["StandardOutPath"] as? String == P.watchdogLog.path && job["StandardErrorPath"] as? String == P.watchdogLog.path
+          && job["AssociatedBundleIdentifiers"] as? [String] == ["ca.loulou.touchbar"])
+    registerJob(P)
+    check("plutil -lint is happy", sh("/usr/bin/plutil", ["-lint", P.watchdogPlist.path]).status == 0)
+    check("the script path has spaces and survives as one argument",
+          P.watchdogScript.path.contains(" ") && sh("/usr/bin/plutil", ["-extract", "ProgramArguments.1", "raw", P.watchdogPlist.path])
+            .output.trimmingCharacters(in: .newlines) == P.watchdogScript.path)
+}
+enum PlistNow { case missing, same, other }
+func ensureSetup(_ name: String, plist: PlistNow, loaded: Bool) -> (UpdaterPaths, Updater, FakeLaunchd) {
+    let P = sandboxPaths(name)
+    switch plist {
+    case .missing: break
+    case .same: registerJob(P)
+    case .other: write("<plist/>", to: P.watchdogPlist, mode: 0o644)
+    }
+    let launchd = FakeLaunchd(P, loaded: loaded)
+    let u = makeUpdater("0.1", P, launchd: launchd)
+    u.uid = 501
+    return (P, u, launchd)
+}
+func isSetUp(_ s: SafetyNet) -> Bool { if case .setUp = s { return true }; return false }
+do {
+    let (P, u, launchd) = ensureSetup("ensure missing", plist: .missing, loaded: false)
+    let r = u.setUpWatchdogJob()
+    check("missing: the plist written (0644), the job bootstrapped, loaded now", isSetUp(r) && (try? Data(contentsOf: P.watchdogPlist)) == UpdateRules.watchdogPlist(P)
+          && perms(P.watchdogPlist) == 0o644
+          && launchd.calls == [["print", watchdogJob], ["bootstrap", "gui/501", P.watchdogPlist.path], ["print", watchdogJob]], "\(r) \(launchd.calls)")
+    check("... with a script to run (none there, nothing watched): exits at once at registration and at each login",
+          (try? String(contentsOf: P.watchdogScript, encoding: .utf8)) == UpdateRules.watchdogScript(P) && perms(P.watchdogScript) == 0o700)
+}
+do {
+    let (P, u, launchd) = ensureSetup("ensure identical", plist: .same, loaded: true)
+    let before = fileState(P.watchdogPlist)
+    check("identical and loaded: nothing written, nothing loaded, one launchctl print", u.setUpWatchdogJob() == .alreadyOn
+          && fileState(P.watchdogPlist) == before && launchd.calls == [["print", watchdogJob]], "\(launchd.calls)")
+}
+do {
+    let (P, u, launchd) = ensureSetup("ensure not loaded", plist: .same, loaded: false)
+    let before = fileState(P.watchdogPlist)
+    let r = u.setUpWatchdogJob()
+    check("identical but not loaded: bootstrapped, the plist NOT rewritten", isSetUp(r) && fileState(P.watchdogPlist) == before
+          && launchd.calls == [["print", watchdogJob], ["bootstrap", "gui/501", P.watchdogPlist.path], ["print", watchdogJob]], "\(launchd.calls)")
+}
+do {
+    let (P, u, launchd) = ensureSetup("ensure different", plist: .other, loaded: true)
+    let r = u.setUpWatchdogJob()
+    check("different bytes (loaded): rewritten, then out and in again so launchd runs the new definition", isSetUp(r)
+          && (try? Data(contentsOf: P.watchdogPlist)) == UpdateRules.watchdogPlist(P)
+          && launchd.calls == [["print", watchdogJob], ["bootout", watchdogJob], ["bootstrap", "gui/501", P.watchdogPlist.path], ["print", watchdogJob]],
+          "\(launchd.calls)")
+}
+do {
+    let (P, u, _) = ensureSetup("ensure mode", plist: .same, loaded: true)
+    chmod(P.watchdogPlist.path, 0o666)
+    let i = inode(P.watchdogPlist), bytes = try? Data(contentsOf: P.watchdogPlist)
+    check("identical bytes but writable by others: only chmod 0644 (launchd refuses it), not rewritten", u.setUpWatchdogJob() == .alreadyOn
+          && perms(P.watchdogPlist) == 0o644 && inode(P.watchdogPlist) == i && (try? Data(contentsOf: P.watchdogPlist)) == bytes)
+}
+do {
+    let (P, u, _) = ensureSetup("ensure keeps the script", plist: .same, loaded: true)
+    write("# the script the last install wrote\n", to: P.watchdogScript, mode: 0o700)
+    _ = u.setUpWatchdogJob()
+    check("a launch never rewrites the script an install wrote", (try? String(contentsOf: P.watchdogScript, encoding: .utf8)) == "# the script the last install wrote\n")
+    try? fm.removeItem(at: P.watchdogScript)
+    write("{}", to: P.stateFile)
+    _ = u.setUpWatchdogJob()
+    check("... nor writes one while a watch is armed (state.json there): only the version about to install writes it", !exists(P.watchdogScript))
+}
+do {
+    let (P, u, launchd) = ensureSetup("ensure cannot load", plist: .missing, loaded: false)
+    launchd.bootstrapWorks = false
+    let oLogs = Lines()
+    u.log = { oLogs.add($0); logs.add($0) }
+    check("bootstrap refused (switched off in Login Items): off", u.ensureWatchdogJob() == false && !u.setUpWatchdogJob().isOn)
+    u.ensureWatchdogJob()
+    check("... said once, in one clear line", oLogs.all == [offLine], "\(oLogs.all)")
+    check("... main learns it: no install", spin(until: { !u.safetyNetOn }) && exists(P.watchdogPlist))
+    launchd.bootstrapWorks = true
+    check("switched back on: on again, said so", u.ensureWatchdogJob() && spin(until: { u.safetyNetOn })
+          && oLogs.last?.hasPrefix("update: the update safety net is back on") == true, oLogs.last ?? "")
+}
+func confirmingFetch(_ v: String, tar: Int) -> (URLRequest, Int, URL?, TimeInterval) -> FetchResult {
+    { req, _, _, _ in
+        req.url?.path.hasSuffix("/latest") == true
+            ? FetchResult(status: 200, data: releaseJSON(tag: "v\(v)", assets: [(tar, "LoulouBar-v\(v).tar.gz", 1000, "uploaded"),
+                                                                                (tar + 1, "LoulouBar-v\(v).tar.gz.sha256", 89, "uploaded")]))
+            : FetchResult(status: 404, error: "HTTP 404")
+    }
+}
+do {
+    // her login agent launches with the job switched off: checks still stage, nothing is installed, her app untouched
+    let T = sandboxPaths("safety net off at launch")
+    makeApp(in: T.appsDir, version: "0.1", signing: .ahmad)
+    stageByHand(T, "0.2", asset: 13)
+    write("\(fakeToken)\n", to: T.tokenFile, mode: 0o600)
+    let td = memoryDefaults()
+    let launchd = FakeLaunchd(T, loaded: false)
+    launchd.bootstrapWorks = false
+    var now: CFTimeInterval = 50
+    let u = makeUpdater("0.1", T, td, launchd: launchd)
+    u.clock = { now }
+    u.uid = 501
+    u.fetch = confirmingFetch("0.2", tar: 13)
+    let oLogs = Lines()
+    u.log = { oLogs.add($0); logs.add($0) }
+    var restarted = false
+    u.onRestart = { restarted = true }
+    var answer: Bool?
+    u.start(checks: true) { answer = $0 }
+    check("launch with the job off: one clear line, and the launch itself as usual", spin(until: { oLogs.contains(offLine) }) && !u.safetyNetOn
+          && spin(until: { answer == false }))
+    u.checkNow()
+    check("checks still stage (the staged copy confirmed)", spin(until: { u.staged == "0.2" }))
+    for _ in 0..<3 {
+        now += 6
+        u.tick { QuietInputs(secondsSinceBarTouch: 700, hidIdle: 400) }
+        u.drain()
+    }
+    _ = spin(until: { restarted }, timeout: 0.3)
+    check("quiet moments install nothing, start nothing, and count no failed attempt", !restarted && launchd.count("kickstart") == 0
+          && UpdateRules.bundleVersion(T.installedApp) == "0.1" && td.object(forKey: Updater.Key.installFailures) == nil && !exists(T.stateFile))
+    check("... said once, not at every tick or check", oLogs.count { $0 == offLine } == 1)
+    launchd.bootstrapWorks = true                       // she switches it back on
+    u.checkNow()
+    check("switched back on: the next check notices and says so", spin(until: { u.safetyNetOn })
+          && oLogs.contains { $0.hasPrefix("update: the update safety net is back on") })
+    now += 6
+    u.tick { QuietInputs(secondsSinceBarTouch: 700, hidIdle: 400) }
+    check("... and the next quiet moment installs", spin(until: { restarted }) && UpdateRules.bundleVersion(T.installedApp) == "0.2")
+}
+
+print("12. the watchdog, run for real in the sandbox (shim launchctl/defaults/codesign/pkill/pgrep)")
 let shims = dir(sandbox.appendingPathComponent("shim tools", isDirectory: true))
 let callLog = shims.appendingPathComponent("calls.log")
 /// A tool that logs its arguments and exits 0, or SHIM_CODE_<name> (default 1) when its arguments contain
-/// SHIM_FAIL_<name> ("*": always).
-func shim(_ name: String) -> String {
+/// SHIM_FAIL_<name> ("*": always). SHIM_HOOK_<name>, a bash script, runs first when its arguments contain
+/// SHIM_HOOK_MATCH_<name>: something else happening on the Mac at that very moment.
+func shim(_ name: String, extra: String = "") -> String {
     let u = shims.appendingPathComponent(name)
     write("""
     #!/bin/bash
     echo "\(name) $*" >> \(q(callLog.path))
+    hook="${SHIM_HOOK_\(name):-}"
+    if [ -n "$hook" ] && [[ "$*" == *"${SHIM_HOOK_MATCH_\(name):-}"* ]]; then /bin/bash "$hook"; fi
+    \(extra)
     fail="${SHIM_FAIL_\(name):-}"
     if [ -n "$fail" ] && { [ "$fail" = "*" ] || [[ "$*" == *"$fail"* ]]; }; then exit "${SHIM_CODE_\(name):-1}"; fi
     exit 0
@@ -729,48 +982,170 @@ func shim(_ name: String) -> String {
     """, to: u, mode: 0o755)
     return u.path
 }
-let shimEnv = ["LAUNCHCTL": shim("launchctl"), "DEFAULTS": shim("defaults"), "CODESIGN": shim("codesign"), "PKILL": shim("pkill"),
-               "PGREP": shim("pgrep"), "SHIM_FAIL_pgrep": "*",          // pgrep: no LoulouBar left after the SIGTERM
-               "WATCHDOG_ITERATIONS": "4", "WATCHDOG_SLEEP": "0.05", "WATCHDOG_SETTLE": "0", "WATCHDOG_KILL_WAIT": "0",
-               "WATCHDOG_STRIP_WAIT": "0", "PATH": "/usr/bin:/bin"]
+/// launchctl print of the login agent, when SHIM_AGENT names a file of states (one per print, the last one again when
+/// they run out): "<exit status>|<runs or ->|<the exit line or ->". Laid out like the real thing on this Mac (macOS 27:
+/// tab-indented, nested blocks, `runs = N`, then `last exit code = ...` / `last terminating signal = ...` /
+/// `last exit reason = ...`), 113 and launchd's words for a job that is not loaded.
+let agentPrintShim = #"""
+if [ "$1" = print ] && [ "${2:-}" = "gui/$UID/ca.loulou.touchbar" ] && [ -n "${SHIM_AGENT:-}" ]; then
+  n=1
+  if [ -f "$SHIM_AGENT.n" ]; then n=$(( $(cat "$SHIM_AGENT.n") + 1 )); fi
+  echo "$n" > "$SHIM_AGENT.n"
+  total=$(grep -c '' "$SHIM_AGENT")
+  if [ "$n" -gt "$total" ]; then n=$total; fi
+  line="$(sed -n "${n}p" "$SHIM_AGENT")"
+  IFS='|' read -r status runs last <<< "$line"
+  if [ "$status" != 0 ]; then
+    if [ "$status" = 113 ]; then printf 'Bad request.\nCould not find service "ca.loulou.touchbar" in domain for user gui: %s\n' "$UID" >&2; fi
+    exit "$status"
+  fi
+  T=$'\t'
+  echo "gui/$UID/ca.loulou.touchbar = {"
+  echo "${T}active count = 1"
+  echo "${T}path = /Users/someone/Library/LaunchAgents/ca.loulou.touchbar.plist"
+  echo "${T}type = LaunchAgent"
+  echo "${T}state = running"
+  echo ""
+  echo "${T}program = /Applications/LoulouBar.app/Contents/MacOS/LoulouBar"
+  echo "${T}arguments = {"
+  echo "${T}${T}/Applications/LoulouBar.app/Contents/MacOS/LoulouBar"
+  echo "${T}${T}--placement"
+  echo "${T}${T}0"
+  echo "${T}}"
+  echo ""
+  echo "${T}environment = {"
+  echo "${T}${T}XPC_SERVICE_NAME => ca.loulou.touchbar"
+  echo "${T}}"
+  echo ""
+  echo "${T}domain = gui/$UID [100022]"
+  echo "${T}asid = 100022"
+  echo "${T}minimum runtime = 10"
+  echo "${T}exit timeout = 5"
+  if [ "$runs" != - ]; then echo "${T}runs = $runs"; fi
+  echo "${T}pid = 4242"
+  echo "${T}immediate reason = inefficient"
+  echo "${T}forks = 0"
+  echo "${T}execs = 1"
+  echo "${T}initialized = 1"
+  echo "${T}trampolined = 1"
+  if [ "$last" != - ]; then echo "${T}$last"; fi
+  echo ""
+  echo "${T}semaphores = {"
+  echo "${T}${T}successful exit => 0"
+  echo "${T}}"
+  echo ""
+  echo "${T}endpoints = {"
+  echo "${T}${T}\"com.apple.tsm.portname\" = {"
+  echo "${T}${T}${T}port = 0x9d44b"
+  echo "${T}${T}${T}active = 1"
+  echo "${T}${T}${T}state = active"
+  echo "${T}${T}}"
+  echo "${T}}"
+  echo ""
+  echo "${T}spawn type = interactive (4)"
+  echo "${T}properties = keepalive | runatload | inferred program"
+  echo "}"
+  exit 0
+fi
+"""#
+let shimEnv = ["LAUNCHCTL": shim("launchctl", extra: agentPrintShim), "DEFAULTS": shim("defaults"), "CODESIGN": shim("codesign"),
+               "PKILL": shim("pkill"), "PGREP": shim("pgrep"), "SHIM_FAIL_pgrep": "*",          // pgrep: no LoulouBar left after the SIGTERM
+               // awake seconds, shortened: 4 health checks, and 300 s of crash-loop watching; every nap 0.02 s for real
+               "WATCHDOG_HEALTH_SECONDS": "20", "WATCHDOG_WATCH_SECONDS": "300", "WATCHDOG_NAP": "0.02",
+               "WATCHDOG_SETTLE": "0", "WATCHDOG_KILL_WAIT": "0", "WATCHDOG_STRIP_WAIT": "0", "PATH": "/usr/bin:/bin"]
 let uidNow = getuid()
-let selfBootout = "launchctl bootout gui/\(uidNow)/ca.loulou.touchbar.update-watchdog"
 let agentPrint = "launchctl print gui/\(uidNow)/ca.loulou.touchbar"
 
-/// A sandbox mid-install: `installed` in Applications, v0.1 kept as previous, state.json, the watchdog's own plist.
-func watchdogSetup(_ name: String, installed: String, previous: String? = "0.1") -> UpdaterPaths {
+/// A sandbox mid-install: `installed` in Applications, v0.1 kept as previous, state.json for v0.2 over v0.1 (a fresh
+/// id, returned), the watchdog's registered plist and the agent's. `healthy`: v0.2 already wrote its marker.
+func watchdogSetup(_ name: String, installed: String, previous: String? = "0.1", healthy: Bool = false) -> (UpdaterPaths, String) {
     let P = sandboxPaths(name)
     makeApp(in: P.appsDir, version: installed, signing: .none)
     if let previous { makeApp(in: dir(P.previousApp.deletingLastPathComponent()), version: previous, signing: .none) }
-    write(#"{"installing":"0.2","previous":"0.1"}"#, to: P.stateFile)
-    write("<plist/>", to: P.watchdogPlist)
+    let id = UUID().uuidString
+    try! InstallRecord(installing: "0.2", previous: "0.1", id: id).encoded().write(to: dir(P.stateDir).appendingPathComponent("state.json"))
+    registerJob(P)
     write("<plist/>", to: P.launchAgentsDir.appendingPathComponent("ca.loulou.touchbar.plist"))
     write("", to: P.appLog)
-    write(UpdateRules.watchdogScript(P, new: "0.2", previous: "0.1")!, to: P.watchdogScript, mode: 0o700)
-    return P
+    write(UpdateRules.watchdogScript(P), to: P.watchdogScript, mode: 0o700)
+    if healthy { write("", to: P.healthyMarker("0.2")) }
+    return (P, id)
 }
-func runWatchdog(_ P: UpdaterPaths, args: [String] = ["0.2", "0.1"], env extra: [String: String] = [:]) -> (status: Int32, calls: [String], output: String) {
+var agentFiles = 0
+/// The script run as launchd runs it: no arguments (unless `args`, to prove they are ignored). `agent`: the states its
+/// launchctl prints of the login agent go through.
+func runWatchdog(_ P: UpdaterPaths, args: [String] = [], env extra: [String: String] = [:], agent: [String]? = nil) -> (status: Int32, calls: [String], output: String) {
     try? fm.removeItem(at: callLog)
-    let r = sh("/bin/bash", [P.watchdogScript.path] + args, env: shimEnv.merging(extra) { $1 })
+    var env = shimEnv.merging(extra) { $1 }
+    if let agent {
+        agentFiles += 1
+        let f = shims.appendingPathComponent("agent states \(agentFiles)")
+        write(agent.joined(separator: "\n") + "\n", to: f)
+        env["SHIM_AGENT"] = f.path
+    }
+    let r = sh("/bin/bash", [P.watchdogScript.path] + args, env: env)
     let calls = ((try? String(contentsOf: callLog, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
     return (r.status, calls, r.output)
 }
 func lastAppLogLine(_ P: UpdaterPaths) -> String {
     ((try? String(contentsOf: P.appLog, encoding: .utf8)) ?? "").split(separator: "\n").last.map(String.init) ?? ""
 }
+func disarmed(_ P: UpdaterPaths) -> Bool { !exists(P.stateFile) && !exists(P.watchProgress) && !exists(P.healthyMarker("0.2")) }
+/// Everything but the looks at the login agent.
+func actions(_ calls: [String]) -> [String] { calls.filter { $0 != agentPrint } }
+func prints(_ calls: [String]) -> Int { calls.filter { $0 == agentPrint }.count }
+
 do {
-    let P = watchdogSetup("watchdog healthy", installed: "0.2")
-    write("", to: P.healthyMarker("0.2"))
+    let P = sandboxPaths("watchdog idle")
+    write(UpdateRules.watchdogScript(P), to: P.watchdogScript, mode: 0o700)
+    write("0123 60 - -\n", to: P.watchProgress)                       // left by a watch long over
+    let t0 = Date()
     let r = runWatchdog(P)
-    check("healthy: exits 0", r.status == 0)
-    check("healthy: state.json, the marker and its own plist removed", !exists(P.stateFile) && !exists(P.healthyMarker("0.2")) && !exists(P.watchdogPlist))
-    check("healthy: the only launchctl call is its own bootout", r.calls == [selfBootout], "\(r.calls)")
-    check("healthy: v0.2 stays, previous untouched", UpdateRules.bundleVersion(P.installedApp) == "0.2" && UpdateRules.bundleVersion(P.previousApp) == "0.1")
+    check("nothing to watch (every ordinary login): exits 0 at once, silent, runs no tool at all", r.status == 0 && r.calls.isEmpty
+          && r.output.isEmpty && Date().timeIntervalSince(t0) < 2, r.output)
+    check("... no start marker, a stale watch-progress cleared", !exists(P.watchProgress)
+          && !((try? fm.contentsOfDirectory(atPath: P.stateDir.path)) ?? []).contains { $0.hasPrefix("watchdog-up-") })
+}
+for (label, body) in [("not JSON", "garbage"), ("without an id", #"{"installing":"0.2","previous":"0.1"}"#),
+                      ("with a shell in a version", #"{"id":"\#(UUID().uuidString)","installing":"0.2; rm -rf ~","previous":"0.1"}"#),
+                      ("with a bad id", #"{"id":"$(id)","installing":"0.2","previous":"0.1"}"#)] {
+    let (P, _) = watchdogSetup("watchdog record \(label)", installed: "0.2")
+    write(body, to: P.stateFile)
+    let before = inode(P.installedApp)
+    let r = runWatchdog(P)
+    check("state.json \(label): nothing to watch, nothing run or touched (the app clears it at launch)", r.status == 0 && r.calls.isEmpty
+          && r.output.contains("not an install record") && exists(P.stateFile) && inode(P.installedApp) == before, r.output)
+}
+do {
+    let (P, _) = watchdogSetup("watchdog args ignored", installed: "0.2", healthy: true)
+    let r = runWatchdog(P, args: ["0.9", "0.8"], env: ["WATCHDOG_WATCH_SECONDS": "60"], agent: ["0|1|last exit code = (never exited)"])
+    check("arguments are ignored: it watches what state.json says", r.status == 0 && r.output.contains("watching v0.2 (previous v0.1)")
+          && !r.output.contains("0.9") && disarmed(P), r.output)
+}
+do {
+    let (P, _) = watchdogSetup("watchdog healthy", installed: "0.2", healthy: true)
+    let r = runWatchdog(P, agent: ["0|1|last exit code = (never exited)"])
+    check("healthy: exits 0 when the watch is over", r.status == 0, r.output)
+    check("healthy: 300 s awake (shortened) watched with one launchctl print every 30 s and nothing else", r.calls == Array(repeating: agentPrint, count: 11),
+          "\(r.calls.count): \(Set(r.calls))")
+    check("healthy: then disarmed: state.json, watch-progress and the marker gone", disarmed(P))
+    check("healthy: v0.2 stays, previous/ kept as the one manual backup", UpdateRules.bundleVersion(P.installedApp) == "0.2"
+          && UpdateRules.bundleVersion(P.previousApp) == "0.1")
+    check("healthy: the job itself stays (never booted out, its plist in place)", exists(P.watchdogPlist) && !r.calls.contains { $0.contains("bootout") })
     check("it touched watchdog-up-0.2 as soon as it ran (what the install waits for)", exists(P.watchdogUpMarker("0.2")))
+}
+do {
+    let (P, _) = watchdogSetup("watchdog healthy later", installed: "0.2")
+    let writer = Thread { Thread.sleep(forTimeInterval: 0.15); write("", to: P.healthyMarker("0.2")) }
+    writer.start()
+    let r = runWatchdog(P, env: ["WATCHDOG_HEALTH_SECONDS": "600", "WATCHDOG_WATCH_SECONDS": "300"], agent: ["0|1|last exit code = (never exited)"])
+    check("healthy within the 10 minutes: no rollback, then the crash-loop watch until 300 s awake after the install, then disarmed",
+          r.status == 0 && r.output.contains("v0.2 is healthy") && actions(r.calls).isEmpty && prints(r.calls) >= 2
+          && disarmed(P) && UpdateRules.bundleVersion(P.installedApp) == "0.2", "\(r.calls.count) \(r.output)")
 }
 func rollbackChecks(_ label: String, env: [String: String] = [:], setup: ((UpdaterPaths) -> Void)? = nil,
                     extraCalls: [String] = [], output: (String) -> Bool = { _ in true }) {
-    let P = watchdogSetup("watchdog rollback \(label)", installed: "0.2")
+    let (P, _) = watchdogSetup("watchdog rollback \(label)", installed: "0.2")
     setup?(P)
     let r = runWatchdog(P, env: env)
     let mainPlist = P.launchAgentsDir.appendingPathComponent("ca.loulou.touchbar.plist").path
@@ -781,13 +1156,13 @@ func rollbackChecks(_ label: String, env: [String: String] = [:], setup: ((Updat
           && !exists(P.incomingApp) && !exists(P.appsDir.appendingPathComponent(".LoulouBar-incoming.app.old")) && !exists(P.previousApp))
     let want = [agentPrint, "codesign --verify --deep --strict \(P.previousApp.path)", "launchctl unload \(mainPlist)", "pkill -x LoulouBar",
                 "pgrep -x LoulouBar"] + extraCalls + ["codesign --verify --deep --strict \(P.installedApp.path)",
-                "defaults write ca.loulou.touchbar update.badVersions -array-add 0.2", "pkill -x ControlStrip", "launchctl load \(mainPlist)", selfBootout]
-    check("rollback (\(label)): backup verified first; unload, pkill, bad version recorded, ControlStrip restarted, load, its own bootout last",
+                "defaults write ca.loulou.touchbar update.badVersions -array-add 0.2", "pkill -x ControlStrip", "launchctl load \(mainPlist)"]
+    check("rollback (\(label)): backup verified first; unload, pkill, bad version recorded, ControlStrip restarted, load",
           r.calls == want, "\(r.calls)")
     let line = lastAppLogLine(P)
     check("rollback (\(label)): the app log says so", line.hasSuffix("  update: v0.2 not healthy after 10 min awake, rolled back to v0.1")
           && line.range(of: #"^\d\d:\d\d:\d\d  "#, options: .regularExpression) != nil, line)
-    check("rollback (\(label)): state.json and its own plist removed", !exists(P.stateFile) && !exists(P.watchdogPlist))
+    check("rollback (\(label)): disarmed, the job left in place", disarmed(P) && exists(P.watchdogPlist))
     check("rollback (\(label)): how it swapped", output(r.output), output(r.output) ? "" : r.output)
 }
 rollbackChecks("atomic swap", output: { !$0.contains("two renames") && !$0.contains("swap happened") })
@@ -814,95 +1189,288 @@ rollbackChecks("previous left at the incoming path", setup: { P in
     makeApp(in: P.appsDir, version: "0.2", signing: .none)
 }, output: { $0.contains("found next to the app") })
 do {
-    let P = watchdogSetup("watchdog damaged backup", installed: "0.2")
+    let (P, _) = watchdogSetup("watchdog damaged backup", installed: "0.2")
     let before = inode(P.installedApp)
     let r = runWatchdog(P, env: ["SHIM_FAIL_codesign": "/previous/LoulouBar.app"])
     check("a backup that does not verify: nothing stopped, nothing swapped, the version not marked bad",
-          r.calls == [agentPrint, "codesign --verify --deep --strict \(P.previousApp.path)", selfBootout]
+          r.calls == [agentPrint, "codesign --verify --deep --strict \(P.previousApp.path)"]
           && inode(P.installedApp) == before && UpdateRules.bundleVersion(P.previousApp) == "0.1", "\(r.calls)")
-    check("... said in the app log, state.json and its plist removed",
-          lastAppLogLine(P).hasSuffix("update: v0.2 not healthy after 10 min awake, but the kept v0.1 does not verify: no rollback")
-          && !exists(P.stateFile) && !exists(P.watchdogPlist), lastAppLogLine(P))
+    check("... said in the app log, and disarmed", lastAppLogLine(P).hasSuffix("update: v0.2 not healthy after 10 min awake, but the kept v0.1 does not verify: no rollback")
+          && !exists(P.stateFile) && exists(P.watchdogPlist), lastAppLogLine(P))
 }
 do {
-    let P = watchdogSetup("watchdog wrong backup", installed: "0.2", previous: "0.0")
+    let (P, _) = watchdogSetup("watchdog wrong backup", installed: "0.2", previous: "0.0")
     let r = runWatchdog(P)
-    check("a backup of another version: not swapped in", r.calls == [agentPrint, selfBootout] && UpdateRules.bundleVersion(P.installedApp) == "0.2", "\(r.calls)")
+    check("a backup of another version: not swapped in", r.calls == [agentPrint] && UpdateRules.bundleVersion(P.installedApp) == "0.2", "\(r.calls)")
 }
 do {
-    let P = watchdogSetup("watchdog agent unloaded", installed: "0.2")
+    let (P, _) = watchdogSetup("watchdog agent unloaded", installed: "0.2")
     let before = inode(P.installedApp)
     let r = runWatchdog(P, env: ["SHIM_FAIL_launchctl": "print", "SHIM_CODE_launchctl": "113"])
-    check("the login agent not loaded when it decides (someone testing by hand): no rollback",
-          r.calls == [agentPrint, selfBootout] && inode(P.installedApp) == before && !exists(P.stateFile) && !exists(P.watchdogPlist), "\(r.calls)")
-    check("... said in the app log", lastAppLogLine(P).hasSuffix("update: v0.2 not proven healthy, but the login agent was not loaded: no rollback"))
-    let r2 = runWatchdog(watchdogSetup("watchdog print error", installed: "0.2"), env: ["SHIM_FAIL_launchctl": "print", "SHIM_CODE_launchctl": "5"])
+    check("the login agent not loaded when it decides (someone testing by hand): no rollback, disarmed",
+          r.calls == [agentPrint] && inode(P.installedApp) == before && disarmed(P) && exists(P.watchdogPlist), "\(r.calls)")
+    check("... said in the app log", lastAppLogLine(P).hasSuffix("update: v0.2 not healthy after 10 min awake, but the login agent was not loaded: no rollback"))
+    let r2 = runWatchdog(watchdogSetup("watchdog print error", installed: "0.2").0, env: ["SHIM_FAIL_launchctl": "print", "SHIM_CODE_launchctl": "5"])
     check("any other launchctl print error does not stop a rollback", r2.calls.contains("defaults write ca.loulou.touchbar update.badVersions -array-add 0.2"))
 }
 do {
-    let P = watchdogSetup("watchdog someone else", installed: "0.3")
+    let (P, _) = watchdogSetup("watchdog someone else", installed: "0.3")
     let before = inode(P.installedApp), prevBefore = inode(P.previousApp)
     let r = runWatchdog(P)
-    check("installed version changed (an ssh deploy): exits without touching anything", r.status == 0
-          && inode(P.installedApp) == before && UpdateRules.bundleVersion(P.installedApp) == "0.3"
-          && inode(P.previousApp) == prevBefore && exists(P.stateFile))
-    check("... no unload, no pkill, no defaults: only its own plist and bootout", r.calls == [selfBootout] && !exists(P.watchdogPlist), "\(r.calls)")
+    check("installed version changed (an ssh deploy): exits without touching the apps, the agent or the defaults", r.status == 0
+          && inode(P.installedApp) == before && UpdateRules.bundleVersion(P.installedApp) == "0.3" && inode(P.previousApp) == prevBefore
+          && r.calls.isEmpty, "\(r.calls)")
+    check("... only its own watch forgotten (state.json, watch-progress)", disarmed(P) && exists(P.watchdogPlist))
 }
 do {
     // the same version deployed again over ssh (another build of v0.2): not the install it was watching
-    let P = watchdogSetup("watchdog same version redeployed", installed: "0.2")
+    let (P, _) = watchdogSetup("watchdog same version redeployed", installed: "0.2")
     let replacement = dir(P.appsDir.appendingPathComponent("redeploy", isDirectory: true))
     makeApp(in: replacement, version: "0.2", signing: .none)
     let swapper = Thread {
-        Thread.sleep(forTimeInterval: 0.5)
+        Thread.sleep(forTimeInterval: 0.3)
         _ = renamex_np(replacement.appendingPathComponent("LoulouBar.app").path, P.installedApp.path, UInt32(RENAME_SWAP))
     }
     swapper.start()
-    let r = runWatchdog(P, env: ["WATCHDOG_ITERATIONS": "20", "WATCHDOG_SLEEP": "0.1"])
-    check("LoulouBar.app replaced by another v0.2: leaves everything alone", r.calls == [selfBootout]
-          && r.output.contains("replaced by another v0.2") && exists(P.stateFile) && UpdateRules.bundleVersion(P.previousApp) == "0.1",
+    let r = runWatchdog(P, env: ["WATCHDOG_HEALTH_SECONDS": "200", "WATCHDOG_NAP": "0.05"])
+    check("LoulouBar.app replaced by another v0.2: leaves everything alone", r.calls.isEmpty
+          && r.output.contains("replaced by another v0.2") && UpdateRules.bundleVersion(P.previousApp) == "0.1",
           r.output.contains("replaced by another v0.2") ? "" : "\(r.calls) \(r.output)")
 }
 do {
-    let P = watchdogSetup("watchdog never installed", installed: "0.1")
+    let (P, _) = watchdogSetup("watchdog never installed", installed: "0.1")
     let before = inode(P.installedApp)
-    let r = runWatchdog(P, env: ["WATCHDOG_ITERATIONS": "6", "WATCHDOG_GRACE": "2"])
+    let r = runWatchdog(P, env: ["WATCHDOG_HEALTH_SECONDS": "30", "WATCHDOG_GRACE_SECONDS": "10"])
     check("the install never happened (still v0.1 after the grace): leaves everything alone",
-          r.calls == [selfBootout] && inode(P.installedApp) == before && UpdateRules.bundleVersion(P.previousApp) == "0.1" && exists(P.stateFile), "\(r.calls)")
+          r.calls.isEmpty && inode(P.installedApp) == before && UpdateRules.bundleVersion(P.previousApp) == "0.1"
+          && r.output.contains("not v0.2"), "\(r.calls)")
 }
 do {
-    let P = watchdogSetup("watchdog swap pending", installed: "0.1")
-    // the app swaps right after bootstrapping it: the first checks see v0.1, then v0.2, then (no marker) rollback
+    let (P, _) = watchdogSetup("watchdog swap pending", installed: "0.1")
+    // the app swaps right after starting it: the first checks see v0.1, then v0.2, then (no marker) rollback
     let swapper = Thread {
         Thread.sleep(forTimeInterval: 0.08)
         try? fm.moveItem(at: P.installedApp, to: P.appsDir.appendingPathComponent("old.app"))
         makeApp(in: P.appsDir, version: "0.2", signing: .none)
     }
     swapper.start()
-    let r = runWatchdog(P, env: ["WATCHDOG_ITERATIONS": "8", "WATCHDOG_SLEEP": "0.05"])
+    let r = runWatchdog(P, env: ["WATCHDOG_HEALTH_SECONDS": "40", "WATCHDOG_NAP": "0.05"])
     check("an install that lands a moment after the watchdog starts is still watched (and rolled back without a marker)",
           r.calls.contains("defaults write ca.loulou.touchbar update.badVersions -array-add 0.2") && UpdateRules.bundleVersion(P.installedApp) == "0.1",
           "\(r.calls)")
 }
 do {
-    let P = watchdogSetup("watchdog bad args", installed: "0.2")
-    let r = runWatchdog(P, args: ["0.2; rm -rf /", "0.1"])
-    check("bad arguments: exits 2 and touches nothing but its own job", r.status == 2 && r.calls == [selfBootout]
-          && UpdateRules.bundleVersion(P.installedApp) == "0.2" && exists(P.previousApp) && exists(P.stateFile))
-}
-check("the generator refuses bad versions", UpdateRules.watchdogScript(sandboxPaths("gen"), new: "1.45'; rm -rf ~; '", previous: "1.44") == nil
-      && UpdateRules.watchdogPlist(sandboxPaths("gen"), new: "1.45", previous: "$(id)") == nil)
-let quoted = UpdateRules.shellQuoted("/a b/it's here")
-check("paths are single-quoted words (even with a quote)", sh("/bin/bash", ["-c", "printf %s \(quoted)"]).output == "/a b/it's here")
-do {
-    let real = UpdateRules.watchdogScript(UpdaterPaths.real, new: "1.45", previous: "1.44") ?? ""
-    check("the real script's defaults: 120 checks, 5 s apart, the real tools",
-          real.contains(#"ITERATIONS="${WATCHDOG_ITERATIONS:-120}""#) && real.contains(#"NAP="${WATCHDOG_SLEEP:-5}""#)
-          && real.contains(#"PGREP="${PGREP:-/usr/bin/pgrep}""#) && real.contains(#"LAUNCHCTL="${LAUNCHCTL:-/bin/launchctl}""#)
+    let real = UpdateRules.watchdogScript(UpdaterPaths.real)
+    check("the real script's defaults: 10 min of health checks 5 s apart, 24 h watched, one look every 30 s, 5 crashes in 10 min",
+          real.contains(#"HEALTH_BUDGET="${WATCHDOG_HEALTH_SECONDS:-600}""#) && real.contains(#"CHECK="${WATCHDOG_CHECK_SECONDS:-5}""#)
+          && real.contains(#"WATCH_BUDGET="${WATCHDOG_WATCH_SECONDS:-86400}""#) && real.contains(#"POLL="${WATCHDOG_POLL_SECONDS:-30}""#)
+          && real.contains("CRASH_LIMIT=5\n") && real.contains("CRASH_WINDOW=600\n") && real.contains(#"NAP="${WATCHDOG_NAP:-}""#))
+    check("... and the real tools and places", real.contains(#"PGREP="${PGREP:-/usr/bin/pgrep}""#) && real.contains(#"LAUNCHCTL="${LAUNCHCTL:-/bin/launchctl}""#)
           && real.contains("D_APPS='/Applications'"))
 }
+let quoted = UpdateRules.shellQuoted("/a b/it's here")
+check("paths are single-quoted words (even with a quote)", sh("/bin/bash", ["-c", "printf %s \(quoted)"]).output == "/a b/it's here")
 
-print("12. the quiet moment")
+print("13. the watchdog's 24 h: crash loops, read from launchctl print")
+let neverExited = "0|1|last exit code = (never exited)"
+func sig(_ runs: Int, _ text: String = "Segmentation fault: 11") -> String { "0|\(runs)|last terminating signal = \(text)" }
+func code(_ runs: Int, _ c: String) -> String { "0|\(runs)|last exit code = \(c)" }
+let notLoaded = "113|-|-"
+func rollbackActions(_ P: UpdaterPaths) -> [String] {
+    let mainPlist = P.launchAgentsDir.appendingPathComponent("ca.loulou.touchbar.plist").path
+    return ["codesign --verify --deep --strict \(P.previousApp.path)", "launchctl unload \(mainPlist)", "pkill -x LoulouBar", "pgrep -x LoulouBar",
+            "codesign --verify --deep --strict \(P.installedApp.path)", "defaults write ca.loulou.touchbar update.badVersions -array-add 0.2",
+            "pkill -x ControlStrip", "launchctl load \(mainPlist)"]
+}
+do {
+    // KeepAlive restarts a crashing app every ~10 s: each look sees a few more starts, the last exit a crash
+    let (P, _) = watchdogSetup("crash loop", installed: "0.2", healthy: true)
+    let r = runWatchdog(P, agent: [neverExited, sig(3), sig(6, "Abort trap: 6")])
+    check("healthy, then 5 abnormal exits within 10 min awake: rolled back", r.status == 0 && UpdateRules.bundleVersion(P.installedApp) == "0.1",
+          r.output)
+    check("... exactly as after a failed health check: backup verified, unload, pkill, swap, bad version recorded, ControlStrip, load",
+          actions(r.calls) == rollbackActions(P), "\(actions(r.calls))")
+    check("... two looks to see it (plus one to check the agent is loaded when it decides)", prints(r.calls) == 4, "\(prints(r.calls))")
+    check("... the app log says why", lastAppLogLine(P).hasSuffix("update: v0.2 crash-looped after it was healthy (5 crashes within 10 min awake), rolled back to v0.1"),
+          lastAppLogLine(P))
+    check("... and disarmed, previous/ used, the job left in place", disarmed(P) && !exists(P.previousApp) && exists(P.watchdogPlist))
+}
+do {
+    let (P, _) = watchdogSetup("crash loop 4", installed: "0.2", healthy: true)
+    let r = runWatchdog(P, agent: [neverExited, sig(3), code(5, "1")])
+    check("4 abnormal exits (a signal, a non-zero exit code): no rollback, watched to the end and disarmed", r.status == 0 && actions(r.calls).isEmpty
+          && UpdateRules.bundleVersion(P.installedApp) == "0.2" && r.output.contains("4 within 10 min awake") && disarmed(P), r.output)
+}
+do {
+    let (P, _) = watchdogSetup("crash loop spread", installed: "0.2", healthy: true)
+    let r = runWatchdog(P, env: ["WATCHDOG_WATCH_SECONDS": "720"], agent: [neverExited, sig(5)] + Array(repeating: sig(5), count: 20) + [sig(6)])
+    check("5 abnormal exits, but not within 10 min awake (4, then 1 eleven minutes later): no rollback", actions(r.calls).isEmpty
+          && UpdateRules.bundleVersion(P.installedApp) == "0.2" && r.output.contains("1 within 10 min awake"), r.output)
+}
+do {
+    let (P, _) = watchdogSetup("crash loop normal exits", installed: "0.2", healthy: true)
+    let r = runWatchdog(P, agent: [neverExited, sig(4, "Terminated: 15"), sig(8, "Killed: 9"), code(12, "0"), sig(16, "Terminated: 15"),
+                                   code(20, "0"), sig(24, "Killed: 9")])
+    check("23 restarts by SIGTERM, SIGKILL and exit 0 (pkill, deploys, its own restart): never counted", actions(r.calls).isEmpty
+          && !r.output.contains("abnormally") && UpdateRules.bundleVersion(P.installedApp) == "0.2" && disarmed(P), r.output)
+}
+do {
+    let (P, _) = watchdogSetup("crash loop resets", installed: "0.2", healthy: true)
+    // runs 9 -> 2 (loaded again between two looks), unloaded, loaded again from 1: only the 4 real crashes count
+    let r = runWatchdog(P, agent: [sig(9), sig(2), sig(4), notLoaded, neverExited, sig(3)])
+    check("runs starting over (the agent unloaded and loaded again): never counted, nothing negative", actions(r.calls).isEmpty
+          && r.output.components(separatedBy: "exited abnormally").count - 1 == 2 && r.output.contains("4 within 10 min awake"), r.output)
+    let (P2, _) = watchdogSetup("crash loop after a reload", installed: "0.2", healthy: true)
+    let r2 = runWatchdog(P2, agent: [neverExited, sig(3), notLoaded, neverExited, sig(4)])
+    check("... while crashes after a reload still count (2 + 3: rolled back)", actions(r2.calls) == rollbackActions(P2), r2.output)
+}
+do {
+    let (P, _) = watchdogSetup("crash loop unreadable", installed: "0.2", healthy: true)
+    let r = runWatchdog(P, agent: [neverExited, "0|-|-", "0|9|-", "0|14|last terminating signal = Weird", "0|19|last exit code = (abandoned)",
+                                   "0|24|last exit reason = JETSAM_REASON_MEMORY_PERPROCESSLIMIT", "5|-|-", code(30, "1"), code(33, "1"), "0|-|-", code(99, "1")])
+    check("output it cannot read never counts (no runs, no exit line, a signal without a number, (abandoned), jetsam, print failing)",
+          actions(r.calls).isEmpty && UpdateRules.bundleVersion(P.installedApp) == "0.2" && disarmed(P), r.output)
+    check("... a crash is counted only between two readable looks (3 here, from runs 30 to 33), and only then", r.output.contains("3 within 10 min awake")
+          && r.output.components(separatedBy: "exited abnormally").count - 1 == 1, r.output)
+    check("... each unreadable stretch said once in watchdog.log, each unclear restart said too",
+          r.output.components(separatedBy: "cannot read the login agent's launchctl print").count - 1 == 3
+          && r.output.components(separatedBy: "not counted").count - 1 == 3, r.output)
+    let (P2, _) = watchdogSetup("crash loop always unreadable", installed: "0.2", healthy: true)
+    let r2 = runWatchdog(P2, agent: ["0|-|-"])
+    check("... a format it never understands: said once, never rolled back", actions(r2.calls).isEmpty
+          && r2.output.components(separatedBy: "cannot read").count - 1 == 1 && disarmed(P2), r2.output)
+}
+do {
+    let (P, _) = watchdogSetup("crash loop agent unloaded at the end", installed: "0.2", healthy: true)
+    let r = runWatchdog(P, agent: [neverExited, sig(3), sig(6), notLoaded])
+    check("a crash loop, but the agent unloaded when it decides (someone working by hand): no rollback, disarmed",
+          actions(r.calls).isEmpty && UpdateRules.bundleVersion(P.installedApp) == "0.2" && disarmed(P)
+          && lastAppLogLine(P).hasSuffix("update: v0.2 crash-looped after it was healthy (5 crashes within 10 min awake), but the login agent was not loaded: no rollback"),
+          lastAppLogLine(P))
+}
+do {
+    // an ssh deploy lands in the last seconds: right when the kept backup is verified, before the agent is stopped
+    for (label, hookBody) in [("the same version rebuilt", #"/bin/cp -R "$APP" "$APP.new" && /bin/rm -rf "$APP" && /bin/mv "$APP.new" "$APP""#),
+                              ("another version", #"/usr/libexec/PlistBuddy -c 'Set :CFBundleShortVersionString 0.3' "$APP/Contents/Info.plist""#),
+                              ("a newer install's state.json", #"printf '{"id":"00000000-0000-0000-0000-000000000000","installing":"0.3","previous":"0.2"}' > "$STATE/state.json""#)] {
+        let (P, _) = watchdogSetup("race \(label)", installed: "0.2", healthy: true)
+        let hook = shims.appendingPathComponent("hook \(label)")
+        write("APP=\(q(P.installedApp.path))\nSTATE=\(q(P.stateDir.path))\n\(hookBody)\n", to: hook)
+        let stateBefore = try? Data(contentsOf: P.stateFile)
+        let r = runWatchdog(P, env: ["SHIM_HOOK_codesign": hook.path, "SHIM_HOOK_MATCH_codesign": "/previous/LoulouBar.app"],
+                            agent: [neverExited, sig(3), sig(6)])
+        check("race, \(label) at the last moment: stands down, stops nothing, swaps nothing, marks nothing bad",
+              r.status == 0 && actions(r.calls) == ["codesign --verify --deep --strict \(P.previousApp.path)"]
+              && r.output.contains("changed at the last moment") && UpdateRules.bundleVersion(P.previousApp) == "0.1"
+              && !exists(P.stateDir.appendingPathComponent("rejected")), "\(actions(r.calls)) \(r.output)")
+        check("race, \(label): not even its own files touched", exists(P.stateFile) && exists(P.watchProgress) && exists(P.healthyMarker("0.2"))
+              && (label.hasPrefix("a newer") || (try? Data(contentsOf: P.stateFile)) == stateBefore))
+    }
+}
+
+print("14. a reboot or a logout in the middle: the watch resumes")
+func progress(_ P: UpdaterPaths, _ id: String, awake: Int, app: String? = nil, crashes: String = "-") {
+    write("\(id) \(awake) \(app ?? inode(P.installedApp).map { String($0) } ?? "-") \(crashes)\n", to: P.watchProgress)
+}
+do {
+    let (P, id) = watchdogSetup("resume crashes", installed: "0.2", healthy: true)
+    progress(P, id, awake: 600, crashes: "590,595")
+    let r = runWatchdog(P, env: ["WATCHDOG_WATCH_SECONDS": "900"], agent: [neverExited, sig(4)])
+    check("crash times survive a reboot (2 saved, 3 after it: 5 within 10 min awake): rolled back",
+          r.output.contains("resuming the watch of v0.2 (previous v0.1): 600 s awake since the install")
+          && actions(r.calls) == rollbackActions(P), r.output)
+    let (P2, id2) = watchdogSetup("resume crashes control", installed: "0.2", healthy: true)
+    progress(P2, id2, awake: 600)
+    let r2 = runWatchdog(P2, env: ["WATCHDOG_WATCH_SECONDS": "720"], agent: [neverExited, sig(4)])
+    check("... (the same 3 alone: no rollback)", actions(r2.calls).isEmpty && UpdateRules.bundleVersion(P2.installedApp) == "0.2", r2.output)
+}
+do {
+    let (P, id) = watchdogSetup("resume awake", installed: "0.2", healthy: true)
+    progress(P, id, awake: 240)
+    let r = runWatchdog(P, agent: [neverExited])
+    check("awake time survives a reboot: 240 of 300 s done, so two more looks (and the first) and it is over", prints(r.calls) == 3
+          && disarmed(P), "\(prints(r.calls)) \(r.output)")
+    let (P2, _) = watchdogSetup("resume another install", installed: "0.2", healthy: true)
+    progress(P2, UUID().uuidString, awake: 240, crashes: "200,210,220,230")
+    let r2 = runWatchdog(P2, agent: [neverExited, sig(2)])
+    check("another install's progress is never taken for this one: the whole watch, its crashes ignored", prints(r2.calls) == 11
+          && actions(r2.calls).isEmpty && r2.output.contains("watching v0.2 (previous v0.1)") && !r2.output.contains("resuming"), r2.output)
+    let (P3, id3) = watchdogSetup("resume damaged", installed: "0.2", healthy: true)
+    write("\(id3) banana\n", to: P3.watchProgress)
+    let r3 = runWatchdog(P3, agent: [neverExited])
+    check("a damaged watch-progress: this watch starts over", prints(r3.calls) == 11 && r3.output.contains("damaged") && disarmed(P3), r3.output)
+}
+do {
+    // 590 s of the first 10 min used before a reboot, not healthy yet: the version needs 120 s of running to prove itself
+    let (P, id) = watchdogSetup("resume health", installed: "0.2")
+    progress(P, id, awake: 590)
+    let writer = Thread { Thread.sleep(forTimeInterval: 0.4); write("", to: P.healthyMarker("0.2")) }
+    writer.start()
+    let r = runWatchdog(P, env: ["WATCHDOG_HEALTH_SECONDS": "600", "WATCHDOG_WATCH_SECONDS": "1200"], agent: [neverExited])
+    check("a reboot gives the new version its 10 minutes again (it wrote its marker 100 s after the reboot): no rollback",
+          actions(r.calls).isEmpty && r.output.contains("v0.2 is healthy") && UpdateRules.bundleVersion(P.installedApp) == "0.2", r.output)
+    let (P2, id2) = watchdogSetup("resume health redeployed", installed: "0.2")
+    progress(P2, id2, awake: 100, app: "1")                // the inode it saw before the reboot is not the app there now
+    let r2 = runWatchdog(P2)
+    check("... and the app it saw before the reboot replaced meanwhile (an ssh deploy): stands down", r2.calls.isEmpty
+          && r2.output.contains("replaced by another v0.2") && UpdateRules.bundleVersion(P2.previousApp) == "0.1", r2.output)
+}
+do {
+    let (P, id) = watchdogSetup("progress every minute", installed: "0.2", healthy: true)
+    let seq = shims.appendingPathComponent("agent states every minute")
+    write(neverExited + "\n", to: seq)
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/bin/bash")
+    p.arguments = [P.watchdogScript.path]
+    p.environment = shimEnv.merging(["WATCHDOG_WATCH_SECONDS": "86400", "SHIM_AGENT": seq.path]) { $1 }
+    let out = Pipe()
+    p.standardOutput = out
+    p.standardError = out
+    try! p.run()
+    var seen: [Int] = []
+    func saved() -> (String, Int)? {
+        guard let s = try? String(contentsOf: P.watchProgress, encoding: .utf8) else { return nil }
+        let f = s.split(separator: " ")
+        guard f.count == 4, let a = Int(f[1]) else { return nil }
+        if seen.last != a { seen.append(a) }
+        return (String(f[0]), a)
+    }
+    let reached = spin(until: { (saved()?.1 ?? 0) >= 180 }, timeout: 10)
+    check("watch-progress saved every minute of awake time, with this install's id", reached && saved()?.0 == id && seen.allSatisfy { $0 % 60 == 0 },
+          "\(seen)")
+    try? fm.removeItem(at: P.stateFile)                    // Ahmad stands it down by hand
+    let stopped = spin(until: { !p.isRunning }, timeout: 5)
+    let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    check("state.json removed (stood down by hand): it stops at its next look, its progress gone, nothing touched", stopped
+          && p.terminationStatus == 0 && text.contains("stopping") && !exists(P.watchProgress) && UpdateRules.bundleVersion(P.installedApp) == "0.2"
+          && exists(P.healthyMarker("0.2")), text)
+    if p.isRunning { p.terminate() }
+}
+do {
+    // a newer install during the 24 h: state.json replaced, then the job restarted (kickstart -k) for it
+    let (P, _) = watchdogSetup("newer install", installed: "0.2", healthy: true)
+    let seq = shims.appendingPathComponent("agent states newer")
+    write(neverExited + "\n", to: seq)
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/bin/bash")
+    p.arguments = [P.watchdogScript.path]
+    p.environment = shimEnv.merging(["WATCHDOG_WATCH_SECONDS": "86400", "SHIM_AGENT": seq.path]) { $1 }
+    p.standardOutput = FileHandle.nullDevice
+    p.standardError = FileHandle.nullDevice
+    try! p.run()
+    _ = spin(until: { exists(P.watchProgress) }, timeout: 5)
+    let newer = try! InstallRecord(installing: "0.3", previous: "0.2", id: UUID().uuidString).encoded()
+    try! newer.write(to: P.stateFile, options: .atomic)
+    let stopped = spin(until: { !p.isRunning }, timeout: 5)
+    check("the old watch stops at its next look and leaves the newer install's state.json alone", stopped
+          && (try? Data(contentsOf: P.stateFile)) == newer)
+    if p.isRunning { p.terminate() }
+    let r = runWatchdog(P, env: ["WATCHDOG_GRACE_SECONDS": "5"])
+    check("... and the restarted watchdog watches v0.3 from the start", r.output.contains("watching v0.3 (previous v0.2)") && !r.output.contains("resuming"),
+          r.output)
+}
+
+print("15. the quiet moment")
 let calm = QuietInputs(busy: nil, cameraOn: false, secondsSinceBarTouch: 900, hidIdle: 400, displayAsleep: false, onAC: true, batteryPercent: 80)
 func qi(_ change: (inout QuietInputs) -> Void) -> QuietInputs { var c = calm; change(&c); return c }
 func isWait(_ d: QuietDecision) -> Bool { if case .wait = d { return true }; return false }
@@ -937,13 +1505,17 @@ for (name, staged, running, fast, bad, failed, inputs, want) in table {
     let d = UpdateRules.quietDecision(staged: staged, running: running, fast: fast, badVersions: bad, failedInstalls: failed, inputs)
     check(name, want(d), "\(d)")
 }
+check("the safety net off: never installs, even fast and all quiet", UpdateRules.quietDecision(staged: "1.45", running: "1.44", fast: false,
+      safetyNet: false, calm) == .safetyNetOff && UpdateRules.quietDecision(staged: "1.45", running: "1.44", fast: true, safetyNet: false, calm) == .safetyNetOff)
+check("the safety net off: a staged copy that must go still goes", isDiscard(UpdateRules.quietDecision(staged: "1.44", running: "1.44", fast: false,
+      safetyNet: false, calm)))
 
-print("13. after an install: no greeting, then healthy after 120 s awake")
+print("16. after an install: no greeting, then healthy after 120 s awake")
 do {
     let H = sandboxPaths("health test")
     write(#"{"installing":"0.2","previous":"0.1"}"#, to: H.stateFile)
     var now: CFTimeInterval = 1000
-    let u = Updater(running: "0.2", paths: H, defaults: memoryDefaults())
+    let u = makeUpdater("0.2", H)
     u.clock = { now }
     let hLogs = Lines()
     u.log = { hLogs.add($0) }
@@ -964,33 +1536,33 @@ do {
     u.tick { QuietInputs() }
     u.drain()
     check("written once", !exists(H.healthyMarker("0.2")))
-    check("the record stays for the watchdog to clean up", exists(H.stateFile))
+    check("the record stays for the watchdog", exists(H.stateFile))
 }
 do {
     let H = sandboxPaths("health other version")
     write(#"{"installing":"0.3","previous":"0.2"}"#, to: H.stateFile)
-    let u = Updater(running: "0.2", paths: H, defaults: memoryDefaults())
-    u.log = { logs.add($0) }
+    let u = makeUpdater("0.2", H)
     check("a record naming another version (rolled back, ssh): greet as usual, record deleted", !u.readLaunchRecord() && !exists(H.stateFile))
     write("garbage", to: H.stateFile)
     check("an unreadable record: deleted", !u.readLaunchRecord() && !exists(H.stateFile))
     check("no record: a normal launch", !u.readLaunchRecord())
     write(#"{"installing":"0.2","previous":"0.1"}"#, to: H.stateFile)
     write("", to: H.healthyMarker("0.2"))
-    write("<plist/>", to: H.watchdogPlist)
-    check("proven, but its watchdog may not have seen it yet: a normal launch, the marker and record LEFT for the watchdog",
-          !u.readLaunchRecord() && exists(H.stateFile) && exists(H.healthyMarker("0.2")))
-    // ...and the watchdog (a fresh one, as its plist starts it at login) still finds the marker
-    let W = watchdogSetup("health relaunch then watchdog", installed: "0.2")
-    write("", to: W.healthyMarker("0.2"))
-    let uw = Updater(running: "0.2", paths: W, defaults: memoryDefaults())
-    uw.log = { logs.add($0) }
+    write("x 300 - -\n", to: H.watchProgress)
+    registerJob(H)
+    check("within the 24 h, a launch of the healthy version (after a crash, a pkill, a reboot): a normal launch, and the record, the marker and watch-progress all LEFT for the watchdog",
+          !u.readLaunchRecord() && exists(H.stateFile) && exists(H.healthyMarker("0.2")) && exists(H.watchProgress))
+    // ...and the watchdog (resumed at login by RunAtLoad) carries on with its crash-loop watch
+    let (W, wid) = watchdogSetup("health relaunch then watchdog", installed: "0.2", healthy: true)
+    progress(W, wid, awake: 3600)
+    let uw = makeUpdater("0.2", W)
     _ = uw.readLaunchRecord()
-    let r = runWatchdog(W)
-    check("... so a watchdog that starts after that launch sees it: success, no rollback", r.calls == [selfBootout]
-          && UpdateRules.bundleVersion(W.installedApp) == "0.2" && !exists(W.stateFile) && !exists(W.healthyMarker("0.2")), "\(r.calls)")
+    let r = runWatchdog(W, env: ["WATCHDOG_WATCH_SECONDS": "3660"], agent: [neverExited])
+    check("... so the watchdog resumes where it was after that launch, and disarms at the end", r.calls == Array(repeating: agentPrint, count: 3)
+          && r.output.contains("resuming") && UpdateRules.bundleVersion(W.installedApp) == "0.2" && disarmed(W), "\(r.calls) \(r.output)")
     try? fm.removeItem(at: H.watchdogPlist)
-    check("proven and no watchdog left: a normal launch, both cleaned", !u.readLaunchRecord() && !exists(H.stateFile) && !exists(H.healthyMarker("0.2")))
+    check("proven and no watchdog job left at all: a normal launch, all three cleaned", !u.readLaunchRecord() && !exists(H.stateFile)
+          && !exists(H.healthyMarker("0.2")) && !exists(H.watchProgress))
     var answer: Bool?
     u.start(checks: false) { answer = $0 }
     check("start() answers false on a normal launch", spin(until: { answer != nil }, timeout: 0.4) && answer == false && !u.healthPending)
@@ -1002,7 +1574,7 @@ do {
     let d = memoryDefaults()
     d.set(true, forKey: Updater.Key.failHealthOnce)
     var now: CFTimeInterval = 1000
-    let u = Updater(running: "0.2", paths: H, defaults: d)
+    let u = makeUpdater("0.2", H, d)
     u.clock = { now }
     let hLogs = Lines()
     u.log = { hLogs.add($0) }
@@ -1020,9 +1592,8 @@ do {
     let H = sandboxPaths("health test run")
     write(#"{"installing":"0.2","previous":"0.1"}"#, to: H.stateFile)
     var now: CFTimeInterval = 50
-    let u = Updater(running: "0.2", paths: H, defaults: memoryDefaults())
+    let u = makeUpdater("0.2", H)
     u.clock = { now }
-    u.log = { logs.add($0) }
     u.startHealthOnly()
     check("a test run of the version just installed: health pending too", spin(until: { u.healthPending }))
     now = 171
@@ -1031,23 +1602,32 @@ do {
     check("... it writes healthy-0.2 after 120 s awake (no rollback of a good version Ahmad is testing)", exists(H.healthyMarker("0.2")) && exists(H.stateFile))
     let O = sandboxPaths("health test run other")
     write(#"{"installing":"0.3","previous":"0.2"}"#, to: O.stateFile)
-    let o = Updater(running: "0.2", paths: O, defaults: memoryDefaults())
-    o.log = { logs.add($0) }
+    let o = makeUpdater("0.2", O)
     o.startHealthOnly()
     o.drain()
     _ = spin(until: { false }, timeout: 0.1)
     check("a test run of another version: nothing pending, the record never deleted", !o.healthPending && exists(O.stateFile))
 }
-
-print("14. the main-thread path: staged at launch, confirmed by a check, fast mode, tick -> install -> restart")
-func confirmingFetch(_ v: String, tar: Int) -> (URLRequest, Int, URL?, TimeInterval) -> FetchResult {
-    { req, _, _, _ in
-        req.url?.path.hasSuffix("/latest") == true
-            ? FetchResult(status: 200, data: releaseJSON(tag: "v\(v)", assets: [(tar, "LoulouBar-v\(v).tar.gz", 1000, "uploaded"),
-                                                                                (tar + 1, "LoulouBar-v\(v).tar.gz.sha256", 89, "uploaded")]))
-            : FetchResult(status: 404, error: "HTTP 404")
-    }
+do {
+    // her login agent at launch registers the job (Ahmad's deploy of this version), and never again after that
+    let H = sandboxPaths("launch registers")
+    let launchd = FakeLaunchd(H, loaded: false)
+    let u = makeUpdater("0.1", H, launchd: launchd)
+    u.uid = 501
+    var answer: Bool?
+    u.start(checks: false) { answer = $0 }
+    check("the first launch of this version (even with --no-update) registers the job: plist written, bootstrapped",
+          spin(until: { u.safetyNetOn }) && answer != nil && launchd.count("bootstrap") == 1 && (try? Data(contentsOf: H.watchdogPlist)) == UpdateRules.watchdogPlist(H))
+    let before = fileState(H.watchdogPlist)
+    let u2 = makeUpdater("0.1", H, launchd: launchd)
+    u2.uid = 501
+    u2.start(checks: false) { _ in }
+    u2.drain()
+    check("every launch after it: one launchctl print, the plist untouched", spin(until: { u2.safetyNetOn }) && launchd.count("bootstrap") == 1
+          && launchd.calls.last == ["print", watchdogJob] && fileState(H.watchdogPlist) == before)
 }
+
+print("17. the main-thread path: staged at launch, confirmed by a check, fast mode, tick -> install -> restart")
 do {
     let T = sandboxPaths("tick test")
     makeApp(in: T.appsDir, version: "0.1", signing: .ahmad)
@@ -1056,10 +1636,9 @@ do {
     let td = memoryDefaults()
     td.set(true, forKey: Updater.Key.fastOnce)
     var now: CFTimeInterval = 50
-    let u = Updater(running: "0.1", paths: T, defaults: td)
+    let u = makeUpdater("0.1", T, td)
     u.clock = { now }
     u.uid = 501
-    u.launchctl = fakeLaunchctl(T)
     u.fetch = confirmingFetch("0.2", tar: 13)
     let tLogs = Lines()
     u.log = { tLogs.add($0) }
@@ -1092,7 +1671,7 @@ do {
     write("\(fakeToken)\n", to: T.tokenFile, mode: 0o600)
     let td = memoryDefaults()
     td.set(true, forKey: Updater.Key.fastOnce)
-    let u = Updater(running: "0.1", paths: T, defaults: td)
+    let u = makeUpdater("0.1", T, td)
     u.fetch = { _, _, _, _ in FetchResult(status: 404, error: "HTTP 404") }
     let fLogs = Lines()
     u.log = { fLogs.add($0) }
@@ -1109,9 +1688,8 @@ do {
     let td = memoryDefaults()
     td.set(true, forKey: Updater.Key.paused)            // paused when the agent launched
     var now: CFTimeInterval = 50
-    let u = Updater(running: "0.1", paths: T, defaults: td)
+    let u = makeUpdater("0.1", T, td)
     u.clock = { now }
-    u.launchctl = fakeLaunchctl(T)
     var asked = 0
     let confirm = confirmingFetch("0.2", tar: 13)
     u.fetch = { asked += 1; return confirm($0, $1, $2, $3) }
@@ -1147,10 +1725,10 @@ do {
     write("\(fakeToken)\n", to: T.tokenFile, mode: 0o600)
     let td = memoryDefaults()
     var now: CFTimeInterval = 50
-    let u = Updater(running: "0.1", paths: T, defaults: td)
+    let launchd = FakeLaunchd(T)
+    let u = makeUpdater("0.1", T, td, launchd: launchd)
     u.clock = { now }
-    var boots = 0, swaps = 0
-    u.launchctl = fakeLaunchctl(T) { a in if a.first == "bootstrap" { boots += 1 } }
+    var swaps = 0
     u.swapItems = { _, _ in swaps += 1; return false }       // e.g. App Management says no, every time
     u.fetch = confirmingFetch("0.2", tar: 13)
     let gLogs = Lines()
@@ -1169,25 +1747,27 @@ do {
         u.drain()
         now += 3600
     }
-    check("a swap that always fails: three attempts an hour apart, counted", swaps == 3 && boots == 3
+    check("a swap that always fails: three attempts an hour apart, counted", swaps == 3 && launchd.count("kickstart") == 3
           && td.object(forKey: Updater.Key.installFailures) as? String == "0.2:3", "swaps \(swaps), \(td.object(forKey: Updater.Key.installFailures) ?? "nil")")
     for _ in 0..<3 {
         u.tick { QuietInputs(secondsSinceBarTouch: 700, hidIdle: 400) }
         u.drain()
         now += 3600
     }
-    check("then it gives up on that version: no more attempts (no more background items), said once",
-          swaps == 3 && boots == 3 && !restarted && gLogs.count({ $0.contains("failed to install 3 times") }) == 1)
+    check("then it gives up on that version: no more attempts, said once",
+          swaps == 3 && launchd.count("kickstart") == 3 && !restarted && gLogs.count({ $0.contains("failed to install 3 times") }) == 1)
     check("... the staged copy kept, the app in Applications untouched", UpdateRules.bundleVersion(T.stagedApp) == "0.2"
           && UpdateRules.bundleVersion(T.installedApp) == "0.1")
+    check("... and the job registered once at launch, never again (no bootstrap per install)", launchd.count("bootstrap") == 1)
 }
+check("the log never holds the token or a URL (all sections)", logs.all.allSatisfy { !$0.contains(fakeToken) && !$0.contains("http") && !$0.contains("github.com") })
 
 if let tarPath = ProcessInfo.processInfo.environment["UPDATER_VERIFY_TARBALL"],
    let version = ProcessInfo.processInfo.environment["UPDATER_VERIFY_VERSION"] {
-    print("15. a real release tarball, through the app's own pipeline")
+    print("18. a real release tarball, through the app's own pipeline")
     let tar = URL(fileURLWithPath: tarPath)
     let V = sandboxPaths("real release")
-    let u = Updater(running: "0.1", paths: V, defaults: memoryDefaults())
+    let u = makeUpdater("0.1", V)
     u.log = { _ in }
     let f = u.stage(tarball: tar, checksum: URL(fileURLWithPath: tarPath + ".sha256"), version: version)
     check("\(tar.lastPathComponent): checksum, gzip under the cap, shape, Ahmad's signature, Info.plist v\(version)", f == nil, f?.why ?? "")

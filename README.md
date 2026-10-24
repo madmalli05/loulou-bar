@@ -381,7 +381,10 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
 Her Mac updates itself from this repo's GitHub Releases, so finished releases reach her in Beirut without ssh
 (Tailscale is for tests and debugging). Only her login agent checks and installs (launchd sets
 XPC_SERVICE_NAME=ca.loulou.touchbar); a test run started with `open -n -a ... --args ...` never does. A test run of a
-version that was just installed does prove it healthy, though (see Health).
+version that was just installed does prove it healthy, though (see Health). Every new version is watched for 24 h of
+awake time by a separate launchd job, the watchdog, which puts the previous version back if it does not prove itself
+in its first 10 minutes or crash-loops after that. That job is registered once, while the laptop is still with Ahmad
+(see "The update safety net"), so macOS never shows Layal a Background Items notice when an update goes in.
 
   - **When**: 2 min after launch, every 3 h, and after a wake if the last check was over 30 min ago. All network,
     file, unpacking, signature and launchctl work is on a private queue; never the main thread.
@@ -406,31 +409,76 @@ version that was just installed does prove it healthy, though (see Health).
     dropped at the next check; a 404 (no release at all) drops it too. A copy staged before a restart waits for a check.
   - **Install, at a quiet moment**: nothing running (greeting, disco, moment, full-bar game, Mug Run run, mode switch,
     pomodoro), no camera on, Touch Bar untouched for 10 min, nobody at the Mac for 5 min (or the display asleep), on
-    the charger or above 20%. Then: verify the staged copy again, write `state.json`, start the watchdog (its own
-    launchd job, `~/Library/LaunchAgents/ca.loulou.touchbar.update-watchdog.plist`) and wait until it is actually
-    running (it touches `update/watchdog-up-<ver>`; launchd can accept a job it never runs), swap the new app into
+    the charger or above 20%, and the watchdog's job loaded (see the safety net). Then: verify the staged copy again,
+    write `state.json` (the new version, the previous one and an id for this install: all the watchdog reads), write
+    the watchdog's script (`update/watchdog.sh`: always the installing version's code, never the new version's), restart
+    the watchdog (`launchctl kickstart -k gui/<uid>/ca.loulou.touchbar.update-watchdog`; a watch of an earlier install
+    ends there) and wait until it is actually running (it touches `update/watchdog-up-<ver>` within 15 s; launchd can
+    accept a job it never runs: no swap without it), swap the new app into
     `/Applications/LoulouBar.app` atomically (renamex_np RENAME_SWAP: the app is never missing, even on a power cut),
     keep the old one in `update/previous/` (the backup before it is only deleted once the new backup is in place), log
     `update: installed v<ver>, restarting` and exit; launchd starts the new one. A version that fails to install 3
     times (an hour apart) is left alone until a newer release (`update.installFailures`).
-  - **The watchdog in Login Items**: each install adds that plist, so macOS may show Layal "Background Items Added".
-    Its program is /bin/bash; the plist names LoulouBar (`AssociatedBundleIdentifiers`) so Login Items can show it
-    under LoulouBar. Tell her to leave it on: switched off, the watchdog never starts, so nothing is installed (and
-    after 3 tries the version is left alone).
+  - **The update safety net (one permanent login item)**: the watchdog is one launchd job,
+    `~/Library/LaunchAgents/ca.loulou.touchbar.update-watchdog.plist`, byte for byte the same for every version: no
+    per-install arguments (it reads `update/state.json`), RunAtLoad (a watch resumes after a reboot), not KeepAlive,
+    its program /bin/bash on `update/watchdog.sh`, its output in `update/watchdog.log`, and LoulouBar named in
+    `AssociatedBundleIdentifiers` so Login Items shows it under LoulouBar. At every launch her login agent makes sure of
+    it (off the main thread): it writes the plist only if it is missing or its bytes differ (an identical one is never
+    rewritten: that could bring the notice back) and bootstraps the job only if `launchctl print` says it is not loaded.
+    At every login it runs once and, with nothing to watch, exits at once.
+    What Layal sees, once: when the job is first registered, macOS shows a "Background Items Added" notification naming
+    LoulouBar, and System Settings > General > Login Items & Extensions lists it under LoulouBar. That happens when
+    Ahmad deploys this version, while the laptop is still with him, and never again with an update. Tell her it is
+    LoulouBar's and to leave it on. Switched off, it cannot be loaded: the app logs
+    `update: the update safety net is off (Login Items?), updates are paused` once, keeps checking and downloading,
+    installs nothing (no failed attempts counted) and never touches her running app; switched back on, the next check
+    says `the update safety net is back on` and updates resume. If launchd instead keeps listing it but never starts
+    it, nothing goes in either: the install's 15 s handshake fails (that does count as a failed attempt, 3 at most).
   - **Health**: the new version skips the launch greeting (her bar should not greet her out of nowhere), and after
     120 s of awake time with a working main thread writes `update/healthy-<ver>` (`update: v<ver> healthy`). Any run
     of that version does it, a test run with `open -n` included, so testing the new version by hand in the first
     10 minutes does not get it rolled back.
-  - **Rollback (automatic)**: the watchdog checks every 5 s for 120 checks (~10 min awake; sleep does not count). No
-    healthy marker by then: it checks the kept previous app first (`codesign --verify --deep --strict` and its
-    version; a damaged copy is never swapped in), unloads the agent, kills LoulouBar (SIGKILL if a hung main thread
-    ignored the SIGTERM), swaps the previous app back, `codesign --verify`s it, adds the bad version to
-    `update.badVersions` (never installed again), restarts ControlStrip (the killed version never released its Control
-    Strip item, as in rollback.sh), appends `update: v<ver> not healthy after 10 min awake, rolled back to v<prev>` to
-    the app log and loads the agent again. It leaves everything alone if the installed app changes under it (an ssh
-    deploy, even a rebuild of the same version), or if the login agent is not loaded when it decides (someone
-    testing by hand). It removes itself when done. Not covered: a version that passes its first 2 minutes and
-    crashes later (say when a moment fires at 22:30) is not rolled back automatically: use rollback.sh.
+  - **How long a new version is watched: 24 h of awake time after the install** (sleep does not count: the watchdog
+    counts its own naps, which stop while the Mac sleeps). First 10 min awake: it looks for the healthy marker every
+    5 s; none by then means a rollback. After that, until 24 h awake: one `launchctl print gui/<uid>/ca.loulou.touchbar`
+    every 30 s and nothing else (its `runs = N` and its `last exit code = ...` or `last terminating signal = ...`).
+  - **What counts as a crash loop**: 5 or more abnormal exits of her login agent within 10 min of awake time. Abnormal:
+    killed by a signal other than SIGTERM or SIGKILL (a crash: segmentation fault, abort, a Swift trap) or a non-zero
+    exit code; KeepAlive restarts a crashing app every ~10 s, so each look sees the new starts since the last one and
+    counts them all when the last exit was a crash. Never counted: exit 0 (the SIGTERM handler, its own restart for an
+    update), SIGTERM or SIGKILL (pkill, the deploy scripts, launchctl unload), the agent not loaded or loaded again
+    (its run count starts over), and anything in launchctl print's output it cannot read (said once in watchdog.log):
+    a false alarm would blacklist a good version for good.
+  - **A reboot or a logout in the middle**: the watchdog saves its progress (awake seconds, crash times, which install
+    and which copy of the app) to `update/watch-progress` every minute, and RunAtLoad resumes it at the next login. A
+    reboot within the first 10 min gives the new version its 10 min again (it needs 120 s of running to prove itself).
+    At the end of the 24 h it disarms: `state.json`, `watch-progress` and the marker go; `update/previous/` stays as
+    the one manual backup. A newer install during the 24 h simply replaces `state.json` and restarts the watchdog for
+    the newer version. The app never deletes those files while a watch may need them.
+  - **Rollback (automatic)**: no healthy marker in time, or a crash loop: it checks the kept previous app first
+    (`codesign --verify --deep --strict` and its version; a damaged copy is never swapped in), then, right before it
+    stops anything, looks once more that the installed app is still exactly the copy it is watching and `state.json`
+    still names this install (an ssh deploy landing in those seconds, or a newer install: it stands down without
+    touching anything). Then it unloads the agent, kills LoulouBar (SIGKILL if a hung main thread ignored the SIGTERM),
+    swaps the previous app back, `codesign --verify`s it, adds the bad version to `update.badVersions` (never installed
+    again), restarts ControlStrip (the killed version never released its Control Strip item, as in rollback.sh),
+    appends `update: v<ver> not healthy after 10 min awake, rolled back to v<prev>` or `update: v<ver> crash-looped
+    after it was healthy (5 crashes within 10 min awake), rolled back to v<prev>` to the app log, loads the agent again
+    and disarms. It leaves everything alone if the installed app changes under it (an ssh deploy, even a rebuild of the
+    same version), or if the login agent is not loaded when it decides (someone testing by hand). Not covered: a
+    version that crashes only after its 24 h, or less often than 5 times in 10 min, is not rolled back
+    automatically: use rollback.sh.
+
+Register the safety net (once, Ahmad, while the laptop is still with you): deploy this version over ssh the usual way.
+Its first launch as her login agent writes the watchdog's plist and loads the job, and macOS shows "Background Items
+Added" once: be there, or tell her it is LoulouBar's and to leave it on. Then check it is loaded:
+
+    launchctl print gui/$(id -u)/ca.loulou.touchbar.update-watchdog | grep -E '^\s(state|runs|last exit code) ='
+        # loaded: "state = not running", "runs = 1" (or more), "last exit code = 0" (it ran at load, found nothing
+        # to watch). "Could not find service" (exit 113) means not loaded: look in Login Items, then pkill -x LoulouBar.
+    grep 'safety net' ~/Library/Logs/LoulouBar.log
+        # "update: the update safety net: its plist written, its launchd job loaded (...)" once; never "is off"
 
 Install the token (once, Ahmad, while her Mac is reachable). Create a **fine-grained** personal access token on
 GitHub: Repository access "Only select repositories" -> `madmalli05/loulou-bar`; Repository permissions -> Contents:
@@ -471,13 +519,17 @@ On her Mac (over Tailscale):
     defaults delete ca.loulou.touchbar update.installFailures      # try a version that failed to install again
     grep ' update: ' ~/Library/Logs/LoulouBar.log                  # what the updater did
     cat ~/Library/Application\ Support/LoulouBar/update/watchdog.log   # what the watchdog did
+    cat ~/Library/Application\ Support/LoulouBar/update/state.json     # what it is watching (no file: nothing)
+    launchctl print gui/$(id -u)/ca.loulou.touchbar.update-watchdog | grep -E '^\s(state|runs|last exit code) ='
     bash ~/Documents/loulou/rollback.sh 1.44                       # manual rollback still works (pause first, or
                                                                    # the next check reinstalls the latest)
 
-Manual work in the 10 minutes after an install: a test run of the new version proves it healthy, and the watchdog
-stands down if the agent is unloaded when it decides. To be sure, stand it down first:
+Manual work in the 24 h after an install: a test run of the new version proves it healthy; unloading the agent,
+pkill and the deploy scripts never count as crashes; and the watchdog stands down if the app is replaced or the agent
+is unloaded when it decides. To be sure, stand the watch down first (it stops at its next look, within 30 s; leave
+the job itself alone: the app would only register it again at its next launch):
 
-    launchctl bootout gui/$(id -u)/ca.loulou.touchbar.update-watchdog; rm -f ~/Library/LaunchAgents/ca.loulou.touchbar.update-watchdog.plist
+    rm -f ~/Library/Application\ Support/LoulouBar/update/state.json
 
 Test the rollback on her Mac once, before relying on it (it has only run against shims): publish a throwaway release
 (say v1.45.1 of the same code), then over Tailscale
@@ -489,10 +541,13 @@ Test the rollback on her Mac once, before relying on it (it has only run against
 It installs within a minute, never reports healthy, and ~10 min later the watchdog puts the previous version back
 (`rolled back to v...` in the app log; the bar and its Control Strip working). Then
 `defaults delete ca.loulou.touchbar update.badVersions` and publish the next real release above the throwaway one.
+The crash-loop half has run against launchctl print's real layout (checked on Ahmad's Mac) but only through shims.
 
 `--no-update` in the agent's arguments also turns checks off. The health check of a just-installed version runs
-even when paused, so a pause never makes the watchdog roll back a good version.
+even when paused, so a pause never makes the watchdog roll back a good version, and the safety net is made sure of
+at every launch either way (a watch may be running).
 
 ## Uninstall
+It unloads the login agent first, then boots out and removes the update watchdog's job, then the app and its data.
     bash ~/Documents/loulou/uninstall-touchbar.sh          # dry run
     bash ~/Documents/loulou/uninstall-touchbar.sh --yes    # actually remove

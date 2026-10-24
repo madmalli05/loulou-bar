@@ -22,6 +22,37 @@ rm_path() {
   else rm -rf "$1" && echo "    removed: $1"; fi
 }
 
+# LoulouBar also installs a login agent -- remove it first so it cannot respawn
+LB_PLIST="$HOME/Library/LaunchAgents/ca.loulou.touchbar.plist"
+if [ -e "$LB_PLIST" ]; then
+  echo "== LoulouBar login agent"
+  if [ $DRY -eq 1 ]; then
+    echo "    would unload and remove: $LB_PLIST"
+  else
+    launchctl unload "$LB_PLIST" 2>/dev/null || true
+    rm -f "$LB_PLIST" && echo "    removed: $LB_PLIST"
+    pkill -f LoulouBar 2>/dev/null || true
+  fi
+  echo
+fi
+
+# ...then its update watchdog (a permanent login item of its own, src/Updater.swift), so it cannot start again at
+# the next login. After the agent: a LoulouBar that KeepAlive started again would register the watchdog again.
+WD_LABEL="ca.loulou.touchbar.update-watchdog"
+WD_PLIST="$HOME/Library/LaunchAgents/$WD_LABEL.plist"
+if [ -e "$WD_PLIST" ] || launchctl print "gui/$(id -u)/$WD_LABEL" >/dev/null 2>&1; then
+  echo "== LoulouBar update watchdog"
+  if [ $DRY -eq 1 ]; then
+    echo "    would boot out: gui/$(id -u)/$WD_LABEL"
+    [ -e "$WD_PLIST" ] && echo "    would remove: $WD_PLIST"
+  else
+    launchctl bootout "gui/$(id -u)/$WD_LABEL" 2>/dev/null || true
+    echo "    booted out: gui/$(id -u)/$WD_LABEL"
+    if [ -e "$WD_PLIST" ]; then rm -f "$WD_PLIST" && echo "    removed: $WD_PLIST"; fi
+  fi
+  echo
+fi
+
 echo "$APPS" | while IFS=: read -r APP BID; do
   [ -z "$APP" ] && continue
   FOUND=0
@@ -54,19 +85,6 @@ echo "$APPS" | while IFS=: read -r APP BID; do
        tccutil reset ScreenCapture "$BID" 2>/dev/null
        echo "    permissions revoked"; fi
 done
-
-# LoulouBar also installs a login agent -- remove it first so it cannot respawn
-LB_PLIST="$HOME/Library/LaunchAgents/ca.loulou.touchbar.plist"
-if [ -e "$LB_PLIST" ]; then
-  echo "== LoulouBar login agent"
-  if [ $DRY -eq 1 ]; then
-    echo "    would unload and remove: $LB_PLIST"
-  else
-    launchctl unload "$LB_PLIST" 2>/dev/null || true
-    rm -f "$LB_PLIST" && echo "    removed: $LB_PLIST"
-    pkill -f LoulouBar 2>/dev/null || true
-  fi
-fi
 
 echo
 echo "== restoring stock Touch Bar behaviour"
