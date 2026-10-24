@@ -206,6 +206,12 @@ let kAmbulance = !CommandLine.arguments.contains("--no-ambulance")
 /// is ignored).
 let kFamily = !CommandLine.arguments.contains("--no-family")
 
+/// Self-updates from GitHub Releases (Updater.swift): her login agent (never a test run started with `open -n`) checks
+/// 2 min after launch, every 3 h and after a wake, and installs a verified release at a quiet moment; a watchdog puts
+/// the previous version back if the new one is not healthy. `--no-update` turns the checks off, and so does
+/// `defaults write ca.loulou.touchbar updatesPaused -bool YES`.
+let kUpdate = !CommandLine.arguments.contains("--no-update")
+
 /// --probe-touches: every 15 s for 3 minutes, log what each way of hearing touches on the Touch Bar has heard
 /// (BarTouchWatch: hid, mt, idle). Moments must never take the bar while anyone is touching it.
 let kProbeTouches = CommandLine.arguments.contains("--probe-touches")
@@ -365,6 +371,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     private var codeBlueArmed = true
     /// A camera on means a call: no moment then. A stored property (CoreMediaIO holds its listeners unretained).
     private let callCamera = CameraWatch()
+    /// Self-updates (Updater.swift): her login agent only, nil in a test run.
+    private var updater: Updater?
     /// The easter egg (--disco): the last taps on the mug (within 2 s), each with what it wore just before.
     private var mugTaps: [(t: CFTimeInterval, before: MugOutfit)] = []
     private var discoView: DiscoView?
@@ -542,7 +550,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in self?.keys.simulateTyping(wpm: w, seconds: 30) }
             }
         }
-        greet()
+        if Updater.isLoginAgent(), let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
+           UpdateRules.components(v) != nil {
+            let u = Updater(running: v)
+            u.onRestart = { [weak self] in self?.teardown(); exit(0) }      // like SIGTERM: the Control Strip slot first
+            updater = u
+            // state.json is read off the main thread: the greeting waits for it (milliseconds), because a launch right
+            // after a background update restarts her bar without one
+            u.start(checks: kUpdate && !UserDefaults.standard.bool(forKey: Updater.Key.paused)) { [weak self] justInstalled in
+                if !justInstalled { self?.greet() }
+            }
+        } else {
+            greet()
+        }
 
         tick = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             self?.onTick()
@@ -2207,6 +2227,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         updateDoctor()
         if doctorPill == nil { trayButton.title = pillGlyph() }      // the doctor draws herself
         if isPresented { refresh() }
+        updater?.tick { quietInputs() }                    // reads the inputs only while an update is staged
         // NO periodic Control Strip re-claim. v1.2 re-asserted the slot every
         // 5s to win it back from Apple's Now Playing widget -- and won, which
         // broke Safari's media-aware Touch Bar: with a video playing it was
@@ -2214,6 +2235,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         // slide back in 0-5s after opening the bar. Now Playing gets the slot
         // while media plays; we re-claim only on our own close and on wake.
         // Never fight Apple's own Control Strip items for space.
+    }
+
+    /// What a self-update needs to know before it restarts her bar (UpdateRules.quietDecision decides).
+    private func quietInputs() -> QuietInputs {
+        let p = PowerMonitor.read()
+        return QuietInputs(busy: updateBlocker(), cameraOn: callCamera.cameraOn,
+                           secondsSinceBarTouch: barTouches.secondsSinceTouch(), hidIdle: BarTouchWatch.hidIdle(),
+                           displayAsleep: displayAsleep || CGDisplayIsAsleep(CGMainDisplayID()) != 0,
+                           onAC: p.onAC, batteryPercent: p.percent)
+    }
+
+    /// Something running that a self-update must never cut short (nil: nothing is).
+    private func updateBlocker() -> String? {
+        if showingGreeting { return "the greeting" }
+        if showingDisco { return "the disco" }
+        if showingMoment != nil { return "a moment" }
+        if fullGame != nil { return "a game on the whole bar" }
+        if gameView?.engine.phase == .running { return "a Mug Run" }
+        if kTransition && transitionView.isPlaying { return "a mode switch" }
+        if pomo.isRunning { return "a focus session" }
+        return nil
     }
 
     private func refresh() {

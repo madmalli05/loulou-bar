@@ -377,6 +377,72 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     (25s focus, 10s break). Restore with pkill -x LoulouBar and launchctl load.
     A reboot also restores normal mode, because the agent's plist is unchanged.
 
+## Self-updates (src/Updater.swift)
+Her Mac updates itself from this repo's GitHub Releases, so finished releases reach her in Beirut without ssh
+(Tailscale is for tests and debugging). Only her login agent does it (launchd sets XPC_SERVICE_NAME=ca.loulou.touchbar);
+a test run started with `open -n -a ... --args ...` never checks or installs anything.
+
+  - **When**: 2 min after launch, every 3 h, and after a wake if the last check was over 30 min ago. All network,
+    file, signature and launchctl work is on a private queue; never the main thread.
+  - **Check**: `GET /repos/madmalli05/loulou-bar/releases/latest` (drafts and prereleases never come back from it).
+    The tag must be `vX.Y[.Z[.W]]` and newer than what runs, and not in `update.badVersions`. The release needs
+    exactly `LoulouBar-v<ver>.tar.gz` (50 MB max) and `LoulouBar-v<ver>.tar.gz.sha256`. Both are downloaded into
+    `~/Library/Application Support/LoulouBar/update/`; the token goes only to api.github.com, never to the storage host
+    GitHub redirects to.
+  - **Verify**: SHA-256; tar gives exactly one real `LoulouBar.app`; its signature satisfies
+    `identifier "ca.loulou.touchbar" and certificate root = H"4d6cdd...638d"` (Ahmad's identity, build.sh); its sealed
+    Info.plist says ca.loulou.touchbar at exactly that version (an old build relabeled as new fails). A copy goes to
+    `~/Documents/loulou/releases/` so rollback.sh keeps working. Log: `update: v<ver> downloaded and verified`.
+  - **Install, at a quiet moment**: nothing running (greeting, disco, moment, full-bar game, Mug Run run, mode switch,
+    pomodoro), no camera on, Touch Bar untouched for 10 min, nobody at the Mac for 5 min (or the display asleep), on
+    the charger or above 20%. Then: verify the staged copy again, write `state.json`, start the watchdog (its own
+    launchd job, `~/Library/LaunchAgents/ca.loulou.touchbar.update-watchdog.plist`), swap the new app into
+    `/Applications/LoulouBar.app` atomically (renamex_np RENAME_SWAP: the app is never missing, even on a power cut),
+    keep the old one in `update/previous/`, log `update: installed v<ver>, restarting` and exit; launchd starts the new one.
+  - **Health**: the new version skips the launch greeting (her bar should not greet her out of nowhere), and after
+    120 s of awake time with a working main thread writes `update/healthy-<ver>` (`update: v<ver> healthy`).
+  - **Rollback (automatic)**: the watchdog checks every 5 s for 120 checks (~10 min awake; sleep does not count). No
+    healthy marker by then: it unloads the agent, swaps the previous app back, `codesign --verify`s it, adds the bad
+    version to `update.badVersions` (never installed again), appends
+    `update: v<ver> not healthy after 10 min awake, rolled back to v<prev>` to the app log and loads the agent again. If
+    the installed version changes under it (an ssh deploy) it leaves everything alone. It removes itself when done.
+
+Install the token (once, Ahmad, while her Mac is reachable). Create a **fine-grained** personal access token on
+GitHub: Repository access "Only select repositories" -> `madmalli05/loulou-bar`; Repository permissions -> Contents:
+**Read-only** (Metadata read-only comes with it); nothing else. Then run this, paste the token, press Enter, then Ctrl-D:
+
+    ssh layalmalli@Layals-MacBook-Pro.local 'umask 077; mkdir -p "$HOME/Library/Application Support/LoulouBar"; cat > "$HOME/Library/Application Support/LoulouBar/github-token"'
+
+The app refuses a token file that is missing, not hers, a symlink, or readable by anyone else (mode must be 600 or
+400), says so once in the log, and does not check. The token is never logged and never put in a URL. When it
+expires, install a new one the same way (the log says `GitHub refused the token`).
+
+Publish (on Ahmad's Mac, canonical checkout, branch main, clean tree, VERSION already bumped and committed):
+
+    bash tools/release.sh 1.45 "What's new, in a line"              # builds, verifies, tags v1.45, publishes
+    bash tools/release.sh 1.45 "..." --dry-run                      # everything but the tag and the release
+    bash tools/release.sh 1.45.1 "try this first" --prerelease      # a prerelease: never reaches her Mac
+
+It refuses a version not greater than the latest tag, a VERSION file that disagrees, a dirty tree, another branch,
+and a build not signed by Ahmad's identity (build.sh's ad-hoc fallback on another Mac). Outputs
+`LoulouBar-v<ver>.tar.gz` and `.sha256` in the repo root (git-ignored). A release goes out within ~3 h of her Mac being
+awake, at the next quiet moment.
+
+On her Mac (over Tailscale):
+
+    defaults write ca.loulou.touchbar updatesPaused -bool YES      # stop checks and installs (YES -> NO to resume)
+    defaults write ca.loulou.touchbar update.fastOnce -bool YES    # test hook, one shot: at the next launch, check
+                                                                   # after 15 s and install as soon as nothing runs
+    pkill -x LoulouBar                                             # restart the app (KeepAlive starts it again)
+    defaults delete ca.loulou.touchbar update.badVersions          # forget versions the watchdog rolled back
+    grep ' update: ' ~/Library/Logs/LoulouBar.log                  # what the updater did
+    cat ~/Library/Application\ Support/LoulouBar/update/watchdog.log   # what the watchdog did
+    bash ~/Documents/loulou/rollback.sh 1.44                       # manual rollback still works (pause first, or
+                                                                   # the next check reinstalls the latest)
+
+`--no-update` in the agent's arguments also turns checks off. The health check of a just-installed version runs
+even when paused, so a pause never makes the watchdog roll back a good version.
+
 ## Uninstall
     bash ~/Documents/loulou/uninstall-touchbar.sh          # dry run
     bash ~/Documents/loulou/uninstall-touchbar.sh --yes    # actually remove
