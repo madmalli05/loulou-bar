@@ -1,8 +1,8 @@
 import Cocoa
 
 // ===========================================================================
-// THE FAMILY HOUSE, LIVE: a cut-away dollhouse across the whole bar. The Lebanese apartment, room by room (Loulou's
-// room, Yasso's room, Baba & Mama's room, the kitchen, the dining room, the living room, the balcony over the sea),
+// THE FAMILY HOUSE, LIVE: a cut-away dollhouse across the whole bar. The Lebanese apartment, room by room (Loulou &
+// Yasso's shared room, Baba & Mama's room, the kitchen, the dining room, the living room, the balcony over the sea),
 // then BABA'S GARDEN (a real plot of soil past the balcony's railing, OUTSIDE the building itself: no ceiling, no
 // walls, just the open sky, a low fence at its gate - raised beds, a trellis of climbing beans, a potting bench, a
 // wheelbarrow, a hose, a compost corner; no trees), then a little stretch of sea and sky with the plane going back
@@ -14,9 +14,11 @@ import Cocoa
 //           the evening news at eight, TV with Mama, bed at eleven
 //   MAMA    makes the coffee, waters her plants, cooks (the day's dish), chops parsley, washes up, talks on the phone
 //           (with Ahmad, from the balcony, when he is free in Montreal: the signal goes over the sea), lunch, TV
-//   LOULOU  at the hospital on weekday daytimes (her room empty, her white coat gone from its hook), otherwise studying
-//           at her desk with her books and coffee (the desk lamp alone after eleven), a stretch, her phone, bed at 00:30
-//   YASSO   on her phone, brushing her curls at the mirror, dancing, selfies, helping Mama, bed at one (fairy lights)
+//   LOULOU  at the hospital on weekday daytimes (her white coat gone from its hook; their room then just Yasso's),
+//           otherwise studying at her desk with her books and coffee (the desk lamp alone after eleven, independent
+//           of Yasso's own light), a stretch, her phone, bed at 00:30
+//   YASSO   on her phone, brushing her curls at the mirror, dancing, selfies, helping Mama, bed at one (her fairy
+//           lights, independent of Loulou's desk lamp) - she shares the room with Loulou, not a room of her own
 //   AHMAD   at his desk, at the gym (the slot becomes the gym), dinner, his phone, asleep when it is night in Montreal
 //
 // Lights come on at night where someone is awake and go off one by one as they go to bed; everyone sleeps in pajamas.
@@ -36,14 +38,14 @@ import Cocoa
 // MARK: - Rooms and the things in them
 
 enum HouseRoom: String, CaseIterable {
-    case loulou, yasso, parents, kitchen, dining, living, balcony, garden, ahmad
+    /// Loulou and Yasso's shared bedroom (they always have shared one): one room, not two.
+    case loulou, parents, kitchen, dining, living, balcony, garden, ahmad
     /// Ahmad's slot while he is at the gym.
     case gym
 
     var title: String {
         switch self {
-        case .loulou:  return "Loulou's room"
-        case .yasso:   return "Yasso's room"
+        case .loulou:  return "Loulou & Yasso's room"
         case .parents: return "Baba & Mama's room"
         case .kitchen: return "The kitchen"
         case .dining:  return "The dining room"
@@ -188,22 +190,24 @@ struct HousePlan {
 
     static let standard = HousePlan(
         beirut: [
-            HouseRoomPlan(room: .loulou, width: 108,
-                          walls: HouseWalls(top: rgb(0.88, 0.83, 0.98), bottom: rgb(0.78, 0.71, 0.93), pattern: .dots),
+            // Loulou and Yasso's shared bedroom: one real room, not two - her desk, books, skeleton and corkboard
+            // on the left with her bed's head to the left wall; Yasso's vanity, fairy lights, speaker and posters
+            // on the right with her bed's head to the right wall, both beds' feet toward the middle of the room.
+            // A real shared bedroom is more efficient with space than two private ones (108 + 100 before), so this
+            // is nowhere near their sum - about the scale of the kitchen or Baba & Mama's room, just a bit roomier
+            // for the two zones and two beds.
+            HouseRoomPlan(room: .loulou, width: 155,
+                          walls: HouseWalls(top: rgb(0.90, 0.82, 0.94), bottom: rgb(0.80, 0.70, 0.88), pattern: .dots),
                           floor: .wood,
-                          pieces: [HousePiece(thing: .corkboard, at: 0.17), HousePiece(thing: .window, at: 0.45),
-                                   HousePiece(thing: .coatHook, at: 0.56), HousePiece(thing: .door, at: 0.67),
-                                   HousePiece(thing: .shelf, at: 0.855), HousePiece(thing: .ceilingLight, at: 0.45),
-                                   HousePiece(thing: .desk, at: 0.17), HousePiece(thing: .skeleton, at: 0.33),
-                                   HousePiece(thing: .bed, at: 0.855)]),
-            HouseRoomPlan(room: .yasso, width: 100,
-                          walls: HouseWalls(top: rgb(1.0, 0.85, 0.80), bottom: rgb(0.98, 0.74, 0.70), pattern: .stripes),
-                          floor: .wood,
-                          pieces: [HousePiece(thing: .poster, at: 0.09, id: 0), HousePiece(thing: .window, at: 0.47),
-                                   HousePiece(thing: .door, at: 0.63), HousePiece(thing: .poster, at: 0.77, id: 1),
-                                   HousePiece(thing: .fairyLights, at: 0.5), HousePiece(thing: .bed, at: 0.18, flip: true),
-                                   HousePiece(thing: .speaker, at: 0.42), HousePiece(thing: .vanity, at: 0.86),
-                                   HousePiece(thing: .plant, at: 0.97)]),
+                          pieces: [HousePiece(thing: .bed, at: 0.116, flip: true, id: 0),
+                                   HousePiece(thing: .shelf, at: 0.194),
+                                   HousePiece(thing: .corkboard, at: 0.355), HousePiece(thing: .desk, at: 0.355),
+                                   HousePiece(thing: .skeleton, at: 0.452), HousePiece(thing: .window, at: 0.465),
+                                   HousePiece(thing: .coatHook, at: 0.516), HousePiece(thing: .door, at: 0.594),
+                                   HousePiece(thing: .ceilingLight, at: 0.484), HousePiece(thing: .fairyLights, at: 0.5),
+                                   HousePiece(thing: .vanity, at: 0.632), HousePiece(thing: .poster, at: 0.697, id: 0),
+                                   HousePiece(thing: .speaker, at: 0.710), HousePiece(thing: .poster, at: 0.923, id: 1),
+                                   HousePiece(thing: .plant, at: 0.948), HousePiece(thing: .bed, at: 0.884, id: 1)]),
             HouseRoomPlan(room: .parents, width: 112,
                           walls: HouseWalls(top: rgb(0.97, 0.90, 0.78), bottom: rgb(0.90, 0.80, 0.66), pattern: .damask),
                           floor: .wood,
@@ -399,14 +403,16 @@ enum HouseAct: String, CaseIterable {
 
 /// Where in a room someone is.
 enum HouseSpot: Hashable {
-    case bed(Int)           // lying in the room's bed: 0 the front sleeper (or the only one), 1 behind (the double bed)
-    case bedEdge            // sitting on the foot of the bed
+    case bed(Int)           // lying in bed: 0 the front sleeper (or the only one) - in the shared room, each sister's own bed
+    case bedEdge(Int)       // sitting on the foot of a bed (same numbering as `bed`)
     case desk
     case sofa(Int), sofaLie, armchair
     case table(Int), tableEnd
     case stove, counter, sink, counter2
     case chair(Int), plants, garden, railing
     case vanity, mirror, middle, weights
+    case stretch            // Loulou's study-break spot, by her window
+    case danceSpot          // Yasso's dancing/selfie spot, between her bed and her vanity
 }
 
 /// One stretch of time doing one thing.
@@ -611,7 +617,7 @@ enum HouseSchedule {
             case .baba: return (.parents, .bed(0))
             case .mama: return (.parents, .bed(1))
             case .loulou: return (.loulou, .bed(0))
-            case .yasso: return (.yasso, .bed(0))
+            case .yasso: return (.loulou, .bed(1))     // her own bed, in their shared room
             case .ahmad: return (.ahmad, .bed(0))
             }
         case .newspaper, .news: return (.living, .sofa(0))
@@ -636,18 +642,18 @@ enum HouseSchedule {
         case .garden: return (.garden, .garden)
         case .phone: return (.living, .middle)
         case .serve: return (.dining, .tableEnd)
-        case .call: return m == .ahmad ? (.ahmad, .bedEdge) : (.balcony, .railing)
+        case .call: return m == .ahmad ? (.ahmad, .bedEdge(0)) : (.balcony, .railing)
         case .study: return (.loulou, .desk)
-        case .stretch: return (.loulou, .middle)
+        case .stretch: return (.loulou, .stretch)
         case .getReady: return (.loulou, .mirror)
         case .scroll:
             switch m {
-            case .loulou: return (.loulou, .bedEdge)
-            case .ahmad: return (.ahmad, .bedEdge)
-            default: return (.yasso, .bedEdge)
+            case .loulou: return (.loulou, .bedEdge(0))
+            case .ahmad: return (.ahmad, .bedEdge(0))
+            default: return (.loulou, .bedEdge(1))      // Yasso, on her own bed, in their shared room
             }
-        case .brush: return (.yasso, .vanity)
-        case .dance, .selfie: return (.yasso, .middle)
+        case .brush: return (.loulou, .vanity)
+        case .dance, .selfie: return (.loulou, .danceSpot)
         case .desk, .dinner, .morningCoffee: return (.ahmad, .desk)
         case .gym: return (.gym, .weights)
         }
@@ -736,7 +742,9 @@ struct HouseState {
     }
 
     /// Lights: on where someone is awake once it gets dark; after eleven Loulou studies by her desk lamp, Ahmad works by
-    /// his, Yasso has only her fairy lights; off where everyone sleeps (one by one at bedtime).
+    /// his; off where everyone sleeps (one by one at bedtime). In the shared room, Yasso has only her fairy lights once
+    /// it is late for her too - the overhead stays on as long as EITHER sister awake there still needs it, and only
+    /// goes off (down to just a personal lamp) once every awake sister there is in her own quiet hours.
     func lighting(_ room: HouseRoom) -> HouseLight {
         let awake = people(in: room).filter { act($0) != .asleep }
         guard !awake.isEmpty else { return .off }
@@ -744,9 +752,12 @@ struct HouseState {
         let m = HouseSchedule.local(date, zone).minute
         let late = m >= 23 * 60 || m < 5 * 60
         switch room {
-        case .loulou where late && act(.loulou) == .study: return .lamp
+        case .loulou:
+            let loulouQuiet = late && act(.loulou) == .study                  // she only dims to her own desk lamp while actually studying, late
+            let yassoQuiet = m >= 23 * 60 + 30 || m < 5 * 60                   // her own fairy-lights hour
+            let needsCeiling = awake.contains { $0 == .loulou ? !loulouQuiet : !yassoQuiet }
+            return needsCeiling ? .on : .lamp
         case .ahmad where late && (act(.ahmad) == .desk || act(.ahmad) == .scroll): return .lamp
-        case .yasso where m >= 23 * 60 + 30 || m < 5 * 60: return .lamp
         default: return .on
         }
     }
@@ -900,14 +911,22 @@ enum HouseArt {
         var s = HouseStand(x: r.midX, feet: F, facing: 1, seated: false, lying: false, room: room)
         switch spot {
         case .bed(let i):
-            guard let b = L.piece(.bed, in: room) ?? L.piece(.doubleBed, in: room) else { break }
-            let headRight = !b.piece.flip
-            s.facing = headRight ? 1 : -1
-            s.x = headRight ? b.minX + 2.4 : b.maxX - 2.4
-            s.feet = mattressY - (i == 1 ? 1.9 : 0)
-            s.lying = true
-        case .bedEdge:
-            guard let b = L.piece(.bed, in: room) else { break }
+            if room == .loulou, let b = L.piece(.bed, in: room, id: i) {
+                // the shared room: two separate beds, `i` picks which one (0 Loulou's, 1 Yasso's)
+                let headRight = !b.piece.flip
+                s.facing = headRight ? 1 : -1
+                s.x = headRight ? b.minX + 2.4 : b.maxX - 2.4
+                s.feet = mattressY
+                s.lying = true
+            } else if let b = L.piece(.bed, in: room) ?? L.piece(.doubleBed, in: room) {
+                let headRight = !b.piece.flip
+                s.facing = headRight ? 1 : -1
+                s.x = headRight ? b.minX + 2.4 : b.maxX - 2.4
+                s.feet = mattressY - (i == 1 ? 1.9 : 0)
+                s.lying = true
+            }
+        case .bedEdge(let i):
+            guard let b = L.piece(.bed, in: room, id: i) else { break }
             let headRight = !b.piece.flip
             s.x = headRight ? b.minX + 9.5 : b.maxX - 9.5
             s.seated = true
@@ -965,12 +984,12 @@ enum HouseArt {
                 if let so = L.piece(.sofa, in: room) { s.x = so.maxX - 5; s.facing = -1 }
             case .dining:
                 if let t = L.piece(.diningTable, in: room) { s.x = t.x + 6; s.facing = -1 }
-            case .yasso:
-                if let b = L.piece(.bed, in: room), let v = L.piece(.vanity, in: room) { s.x = (b.maxX + v.minX) / 2 + 2 }
-            case .loulou:
-                if let w = L.piece(.window, in: room) { s.x = w.x - 1; s.facing = -1 }
             default: break
             }
+        case .stretch:
+            if let w = L.piece(.window, in: room) { s.x = w.x - 1; s.facing = -1 }
+        case .danceSpot:
+            if let b = L.piece(.bed, in: room, id: 1), let v = L.piece(.vanity, in: room) { s.x = (b.maxX + v.minX) / 2 + 2 }
         case .weights:
             s.x = r.minX + r.width * 0.5; s.facing = -1
         }
@@ -1494,13 +1513,20 @@ extension HouseArt {
 
 extension HouseArt {
 
-    /// A room's bed colours: the duvet, its shade, the headboard.
-    static func bedColors(_ room: HouseRoom) -> (NSColor, NSColor, NSColor, NSColor) {
-        switch room {
+    /// Whose bed `id` is in the shared room (nil elsewhere: there, it is just the one room's bed).
+    static func bedOwner(_ room: HouseRoom, _ id: Int) -> FamilyMember? {
+        guard room == .loulou else { return nil }
+        return id == 0 ? .loulou : .yasso
+    }
+
+    /// A bed's colours: the duvet, its shade, the headboard - each sister's own, in the shared room.
+    static func bedColors(_ room: HouseRoom, _ id: Int) -> (NSColor, NSColor, NSColor, NSColor) {
+        switch bedOwner(room, id) {
         case .loulou:  return (rgb(0.72, 0.62, 0.96), rgb(0.55, 0.45, 0.86), rgb(0.97, 0.95, 0.99), rgb(0.84, 0.80, 0.92))
         case .yasso:   return (rgb(1.0, 0.72, 0.36), rgb(0.92, 0.55, 0.24), rgb(1.0, 0.66, 0.74), rgb(0.90, 0.48, 0.60))
-        case .ahmad:   return (rgb(0.34, 0.42, 0.58), rgb(0.24, 0.30, 0.44), rgb(0.42, 0.30, 0.22), rgb(0.30, 0.20, 0.14))
-        default:       return (rgb(0.78, 0.26, 0.32), rgb(0.60, 0.16, 0.24), walnut, walnutDark)
+        default:
+            if room == .ahmad { return (rgb(0.34, 0.42, 0.58), rgb(0.24, 0.30, 0.44), rgb(0.42, 0.30, 0.22), rgb(0.30, 0.20, 0.14)) }
+            return (rgb(0.78, 0.26, 0.32), rgb(0.60, 0.16, 0.24), walnut, walnutDark)
         }
     }
 
@@ -1531,7 +1557,10 @@ extension HouseArt {
         case (.dresser, .back): drawDresser(p, on: on)
         case (.plates, .back): drawPlates(p)
         case (.desk, _): drawDesk(p, room, s, layer)
-        case (.vanity, .back): drawVanity(p, on: on)
+        case (.vanity, .back):
+            // in the shared room's own-lamp hours, her vanity bulbs follow Yasso's own light, not Loulou's desk lamp
+            let vanityOn = (room == .loulou && lit == .lamp) ? (n > 0.25 && s.act(.yasso) != .asleep && s.act(.yasso) != .away) : on
+            drawVanity(p, on: vanityOn)
         case (.skeleton, .back): drawSkeleton(p)
         case (.plant, .back): drawPlant(p)
         case (.smallPlant, .back): drawSmallPlant(p)
@@ -1645,17 +1674,19 @@ extension HouseArt {
         rgb(1, 1, 1, 0.92).setFill()
         NSRect(x: gl.midX - 0.3, y: gl.minY, width: 0.6, height: gl.height).fill()
         NSRect(x: gl.minX, y: gl.minY + gl.height * 0.42, width: gl.width, height: 0.5).fill()
-        let curtain: NSColor? = {
+        // the shared room's two curtain panels are each sister's own colour (lavender on Loulou's side, pink on
+        // Yasso's); every other room's two panels match
+        let curtains: (NSColor, NSColor)? = {
             switch room {
-            case .loulou: return rgb(0.80, 0.70, 1.0)
-            case .yasso: return rgb(1.0, 0.62, 0.72)
-            case .parents: return rgb(0.98, 0.90, 0.72)
-            case .ahmad: return rgb(0.85, 0.87, 0.90)
+            case .loulou: return (rgb(0.80, 0.70, 1.0), rgb(1.0, 0.62, 0.72))
+            case .parents: return (rgb(0.98, 0.90, 0.72), rgb(0.98, 0.90, 0.72))
+            case .ahmad: return (rgb(0.85, 0.87, 0.90), rgb(0.85, 0.87, 0.90))
             default: return nil
             }
         }()
-        if let c = curtain {
+        if let (leftC, rightC) = curtains {
             for side in [CGFloat(-1), 1] {
+                let c = side < 0 ? leftC : rightC
                 let x0 = side < 0 ? gl.minX - 1.4 : gl.maxX + 1.4
                 let cur = NSBezierPath()
                 cur.move(to: P(x0, gl.minY - 1.6))
@@ -1751,8 +1782,7 @@ extension HouseArt {
         let (a, b): (NSColor, NSColor) = {
             switch room {
             case .dining: return (walnut, walnutDark)
-            case .loulou: return (rgb(0.96, 0.94, 0.99), rgb(0.84, 0.80, 0.92))
-            case .yasso: return (rgb(1.0, 0.95, 0.93), rgb(0.94, 0.82, 0.80))
+            case .loulou: return (rgb(0.97, 0.93, 0.96), rgb(0.88, 0.78, 0.86))
             case .gym: return (rgb(0.30, 0.34, 0.40), rgb(0.22, 0.24, 0.30))
             case .ahmad: return (rgb(0.96, 0.96, 0.97), rgb(0.84, 0.85, 0.88))
             default: return (wood, woodDark)
@@ -1766,8 +1796,8 @@ extension HouseArt {
             let q = box(pr.minX, pr.minY, pr.width, pr.height, 0.4); q.lineWidth = 0.35; q.stroke()
         }
         solid(dot(P(r.maxX - 1.3, r.minY + 9.0), 0.55), gold, goldDark, line: 0.25)
-        if room == .yasso {
-            // a heart on her door
+        if room == .loulou {
+            // a heart on the girls' door
             rgb(1.0, 0.45, 0.62).setFill(); MascotArt.heartPath(center: P(r.midX, r.minY + 4.4), size: 2.4).fill()
         }
     }
@@ -2042,7 +2072,8 @@ extension HouseArt {
     static func drawBed(_ p: PlacedPiece, _ room: HouseRoom, _ s: HouseState, _ layer: Layer) {
         let double = p.thing == .doubleBed
         let headRight = !p.piece.flip
-        let (duvet, duvetDark, head, headDark) = bedColors(room)
+        let owner = bedOwner(room, p.piece.id)
+        let (duvet, duvetDark, head, headDark) = bedColors(room, p.piece.id)
         let headX = headRight ? p.maxX - 2.6 : p.minX, footX = headRight ? p.minX : p.maxX - 1.8
         let yM = mattressY
         if layer == .front {
@@ -2050,7 +2081,9 @@ extension HouseArt {
             solid(box(footX, F - 7.0, 1.8, 7.0, 0.7), head, headDark, line: 0.4)
             return
         }
-        let sleepers = s.people(in: room).filter { s.act($0) == .asleep }
+        // in the shared room, each bed is made or occupied by its OWN sister alone; elsewhere (the parents' one
+        // double bed), either of them lying down is enough to show it occupied
+        let occupied = owner != nil ? s.act(owner!) == .asleep : s.people(in: room).contains { s.act($0) == .asleep }
         // the headboard
         let hb = double ? 15.4 : 13.0
         let board = NSBezierPath(roundedRect: NSRect(x: headX, y: F - hb, width: 2.6, height: hb), xRadius: 1.2, yRadius: 1.2)
@@ -2073,7 +2106,7 @@ extension HouseArt {
         let px = headRight ? headX - 4.4 : headX + 2.6 + 4.4
         if double { solid(box(px - 3.6, yM - 4.2, 7.2, 2.8, 1.3), rgb(0.98, 0.96, 0.92), rgb(0.88, 0.86, 0.82), line: 0.4) }
         solid(box(px - 3.6, yM - 2.4, 7.2, 2.8, 1.3), .white, rgb(0.90, 0.91, 0.96), line: 0.4)
-        if sleepers.isEmpty {
+        if !occupied {
             // made: the duvet folded back at the pillow, a cushion
             let dx0 = headRight ? x0 - 0.4 : px + 3.2, dx1 = headRight ? px - 3.2 : x1 + 0.4
             let d = box(dx0, yM - 2.6, dx1 - dx0, 4.6, 1.6)
@@ -2081,7 +2114,7 @@ extension HouseArt {
             let fold = box(headRight ? dx1 - 2.4 : dx0, yM - 2.6, 2.4, 4.6, 1.0)
             solid(fold, .white, rgb(0.88, 0.90, 0.96), line: 0.35)
             rgb(1, 1, 1, 0.22).setFill()
-            switch room {
+            switch owner {
             case .loulou:
                 for x in stride(from: dx0 + 2, to: dx1 - 3, by: 3.2) { MascotArt.heartPath(center: P(x, yM - 0.3), size: 1.1).fill() }
             case .yasso:
@@ -2089,10 +2122,10 @@ extension HouseArt {
             default:
                 NSRect(x: dx0 + 0.6, y: yM - 1.6, width: dx1 - dx0 - 3.2, height: 0.4).fill()
             }
-            if room == .loulou || room == .yasso {
+            if let owner {
                 // a soft toy on the pillow
                 let tx = px + (headRight ? -1.6 : 1.6)
-                let bear = room == .loulou ? rgb(0.84, 0.62, 0.44) : rgb(1.0, 0.80, 0.86)
+                let bear = owner == .loulou ? rgb(0.84, 0.62, 0.44) : rgb(1.0, 0.80, 0.86)
                 solid(dot(P(tx, yM - 3.6), 1.3), bear, line: 0.3)
                 for ex in [CGFloat(-0.9), 0.9] { solid(dot(P(tx + ex, yM - 4.7), 0.5), bear, line: 0.25) }
                 ink.setFill(); dot(P(tx - 0.4, yM - 3.8), 0.14).fill(); dot(P(tx + 0.4, yM - 3.8), 0.14).fill()
@@ -2979,23 +3012,29 @@ extension HouseArt {
                 }
                 for p in pieces where p.thing == .floorLamp { glow(at: P(p.x, F - 20), radius: 16, alpha: 0.28 * n) }
                 for p in pieces where p.thing == .nightstand { glow(at: P(p.x, F - 10.5), radius: 10, alpha: 0.24 * n) }
-                if room == .yasso { for (b, col) in fairyBulbs(r) { glow(at: b, radius: 3.2, alpha: 0.5 * n, color: col) } }
+                // Yasso's fairy lights glow decoratively whenever she is awake under the overhead, same as before
+                if room == .loulou, s.act(.yasso) != .asleep, s.act(.yasso) != .away {
+                    for (b, col) in fairyBulbs(r) { glow(at: b, radius: 3.2, alpha: 0.5 * n, color: col) }
+                }
             case .lamp:
                 fill(rect, veil.withAlphaComponent(0.50 * n))
                 switch room {
                 case .loulou:
-                    if let d = L.piece(.desk, in: room) {
+                    // the shared room: each sister's own lamp, independently - whichever of them is actually awake
+                    if s.act(.loulou) == .study, let d = L.piece(.desk, in: room) {
                         let c = P(d.minX + 6.4, tableY - 9)
                         clear(at: c, radius: 26, strength: 0.95 * n); glow(at: c, radius: 22, alpha: 0.30 * n)
+                    }
+                    if s.act(.yasso) != .asleep && s.act(.yasso) != .away {
+                        for (b, col) in fairyBulbs(r) { clear(at: b, radius: 9, strength: 0.6 * n); glow(at: b, radius: 4, alpha: 0.6 * n, color: col) }
+                        if let v = L.piece(.vanity, in: room) { clear(at: P(v.x, F - 15.4), radius: 14, strength: 0.7 * n); glow(at: P(v.x, F - 15.4), radius: 10, alpha: 0.3 * n) }
                     }
                 case .ahmad:
                     if let d = L.piece(.desk, in: room) {
                         let c = P(d.x, tableY - 8)
                         clear(at: c, radius: 22, strength: 0.85 * n); glow(at: c, radius: 18, alpha: 0.22 * n, color: rgb(0.70, 0.82, 1.0))
                     }
-                default:
-                    for (b, col) in fairyBulbs(r) { clear(at: b, radius: 9, strength: 0.6 * n); glow(at: b, radius: 4, alpha: 0.6 * n, color: col) }
-                    if let v = L.piece(.vanity, in: room) { clear(at: P(v.x, F - 15.4), radius: 14, strength: 0.7 * n); glow(at: P(v.x, F - 15.4), radius: 10, alpha: 0.3 * n) }
+                default: break
                 }
             }
         }
@@ -3165,7 +3204,8 @@ extension HouseArt {
                 g.restoreGState()
             }
         }
-        if let r = L.rooms[.yasso], s.lighting(.yasso) != .off, nb > 0.3 {
+        // Yasso's own fairy lights twinkle whenever she herself is awake (independent of Loulou's desk lamp)
+        if let r = L.rooms[.loulou], s.act(.yasso) != .asleep, s.act(.yasso) != .away, s.lighting(.loulou) != .off, nb > 0.3 {
             for (i, (b, col)) in fairyBulbs(r).enumerated() {
                 let tw = CGFloat(0.55 + 0.45 * sin(t * (1.6 + Double(i % 3) * 0.7) + Double(i)))
                 col.withAlphaComponent(0.9 * tw).setFill(); oval(b, 0.55, 0.7).fill()
@@ -3191,7 +3231,7 @@ extension HouseArt {
                 let c = P(d.x, tableY - 9)
                 g.drawRadialGradient(cgGradient([rgb(0.6, 0.8, 1.0, 0.25 * n), rgb(0.6, 0.8, 1.0, 0)]), startCenter: c, startRadius: 0, endCenter: c, endRadius: 9, options: [])
             case .dance:
-                if let sp = L.piece(.speaker, in: .yasso) {
+                if let sp = L.piece(.speaker, in: .loulou) {
                     let beat = CGFloat(abs(sin(t * .pi * 2)))
                     rgb(1, 0.6, 0.85, 0.5 * beat).setStroke()
                     let ring = dot(P(sp.x, F - 2.0), 1.6 + beat * 1.2); ring.lineWidth = 0.4; ring.stroke()
@@ -3269,7 +3309,8 @@ extension HouseArt {
         switch f.act {
         case .asleep, .nap:
             draw(.sleep)
-            let (c, d, _, _) = f.act == .nap ? (rgb(0.98, 0.80, 0.46), rgb(0.88, 0.62, 0.30), cream, cream) : bedColors(f.room)
+            let bedID: Int = { if case .bed(let i) = f.spot { return i }; return 0 }()
+            let (c, d, _, _) = f.act == .nap ? (rgb(0.98, 0.80, 0.46), rgb(0.88, 0.62, 0.30), cream, cream) : bedColors(f.room, bedID)
             FamilyArt.drawBlanket(over: m, feet: feet, t: t, facing: fc, scale: k, color: c, shade: d)
 
         case .newspaper:

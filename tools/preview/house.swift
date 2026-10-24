@@ -154,8 +154,8 @@ do {
 print("\nthe plan (data) and the layout at every width:")
 do {
     let plan = HousePlan.standard
-    check("rooms in order: Loulou, Yasso, Baba & Mama, kitchen, dining, living, balcony | sea | Ahmad (Montreal); the garden is its own plan, not one of the Beirut rooms",
-          plan.beirut.map(\.room) == [.loulou, .yasso, .parents, .kitchen, .dining, .living, .balcony] && plan.montreal.room == .ahmad && plan.garden.room == .garden)
+    check("rooms in order: Loulou & Yasso's shared room, Baba & Mama, kitchen, dining, living, balcony | sea | Ahmad (Montreal); the garden is its own plan, not one of the Beirut rooms",
+          plan.beirut.map(\.room) == [.loulou, .parents, .kitchen, .dining, .living, .balcony] && plan.montreal.room == .ahmad && plan.garden.room == .garden)
     let bigThings: [HouseThing] = [.bed, .doubleBed, .desk, .wardrobe, .sofa, .armchair, .tv, .diningTable, .fridge, .counter, .stove, .sink, .vanity,
                                     .balconyChair, .lemonTree, .flowerPots, .laundry, .gardenBed, .herbBed, .trellis, .wheelbarrow, .pottingBench, .wateringCan, .hose, .compostBin, .gardenFence]
     for w in [960, 544, 572, 1000 - 28] as [CGFloat] {
@@ -178,8 +178,12 @@ do {
     }
     let L = plan.layout(width: 960)
     check("each bedroom, the dining room (the hall) and Ahmad's room have a door; the kitchen, living room and balcony open into them",
-          [HouseRoom.loulou, .yasso, .parents, .dining, .ahmad, .gym].allSatisfy { L.piece(.door, in: $0) != nil }
+          [HouseRoom.loulou, .parents, .dining, .ahmad, .gym].allSatisfy { L.piece(.door, in: $0) != nil }
           && HouseArt.doorway(.kitchen, L).room == .dining && HouseArt.doorway(.balcony, L).room == .dining)
+    // Loulou and Yasso's shared room: one real room, two beds, each sister's own
+    check("Loulou and Yasso's shared room has both their beds, her desk and her vanity, with no two big pieces overlapping",
+          L.piece(.bed, in: .loulou, id: 0) != nil && L.piece(.bed, in: .loulou, id: 1) != nil
+          && L.piece(.desk, in: .loulou) != nil && L.piece(.vanity, in: .loulou) != nil)
     // the garden: a real dedicated room, big enough for a proper plot, right after the balcony, no walls/ceiling of
     // its own (outside the building - see `beirutEnd`), open to the balcony (no door-fade walk between them)
     if let bal = L.rooms[.balcony], let gar = L.rooms[.garden] {
@@ -270,8 +274,10 @@ do {
     func hhmm(_ m: Int) -> String { String(format: "%02d:%02d", (m / 60) % 24, m % 60) }
     let offs = lastLit.filter { $0.value < 3 * 1440 + 119 }.sorted { $0.value < $1.value }
     let sameMinute = zip(offs, offs.dropFirst()).contains { $0.1.value == $0.0.value }
+    // Loulou and Yasso's shared room now counts as one room going dark (once BOTH of them are asleep), not two - so
+    // with the living room that is only 2 distinct rooms to watch go dark here, down from 3 before the merge
     check("Wednesday night 22:00-02:00: the lights go off one by one (each room at its own minute), all dark by 02:00",
-          litAt22 >= 2 && litAt02 == 0 && !sameMinute && offs.count >= 3,
+          litAt22 >= 2 && litAt02 == 0 && !sameMinute && offs.count >= 2,
           "(\(litAt22) lit at 22:00; off: " + offs.map { "\($0.key.rawValue) \(hhmm($0.value + 1 - 3 * 1440 + 1440))" }.joined(separator: ", ") + ")")
     check("no walk takes longer than 15 s (a brisker pace across the house)", walksLong == 0, String(format: "(longest %.1f s: %@)", longestWalk, longestWho))
     check("no empty captions", captionsEmpty == 0)
@@ -303,8 +309,15 @@ do {
     let gym = HouseState(date: montrealTime(2026, 10, 21, 18, 0))
     check("Montreal 18:00 on a weekday: Ahmad is at the gym (his slot shows the gym)", gym.act(.ahmad) == .gym && gym.montrealRoom == .gym)
     let late = HouseState(date: beirutTime(2026, 10, 21, 23, 40))
-    check("23:40: Loulou studies by her desk lamp alone, Yasso has her fairy lights, Baba and Mama asleep",
-          late.lighting(.loulou) == .lamp && late.lighting(.yasso) == .lamp && late.act(.baba) == .asleep && late.act(.mama) == .asleep && late.lighting(.parents) == .off)
+    check("23:40: their shared room is down to lamps only - Loulou still at her desk, Yasso still awake with her fairy lights, Baba and Mama asleep",
+          late.lighting(.loulou) == .lamp && late.act(.loulou) == .study && late.act(.yasso) != .asleep
+          && late.act(.baba) == .asleep && late.act(.mama) == .asleep && late.lighting(.parents) == .off)
+    // their two lamps are independent: Loulou goes to sleep before Yasso does, and the shared room stays lit (by
+    // Yasso's own fairy lights alone) rather than going dark the moment Loulou turns hers off
+    let afterLoulousBedtime = HouseState(date: beirutTime(2026, 10, 22, 0, 45))
+    check("00:45: Loulou is asleep but Yasso is still up - the shared room is still lit, by her fairy lights alone",
+          afterLoulousBedtime.act(.loulou) == .asleep && afterLoulousBedtime.act(.yasso) != .asleep
+          && afterLoulousBedtime.lighting(.loulou) == .lamp)
 }
 
 // ============================================================ 4. walking: positions in between
@@ -465,20 +478,20 @@ do {
     check("touch-down on Loulou's room lights it at once (logged once)", t.view.pressed == .room(.loulou) && t.logs.contains("house: touch-down input works"))
     t.view.touchMoved([(x: vx(.loulou) + 3, id: AnyHashable(1))])
     let h0 = t.haptics.count
-    t.view.touchMoved([(x: vx(.yasso), id: AnyHashable(1))])
     t.view.touchMoved([(x: vx(.parents), id: AnyHashable(1))])
-    check("a drag slides the light room by room, a light tick at each new room", t.view.pressed == .room(.parents) && t.haptics.count == h0 + 2)
-    t.view.touchUp([(x: vx(.parents), id: AnyHashable(1))], cancelled: false)
-    check("the lift opens the room where the finger lifted", t.view.spotlight?.what == .room(.parents) && t.view.pressed == nil)
+    t.view.touchMoved([(x: vx(.kitchen), id: AnyHashable(1))])
+    check("a drag slides the light room by room, a light tick at each new room", t.view.pressed == .room(.kitchen) && t.haptics.count == h0 + 2)
+    t.view.touchUp([(x: vx(.kitchen), id: AnyHashable(1))], cancelled: false)
+    check("the lift opens the room where the finger lifted", t.view.spotlight?.what == .room(.kitchen) && t.view.pressed == nil)
     let opened = t.view.spotlight?.at
-    t.view.release(atX: vx(.parents))
-    check("the button's release right after is the same tap: dropped (no double action)", t.view.spotlight?.what == .room(.parents) && t.view.spotlight?.at == opened && t.view.spotlight?.closing == nil)
-    t.run(1)
     t.view.release(atX: vx(.kitchen))
-    check("a release with no touch before it acts by itself (the release-only bar)", t.view.spotlight?.what == .room(.kitchen))
-    t.view.touchDown([(x: vx(.dining), id: AnyHashable(2))])
-    t.view.touchUp([(x: vx(.dining), id: AnyHashable(2))], cancelled: true)
-    check("a cancelled touch does nothing", t.view.spotlight?.what == .room(.kitchen))
+    check("the button's release right after is the same tap: dropped (no double action)", t.view.spotlight?.what == .room(.kitchen) && t.view.spotlight?.at == opened && t.view.spotlight?.closing == nil)
+    t.run(1)
+    t.view.release(atX: vx(.dining))
+    check("a release with no touch before it acts by itself (the release-only bar)", t.view.spotlight?.what == .room(.dining))
+    t.view.touchDown([(x: vx(.living), id: AnyHashable(2))])
+    t.view.touchUp([(x: vx(.living), id: AnyHashable(2))], cancelled: true)
+    check("a cancelled touch does nothing", t.view.spotlight?.what == .room(.dining))
 
     // the idle screen: any tap wakes the bar, once
     let i = Rig(width: 572, date: beirutTime(2026, 10, 22, 21, 40), idle: true); rigs.append(i); i.show()
@@ -630,7 +643,7 @@ func sheet(_ shots: [(String, FamilyHouseView)], width W: CGFloat, mag: CGFloat,
 let day: [(String, Date)] = [
     ("Wed 06:40 Beirut: Baba's coffee on the balcony at dawn (pajamas), Mama makes coffee, Loulou gets ready; Ahmad asleep (23:40 Montreal)", beirutTime(2026, 10, 21, 6, 40)),
     ("Wed 07:15: Loulou leaves for the hospital (her coat goes with her); Mama joins Baba on the balcony", beirutTime(2026, 10, 21, 7, 15, 3)),
-    ("Wed 09:00: Mama waters her plants, Baba reads; Loulou's room empty; Yasso asleep", beirutTime(2026, 10, 21, 9, 0)),
+    ("Wed 09:00: Mama waters her plants, Baba reads; Loulou at the hospital, Yasso still asleep in their room", beirutTime(2026, 10, 21, 9, 0)),
     ("Wed 11:10: Mama cooks, Baba and the news, Yasso up", beirutTime(2026, 10, 21, 11, 10)),
     ("Wed 13:55: Mama brings lunch to the table", beirutTime(2026, 10, 21, 13, 55, 3)),
     ("Wed 14:20: lunch: Baba, Mama, Yasso", beirutTime(2026, 10, 21, 14, 20)),
@@ -639,8 +652,8 @@ let day: [(String, Date)] = [
     ("Wed 18:10: dusk; Loulou home, on her phone", beirutTime(2026, 10, 21, 18, 10)),
     ("Wed 20:30: the news at eight, Loulou with them; Ahmad 13:30 Montreal", beirutTime(2026, 10, 21, 20, 30)),
     ("Wed 23:05: Baba gone to bed (his room dark), Mama still up", beirutTime(2026, 10, 21, 23, 5)),
-    ("Wed 23:40: only Loulou's desk lamp and Yasso's fairy lights; Ahmad 16:40", beirutTime(2026, 10, 21, 23, 40)),
-    ("Thu 00:45: Loulou asleep, Yasso last up", beirutTime(2026, 10, 22, 0, 45)),
+    ("Wed 23:40: in their shared room, only Loulou's desk lamp and Yasso's fairy lights, independently; Ahmad 16:40", beirutTime(2026, 10, 21, 23, 40)),
+    ("Thu 00:45: Loulou asleep, Yasso last up in their room (her fairy lights alone)", beirutTime(2026, 10, 22, 0, 45)),
     ("Thu 01:30: everyone in Beirut asleep; Ahmad 18:30 at the gym in Montreal", beirutTime(2026, 10, 22, 1, 30)),
 ]
 let more: [(String, Date)] = [
@@ -671,14 +684,14 @@ do {
     sheet(idleShots, width: 572, mag: 3, to: path("stills-572"))
     let zooms: [(String, FamilyHouseView)] = [
         ("ZOOM: the living room at 20:30", shot(beirutTime(2026, 10, 21, 20, 30), tap: .living)),
-        ("ZOOM: Loulou's room at 23:40 (desk lamp)", shot(beirutTime(2026, 10, 21, 23, 40), tap: .loulou)),
-        ("ZOOM: Loulou's room on a weekday at noon (at the hospital)", shot(beirutTime(2026, 10, 21, 12, 0), tap: .loulou)),
+        ("ZOOM: Loulou & Yasso's shared room at 23:40 (her desk lamp and Yasso's fairy lights, independently)", shot(beirutTime(2026, 10, 21, 23, 40), tap: .loulou)),
+        ("ZOOM: their shared room on a weekday at noon (Loulou at the hospital, Yasso still there)", shot(beirutTime(2026, 10, 21, 12, 0), tap: .loulou)),
         ("ZOOM: the kitchen at 11:10", shot(beirutTime(2026, 10, 21, 11, 10), tap: .kitchen)),
         ("ZOOM: the dining room at Sunday lunch", shot(beirutTime(2026, 10, 25, 14, 0), tap: .dining)),
         ("ZOOM: Ahmad in Montreal (16:40 there)", shot(beirutTime(2026, 10, 21, 23, 40), tap: .ahmad)),
         ("ZOOM: the gym", shot(montrealTime(2026, 10, 21, 18, 0), tap: .ahmad)),
         ("ZOOM: the sea (both clocks)", shot(beirutTime(2026, 10, 21, 20, 30), tapSea: true)),
-        ("ZOOM: Yasso's room at 21:00", shot(beirutTime(2026, 10, 21, 21, 0), tap: .yasso)),
+        ("ZOOM: their shared room at 21:00 (Loulou studying, Yasso on her phone on her own bed)", shot(beirutTime(2026, 10, 21, 21, 0), tap: .loulou)),
         ("ZOOM: the balcony at five", shot(beirutTime(2026, 10, 21, 17, 20), tap: .balcony)),
         ("ZOOM: Baba's garden at 07:40", shot(beirutTime(2026, 10, 21, 7, 40), tap: .garden)),
     ]
