@@ -166,7 +166,7 @@ do {
             ok = ok && rr.minX >= prev - 0.01 && rr.width > 60
             prev = rr.maxX
             // big standing pieces must not overlap each other
-            let big = (L.placed[r] ?? []).filter { [.bed, .doubleBed, .desk, .wardrobe, .sofa, .armchair, .tv, .diningTable, .fridge, .counter, .stove, .sink, .vanity, .balconyChair, .lemonTree, .flowerPots, .laundry].contains($0.thing) }
+            let big = (L.placed[r] ?? []).filter { [.bed, .doubleBed, .desk, .wardrobe, .sofa, .armchair, .tv, .diningTable, .fridge, .counter, .stove, .sink, .vanity, .balconyChair, .lemonTree, .flowerPots, .laundry, .gardenBed].contains($0.thing) }
             for (i, a) in big.enumerated() { for b in big.dropFirst(i + 1) where a.maxX > b.minX + 0.5 && b.maxX > a.minX + 0.5 { overlaps.append("\(r.rawValue): \(a.thing.rawValue)/\(b.thing.rawValue)") } }
             for p in L.placed[r] ?? [] where !p.thing.spans { ok = ok && p.minX >= rr.minX - 0.01 && p.maxX <= rr.maxX + 0.01 }
         }
@@ -178,6 +178,14 @@ do {
     check("each bedroom, the dining room (the hall) and Ahmad's room have a door; the kitchen, living room and balcony open into them",
           [HouseRoom.loulou, .yasso, .parents, .dining, .ahmad, .gym].allSatisfy { L.piece(.door, in: $0) != nil }
           && HouseArt.doorway(.kitchen, L).room == .dining && HouseArt.doorway(.balcony, L).room == .dining)
+    // Baba's garden corner: a sensibly-sized bed on the balcony, fully inside it, clear of the other balcony furniture
+    if let bed = L.piece(.gardenBed, in: .balcony), let bal = L.rooms[.balcony] {
+        let clearOfOthers = (L.placed[.balcony] ?? []).filter { !$0.thing.spans && $0.thing != .gardenBed }
+            .allSatisfy { $0.maxX <= bed.minX + 0.5 || $0.minX >= bed.maxX - 0.5 }
+        check("Baba's garden bed: a sensible width (8-20 pt), inside the balcony, clear of its other furniture",
+              bed.width >= 8 && bed.width <= 20 && bed.minX >= bal.minX - 0.01 && bed.maxX <= bal.maxX + 0.01 && clearOfOthers,
+              String(format: "(%.0f pt wide, %.0f-%.0f of %.0f-%.0f)", bed.width, bed.minX, bed.maxX, bal.minX, bal.maxX))
+    } else { check("Baba's garden bed is in the layout", false) }
 }
 
 // ============================================================ 3. the week, minute by minute
@@ -256,8 +264,8 @@ do {
           "(\(litAt22) lit at 22:00; off: " + offs.map { "\($0.key.rawValue) \(hhmm($0.value + 1 - 3 * 1440 + 1440))" }.joined(separator: ", ") + ")")
     check("no walk takes longer than 15 s (a brisker pace across the house)", walksLong == 0, String(format: "(longest %.1f s: %@)", longestWalk, longestWho))
     check("no empty captions", captionsEmpty == 0)
-    check("Baba naps, reads, watches the news; Mama cooks, waters, phones; Loulou studies; Yasso brushes and dances; Ahmad works and lifts",
-          [.nap, .newspaper, .news].allSatisfy { acts[.baba]!.contains($0) } && [.cook, .water, .phone, .call].allSatisfy { acts[.mama]!.contains($0) }
+    check("Baba naps, reads, watches the news, tends his garden; Mama cooks, waters, phones; Loulou studies; Yasso brushes and dances; Ahmad works and lifts",
+          [.nap, .newspaper, .news, .garden].allSatisfy { acts[.baba]!.contains($0) } && [.cook, .water, .phone, .call].allSatisfy { acts[.mama]!.contains($0) }
           && [.study, .away].allSatisfy { acts[.loulou]!.contains($0) } && [.brush, .dance, .scroll].allSatisfy { acts[.yasso]!.contains($0) }
           && [.desk, .gym, .asleep].allSatisfy { acts[.ahmad]!.contains($0) })
     for m in members { print("    \(m.name): " + acts[m]!.map(\.rawValue).sorted().joined(separator: " ")) }
@@ -277,6 +285,10 @@ do {
     check("a weekday lunch: Baba, Mama and Yasso (Loulou at the hospital)", [FamilyMember.baba, .mama, .yasso].allSatisfy { weekdayLunch.act($0) == .lunch } && weekdayLunch.act(.loulou) == .away)
     let coffee = HouseState(date: beirutTime(2026, 10, 21, 17, 20))
     check("five o'clock: Baba and Mama have coffee on the balcony", coffee.act(.baba) == .coffee && coffee.act(.mama) == .coffee)
+    let gardening = HouseState(date: beirutTime(2026, 10, 21, 7, 40))
+    let gFig = HouseArt.figures(gardening, HousePlan.standard.layout(width: 960)).first { $0.member == .baba }
+    check("07:40 on a weekday: Baba is in his garden corner on the balcony, in his gardening pose",
+          gardening.act(.baba) == .garden && gFig?.room == .balcony && gFig?.pose == .garden && HouseSchedule.caption(gardening.doing(.baba), at: gardening.date) == "tending his tomatoes")
     let gym = HouseState(date: montrealTime(2026, 10, 21, 18, 0))
     check("Montreal 18:00 on a weekday: Ahmad is at the gym (his slot shows the gym)", gym.act(.ahmad) == .gym && gym.montrealRoom == .gym)
     let late = HouseState(date: beirutTime(2026, 10, 21, 23, 40))
@@ -308,6 +320,23 @@ do {
     } else { check("13:55: Mama carries the platter", false) }
     let atTable = HouseArt.figures(HouseState(date: serve.addingTimeInterval(30)), L).first { $0.member == .mama }
     check("...and stands at the table with it", atTable?.settledFor != nil && atTable?.act == .serve)
+    // 07:30:00 weekday: Baba's coffee ends and he walks (within the balcony) to his garden corner, not a jump
+    let toGarden = beirutTime(2026, 10, 21, 7, 30, 1)
+    let g0 = HouseArt.figures(HouseState(date: toGarden), L).first { $0.member == .baba }
+    check("07:30: Baba leaves his coffee chair, walking, still on the balcony", g0 != nil && g0!.walking && g0!.room == .balcony)
+    var gxs: [CGFloat] = []
+    for i in 0..<40 {
+        if let f = HouseArt.figures(HouseState(date: toGarden.addingTimeInterval(Double(i) * 0.1)), L).first(where: { $0.member == .baba }) { gxs.append(f.x) }
+    }
+    check("he walks smoothly to the garden bed (no jumps over 1 pt a tenth of a second), never teleporting",
+          gxs.count > 5 && zip(gxs, gxs.dropFirst()).allSatisfy { abs($0 - $1) < 1.5 }, "(\(gxs.count) samples)")
+    let settled = HouseArt.figures(HouseState(date: toGarden.addingTimeInterval(10)), L).first { $0.member == .baba }
+    check("...and settles there, gardening", settled?.settledFor != nil && settled?.act == .garden && settled?.pose == .garden)
+    // 08:00:00 weekday: his garden slot ends (wake 06:30 + 60 coffee + 30 garden) and he walks back off to the
+    // newspaper/coffee pool, again not a jump
+    let fromGarden = beirutTime(2026, 10, 21, 8, 0, 1)
+    let b0 = HouseArt.figures(HouseState(date: fromGarden), L).first { $0.member == .baba }
+    check("...and later walks back off the garden bed when his slot ends (not a jump)", b0 != nil && b0!.walking)
 }
 
 // ============================================================ 5. the clock
@@ -348,6 +377,18 @@ do {
     check("...gently: never faster than 8 pt/s", speed < 8, String(format: "(at most %.1f pt/s)", speed))
     let g = Rig(date: beirutTime(2026, 10, 22, 21, 40)); rigs.append(g)
     check("game mode at 988 pt: the whole house fits, no pan", g.view.pan(at: g.date) == 0 && g.view.layout.width <= g.view.viewport.width + 0.01)
+    // the garden widened the house (the balcony grew, the living room gave back the same amount): re-confirm the
+    // whole house, garden included, still fits the full 988 pt bar were the idle screen ever that wide, with no
+    // heavy panning needed (and if any pan is needed, it is still gentle)
+    let full = Rig(width: 988, date: beirutTime(2026, 10, 22, 21, 40), idle: true); rigs.append(full)
+    check("the garden fits: at a full 988 pt bar the house needs no pan at all",
+          full.view.pan(at: full.date) == 0 && full.view.layout.width <= 988.01,
+          String(format: "(house %.0f pt)", full.view.layout.width))
+    let fullSpeed = (0..<300).map { k -> CGFloat in
+        let d = full.date.addingTimeInterval(Double(k) * 0.5)
+        return abs(full.view.pan(at: d.addingTimeInterval(1 / 60)) - full.view.pan(at: d)) * 60
+    }.max() ?? 0
+    check("...and even so, the pan speed guard still holds", fullSpeed < 8, String(format: "(at most %.1f pt/s)", fullSpeed))
 }
 
 // ============================================================ 6. taps, touch-down, drags

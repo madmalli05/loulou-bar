@@ -6,8 +6,9 @@ import Cocoa
 // a little stretch of sea and sky with the plane going back and forth, then AHMAD'S ROOM IN MONTREAL (red brick, a
 // radiator under the window), on Montreal time. Everybody lives in REAL TIME from the clock:
 //
-//   BABA    coffee on the balcony at dawn, the paper, the news, a book, lunch, his afternoon nap on the sofa, the
-//           evening news at eight, TV with Mama, bed at eleven
+//   BABA    coffee on the balcony at dawn, a little work in his garden corner (tomatoes on their stakes, a row of
+//           mint), the paper, the news, a book, lunch, his afternoon nap on the sofa, the evening news at eight,
+//           TV with Mama, bed at eleven
 //   MAMA    makes the coffee, waters her plants, cooks (the day's dish), chops parsley, washes up, talks on the phone
 //           (with Ahmad, from the balcony, when he is free in Montreal: the signal goes over the sea), lunch, TV
 //   LOULOU  at the hospital on weekday daytimes (her room empty, her white coat gone from its hook), otherwise studying
@@ -60,7 +61,7 @@ enum HouseThing: String {
     // standing
     case bed, doubleBed, nightstand, wardrobe, dresser, desk, vanity, skeleton, plant, smallPlant, floorLamp, speaker, radiator
     case dumbbells, sofa, armchair, tv, rug, diningTable, buffet, fridge, counter, stove, sink
-    case balconyView, balconyChair, balconyTable, flowerPots, lemonTree, laundry, railing
+    case balconyView, balconyChair, balconyTable, flowerPots, lemonTree, laundry, railing, gardenBed
     case gymRack, gymBench, gymMirror
 
     var width: CGFloat {
@@ -114,6 +115,7 @@ enum HouseThing: String {
         case .lemonTree: return 10
         case .laundry: return 14
         case .railing: return 1              // the whole room
+        case .gardenBed: return 12
         case .gymRack: return 26
         case .gymBench: return 18
         case .gymMirror: return 54
@@ -203,7 +205,7 @@ struct HousePlan {
                           pieces: [HousePiece(thing: .clock, at: 0.06), HousePiece(thing: .plates, at: 0.215),
                                    HousePiece(thing: .seaPainting, at: 0.64), HousePiece(thing: .door, at: 0.885),
                                    HousePiece(thing: .chandelier, at: 0.42), HousePiece(thing: .diningTable, at: 0.42)]),
-            HouseRoomPlan(room: .living, width: 128,
+            HouseRoomPlan(room: .living, width: 112,
                           walls: HouseWalls(top: rgb(0.99, 0.86, 0.72), bottom: rgb(0.95, 0.76, 0.62), pattern: .panels),
                           floor: .cementTiles,
                           pieces: [HousePiece(thing: .rug, at: 0.56), HousePiece(thing: .painting, at: 0.12),
@@ -211,14 +213,14 @@ struct HousePlan {
                                    HousePiece(thing: .tv, at: 0.12), HousePiece(thing: .floorLamp, at: 0.29),
                                    HousePiece(thing: .sofa, at: 0.56), HousePiece(thing: .armchair, at: 0.86),
                                    HousePiece(thing: .plant, at: 0.965)]),
-            HouseRoomPlan(room: .balcony, width: 84,
+            HouseRoomPlan(room: .balcony, width: 100,
                           walls: HouseWalls(top: rgb(0.5, 0.7, 0.9), bottom: rgb(0.6, 0.8, 0.95), pattern: .plain),
                           floor: .terracotta,
                           pieces: [HousePiece(thing: .balconyView, at: 0.5), HousePiece(thing: .awning, at: 0.5),
-                                   HousePiece(thing: .laundry, at: 0.12), HousePiece(thing: .balconyChair, at: 0.33),
-                                   HousePiece(thing: .balconyChair, at: 0.61, flip: true, id: 1), HousePiece(thing: .lemonTree, at: 0.74),
-                                   HousePiece(thing: .flowerPots, at: 0.90), HousePiece(thing: .balconyTable, at: 0.47),
-                                   HousePiece(thing: .railing, at: 0.5)]),
+                                   HousePiece(thing: .laundry, at: 0.101), HousePiece(thing: .balconyChair, at: 0.277),
+                                   HousePiece(thing: .balconyChair, at: 0.512, flip: true, id: 1), HousePiece(thing: .lemonTree, at: 0.622),
+                                   HousePiece(thing: .flowerPots, at: 0.756), HousePiece(thing: .balconyTable, at: 0.395),
+                                   HousePiece(thing: .gardenBed, at: 0.916), HousePiece(thing: .railing, at: 0.5)]),
         ],
         sea: 46,
         montreal: HouseRoomPlan(room: .ahmad, width: 108,
@@ -341,7 +343,7 @@ struct HouseLayout {
 enum HouseAct: String, CaseIterable {
     case asleep, away
     case newspaper, news, nap, coffee, lunch, tv, book
-    case makeCoffee, cook, chop, dishes, water, phone, serve, call
+    case makeCoffee, cook, chop, dishes, water, phone, serve, call, garden
     case study, stretch, getReady, scroll
     case brush, dance, selfie, help
     case desk, gym, dinner, morningCoffee
@@ -355,7 +357,7 @@ enum HouseSpot: Hashable {
     case sofa(Int), sofaLie, armchair
     case table(Int), tableEnd
     case stove, counter, sink, counter2
-    case chair(Int), plants, railing
+    case chair(Int), plants, garden, railing
     case vanity, mirror, middle, weights
 }
 
@@ -416,14 +418,16 @@ enum HouseSchedule {
         switch (m, day) {
         case (.baba, .sunday):
             return [Routine(0, h(7, 30), .asleep), Routine(h(7, 30), h(9), .coffee, pj: true),
-                    Routine(h(9), h(13, 30), every: 30, [(.newspaper, 2), (.book, 2), (.coffee, 1), (.news, 1)]),
+                    Routine(h(9), h(9, 30), .garden),
+                    Routine(h(9, 30), h(13, 30), every: 30, [(.newspaper, 2), (.book, 2), (.coffee, 1), (.news, 1)]),
                     Routine(h(13, 30), h(15), .lunch), Routine(h(15), h(16, 30), .nap), Routine(h(16, 30), h(17, 15), .coffee),
                     Routine(h(17, 15), h(21), every: 30, [(.tv, 2), (.newspaper, 1), (.news, 1)]),
                     Routine(h(21), h(23), .tv), Routine(h(23), h(24), .asleep)]
         case (.baba, _):
             let wake = day == .saturday ? h(7) : h(6, 30)
             return [Routine(0, wake, .asleep), Routine(wake, wake + 60, .coffee, pj: true),
-                    Routine(wake + 60, h(14), every: 25, [(.newspaper, 3), (.news, 2), (.book, 2), (.coffee, 1)]),
+                    Routine(wake + 60, wake + 90, .garden),
+                    Routine(wake + 90, h(14), every: 25, [(.newspaper, 3), (.news, 2), (.book, 2), (.coffee, 1)]),
                     Routine(h(14), h(14, 45), .lunch), Routine(h(14, 45), h(16, 15), .nap),
                     Routine(h(16, 15), h(17), every: 15, [(.newspaper, 2), (.book, 1), (.news, 1)]),
                     Routine(h(17), h(17, 45), .coffee),
@@ -581,6 +585,7 @@ enum HouseSchedule {
         case .dishes: return (.kitchen, .sink)
         case .help: return (.kitchen, .counter2)
         case .water: return (.balcony, .plants)
+        case .garden: return (.balcony, .garden)
         case .phone: return (.living, .middle)
         case .serve: return (.dining, .tableEnd)
         case .call: return m == .ahmad ? (.ahmad, .bedEdge) : (.balcony, .railing)
@@ -628,6 +633,7 @@ enum HouseSchedule {
         case .chop: return "chopping parsley"
         case .dishes: return "washing up"
         case .water: return "watering \(his) plants"
+        case .garden: return "tending \(his) tomatoes"
         case .phone: return "on the phone"
         case .serve: return "bringing lunch"
         case .call: return m == .ahmad ? "on the phone with Mama" : "on the phone with Ahmad"
@@ -897,6 +903,8 @@ enum HouseArt {
             if let c = L.piece(.balconyChair, in: room, id: i) { s.x = c.x; s.seated = true; s.facing = c.piece.flip ? -1 : 1 }
         case .plants:
             if let p = L.piece(.flowerPots, in: room) { s.x = p.minX - 3.0; s.facing = 1 }
+        case .garden:
+            if let p = L.piece(.gardenBed, in: room) { s.x = p.minX - 2.6; s.facing = 1 }
         case .railing:
             s.x = r.maxX - 8.5; s.facing = 1
         case .vanity:
@@ -1055,6 +1063,7 @@ enum HouseArt {
         case .dance: return .dance
         case .selfie: return .peace
         case .gym: return .flex
+        case .garden: return .garden
         default: return .stand
         }
     }
@@ -1478,6 +1487,7 @@ extension HouseArt {
         case (.flowerPots, .back): drawFlowerPots(p, n)
         case (.lemonTree, .back): drawLemonTree(p, n)
         case (.laundry, .back): drawLaundry(p, n)
+        case (.gardenBed, .back): drawGardenBed(p, n)
         case (.railing, .front): drawRailing(r, n)
         case (.gymMirror, .back): drawGymMirror(p)
         case (.gymRack, .back): drawGymRack(p)
@@ -2665,6 +2675,26 @@ extension HouseArt {
         for cx in [sx - 1.6, sx + 1.6, tw.midX] { solid(NSBezierPath(rect: NSRect(x: cx - 0.25, y: (cx == tw.midX ? F - 9.8 : sy - 0.4), width: 0.5, height: 0.8)), night(rgb(1, 0.5, 0.6), n * 0.5), line: 0.12) }
     }
 
+    /// Baba's own corner: a raised wooden box, tomatoes staked up, a row of mint along the front.
+    static func drawGardenBed(_ p: PlacedPiece, _ n: CGFloat) {
+        let crate = box(p.minX, F - 4.6, p.width, 4.6, 0.6)
+        solid(crate, night(wood, n * 0.5), night(woodDark, n * 0.5), line: 0.4)
+        night(rgb(0.30, 0.22, 0.15), n * 0.5).setFill()
+        NSRect(x: p.minX + 0.6, y: F - 4.1, width: p.width - 1.2, height: 1.3).fill()
+        // two tomato stakes
+        for dx in [CGFloat(-2.6), 2.4] {
+            let sx = p.x + dx
+            line([P(sx, F - 4.0), P(sx, F - 10.6)], 0.35, night(rgb(0.62, 0.46, 0.28), n * 0.5))
+            night(leaf, n * 0.5).setFill()
+            for i in 0..<4 { oval(P(sx + noise(i, 71) * 1.4 - 0.5, F - 5.4 - CGFloat(i) * 1.4), 0.85, 0.65).fill() }
+            night(rgb(0.90, 0.24, 0.18), n * 0.5).setFill()
+            for (ddx, ddy) in [(0.3, -6.0), (-0.4, -8.0)] as [(CGFloat, CGFloat)] { dot(P(sx + ddx, F + ddy), 0.4).fill() }
+        }
+        // mint along the front edge
+        night(rgb(0.38, 0.70, 0.34), n * 0.5).setFill()
+        for i in 0..<4 { oval(P(p.minX + 1.8 + CGFloat(i) * (p.width - 3.6) / 3, F - 4.6 - noise(i, 72) * 0.7), 0.65, 0.5).fill() }
+    }
+
     static func drawRailing(_ r: NSRect, _ n: CGFloat) {
         let top = F - 8.8, bottom = F - 1.2
         let c = night(rgb(0.20, 0.17, 0.26), n * 0.4), hi = night(rgb(0.50, 0.46, 0.58), n * 0.4)
@@ -3148,6 +3178,11 @@ extension HouseArt {
                 rgb(0.60, 0.84, 1.0, 0.9 * (1 - u * 0.6)).setFill()
                 dot(P(spout.x + fc * (0.6 + 1.6 * u), spout.y + u * 6.0 + u * u * 2), 0.32).fill()
             }
+
+        case .garden:
+            // snipping at a tomato stake on the raised bed, just above its crate
+            let hand = P(f.x + fc * 4.8, F - 9.0 + 0.5 * S(t * 2.0))
+            draw(.garden, front: hand, back: P(f.x - fc * 3.2, F - 5.6))
 
         case .phone, .call:
             let head = FamilyArt.headCenter(m, pose: f.seated ? .sit : .stand, feet: feet, t: t, facing: fc, scale: k, seated: f.seated)

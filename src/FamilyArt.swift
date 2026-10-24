@@ -87,6 +87,7 @@ enum FamilyPose: String, CaseIterable {
     case yawn       // a big yawn behind a hand with a stretch, every 4.2 s, sleepy in between
     case hairFlip   // a sweep of the hand through the hair (Yasso's curls fly up)
     case fixHair    // Loulou's ponytail fix (the doctor's own move); the others smooth their hair
+    case garden     // bent forward over a low bed, snipping with shears in the busy hand (Baba's garden)
     case signature  // the member's own touch (FamilyMember.signature)
 
     /// The poses that sit on a chair unless told otherwise.
@@ -107,6 +108,7 @@ enum FamilyProp: String, CaseIterable {
     case bread      // a piece of pita
     case phone
     case mandil     // the dabke leader's handkerchief, twirling
+    case shears     // Baba's garden shears, snipping open and shut
 }
 
 /// One person pre-drawn into an image (FamilyArt.sprite): at least 2x device pixels, whatever context built it.
@@ -762,6 +764,13 @@ enum FamilyArt {
                 let k = 1 - abs((u - 0.5) / 0.2)
                 p.sparkle = P(c.x + 7.2, c.y - 4.6); p.sparkleSize = 1.8 * k
             }
+
+        case .garden:
+            // standing at the raised bed; the scene sends the busy hand down to the plants (reach-clamped like
+            // the watering can), this just sets the mood and a little forward lean while he looks down at it
+            p.lean = 3 + 1 * S(2 * .pi * t / 1.8)
+            p.face = .smile; p.look = -0.6
+            defaultProp = .shears
 
         case .fixHair:
             let u = (t + ph * 0.1).truncatingRemainder(dividingBy: 2.6)
@@ -1667,6 +1676,19 @@ enum FamilyArt {
         case .phone:
             solid(NSBezierPath(roundedRect: NSRect(x: c.x - 1.1, y: c.y - 1.8, width: 2.2, height: 3.6), xRadius: 0.5, yRadius: 0.5), rgb(0.18, 0.18, 0.22), line: 0.45)
             rgb(0.55, 0.80, 1.0).setFill(); NSRect(x: c.x - 0.75, y: c.y - 1.4, width: 1.5, height: 2.7).fill()
+        case .shears:
+            // two blades from a red hinge, opening and closing
+            let open = CGFloat(0.5 + 0.5 * sin(2 * .pi * t))
+            let hinge = P(c.x, c.y)
+            for sgn in [CGFloat(-1), 1] {
+                let tip = P(c.x + sgn * (0.7 + 0.55 * open), c.y - 2.6)
+                let blade = NSBezierPath(); blade.move(to: hinge); blade.line(to: tip)
+                blade.lineWidth = 0.65; ink.setStroke(); blade.stroke()
+                blade.lineWidth = 0.35; rgb(0.80, 0.82, 0.86).setStroke(); blade.stroke()
+                let handle = P(c.x + sgn * 0.6, c.y + 1.4)
+                solid(oval(handle, 0.65, 1.0), rgb(0.80, 0.24, 0.20), line: 0.25)
+            }
+            solid(dot(hinge, 0.45), rgb(0.62, 0.18, 0.16), line: 0.2)
         case .mandil:
             let a = 2 * Double.pi * t * 2.2
             // a white handkerchief with a red border, twirled round overhead
