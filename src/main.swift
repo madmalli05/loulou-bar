@@ -463,14 +463,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     private var quizBar: QuizBar?
     private var greetField: NSTextField?
     /// The 🌍 bar (GlobeBar.swift): the layout it was last built with, the room last measured beside the mode slide,
-    /// the views made for it (each with the bar it was made for and the width it asked for), and its pending check.
+    /// the views its check reads (the greeting, the monitor and the sky, and the mode slide and the close box the room
+    /// is measured between: each with the bar it was made for and the width it asked for), and its pending check.
     private var globeLayout = GlobeLayout.classic
     private var lastRoom: Int?
     private struct GlobeMade { weak var view: NSView?; weak var bar: NSTouchBar?; let asked: CGFloat }
     private var globeMade: [NSTouchBarItem.Identifier: GlobeMade] = [:]
     private var globeCheckGen = 0
-    /// Compact failures already fallen back from in this run (their failureKeys): never a second rebuild for one.
-    private var globeFellBack: Set<String> = []
+    /// The bar a compact failure was rebuilt into: never rebuilt again (one rebuild per opening, whatever happens).
+    private weak var globeRebuiltBar: NSTouchBar?
 
     /// When she last left: system sleep, screen sleep or the lock screen, whichever came first.
     /// Cleared once a greeting has taken it into account.
@@ -931,9 +932,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         case .life:
             // compact first (no small spaces between the three, a narrower monitor and sky), unless it has already
             // failed for this greeting in this room; the classic bar is exactly the one it always was (GlobeBar.swift)
-            globeLayout = GlobeBar.layout(greeting: greetingText(), room: lastRoom) { [globeFellBack] key in
-                globeFellBack.contains(key) || UserDefaults.standard.bool(forKey: key)
-            }
+            globeLayout = globeDecision()
             if globeLayout == .compact {
                 return [kModeItem, .fixedSpaceSmall, kGreetItem, kPowerItem, kSkyItem, .flexibleSpace, kCloseItem]
             }
@@ -1665,6 +1664,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
                 return
             }
         }
+        // 🌍 again on its own bar after the fit decision changed (another hour's greeting, another room): the Touch Bar
+        // keeps the item of an identifier that stays, so the views would keep the other layout's widths. A fresh bar.
+        if m == .life, from == .life, globeBarShowing, fullBar != nil, case let now = globeDecision(), now != globeLayout {
+            Log.write("globe bar: 🌍 again, now \(now.rawValue) (was \(globeLayout.rawValue)): a fresh bar")
+            openBar()
+            return
+        }
         fullBar?.defaultItemIdentifiers = items(for: mode)
         if globeBarShowing { scheduleGlobeCheck() }
         syncMascot()
@@ -2178,6 +2184,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
 
         default: return nil
         }
+        // the 🌍 check measures the room between this bar's own mode slide and close box (never an older bar's)
+        if id == kModeItem || id == kCloseItem { globeMade[id] = GlobeMade(view: item.view, bar: touchBar, asked: 0) }
         return item
     }
 
@@ -2203,59 +2211,88 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             && fullGame == nil && !(kTransition && transitionView.isPlaying)
     }
 
+    /// Compact or classic for the 🌍 bar built now: compact unless a compact bar already failed for this greeting in
+    /// this room. UserDefaults only, so a key Ahmad deletes counts from the next opening (no relaunch).
+    private func globeDecision() -> GlobeLayout {
+        GlobeBar.layout(greeting: greetingText(), room: lastRoom) { UserDefaults.standard.bool(forKey: $0) }
+    }
+
     /// The 🌍 bar just went up (or its greeting changed): in 0.6 s, the check. Only the newest one runs.
     private func scheduleGlobeCheck() {
         globeCheckGen += 1
         let gen = globeCheckGen, layout = globeLayout
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self, weak bar = fullBar] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + GlobeBar.checkDelay) { [weak self, weak bar = fullBar] in
             guard let self, gen == self.globeCheckGen else { return }   // a newer bar (or greeting) has its own check
-            self.checkGlobe(layout, bar: bar)
+            self.checkGlobe(layout, bar: bar, again: false)
         }
     }
 
     /// Are the greeting, the monitor and the sky really on the bar, at the widths they asked for? One log line either
     /// way. A compact bar that did not fit is remembered (this greeting, this room) and rebuilt classic, ONCE, while it
-    /// is still what she is looking at; a classic bar is only reported.
-    private func checkGlobe(_ layout: GlobeLayout, bar: NSTouchBar?) {
+    /// is still what she is looking at; a classic bar is only reported. A reading it cannot trust (mid-layout, an older
+    /// bar's slide and close box, nothing made yet, the bar no longer shown) is never a verdict: it looks once more
+    /// (GlobeBar.assess), and after that only logs.
+    private func checkGlobe(_ layout: GlobeLayout, bar: NSTouchBar?, again: Bool) {
         guard globeBarShowing, let bar, bar === fullBar else {
-            Log.write("globe bar: \(layout.rawValue), not checked (the bar changed within 0.6 s)")
+            Log.write("globe bar: \(layout.rawValue), not checked (the bar changed before the check)")
             return
         }
-        guard let close = closeButton, let strip = modeScrubber?.scrubber ?? bar.item(forIdentifier: kModeItem)?.view,
-              let win = strip.window, close.window === win else {
-            Log.write("globe bar: \(layout.rawValue), not checked (the bar is not on screen)")
-            return
+        // the room, read now between THIS bar's mode slide and close box
+        var controls: String?, rawRoom: CGFloat?, win: NSWindow?
+        if let s = globeMade[kModeItem], s.bar === bar, let strip = s.view, let c = globeMade[kCloseItem], c.bar === bar,
+           let close = c.view {
+            if let w = strip.window, close.window === w {
+                win = w
+                rawRoom = close.convert(close.bounds, to: nil).minX - strip.convert(strip.bounds, to: nil).maxX
+            } else {
+                controls = "the bar is not on screen"
+            }
+        } else {
+            controls = "its mode slide and close box are not made yet"
         }
-        if let r = GlobeBar.room(stripMaxX: strip.convert(strip.bounds, to: nil).maxX,
-                                 closeMinX: close.convert(close.bounds, to: nil).minX) { lastRoom = r }
+        let room = rawRoom.flatMap { GlobeBar.room(stripMaxX: 0, closeMinX: $0) }
+        if let room { lastRoom = room }                            // the next 🌍 bar's choice
         let greeting = greetingText()
         var views: [NSView?] = []
+        let wants = GlobeBar.widths(layout)
         let seen: [GlobeBar.Seen] = [(kGreetItem, "greeting"), (kPowerItem, "monitor"), (kSkyItem, "sky")].map { id, name in
             guard let m = globeMade[id], m.bar === bar, let v = m.view else {
                 views.append(nil)
-                return GlobeBar.Seen(name: name, onBar: false, width: 0, asked: 1)       // never made for this bar
+                let asked = id == kPowerItem ? wants.monitor : (id == kSkyItem ? wants.sky : 1)
+                return GlobeBar.Seen(name: name, made: false, onBar: false, width: 0, asked: asked)   // not made for this bar
             }
             views.append(v)
             let asked = id == kGreetItem ? v.intrinsicContentSize.width : m.asked
             return GlobeBar.Seen(name: name, onBar: v.window != nil, width: v.frame.width, asked: asked)
         }
         var gaps: (CGFloat, CGFloat)?
-        if let g = views[0], let p = views[1], let s = views[2], seen.allSatisfy({ $0.onBar }) {
+        if let g = views[0], let p = views[1], let s = views[2], win != nil, seen.allSatisfy({ $0.onBar }),
+           g.window === win, p.window === win, s.window === win {
             let (gr, pr, sr) = (g.convert(g.bounds, to: nil), p.convert(p.bounds, to: nil), s.convert(s.bounds, to: nil))
             gaps = (pr.minX - gr.maxX, sr.minX - pr.maxX)
         }
-        let key = GlobeBar.failureKey(greeting: greeting, room: lastRoom)
-        var v = GlobeBar.verdict(layout, items: seen, room: lastRoom, greeting: greeting, gaps: gaps)
-        if v.fallBack && globeFellBack.contains(key) {             // never a second rebuild for the same failure
-            v.line = v.line.replacingOccurrences(of: "; back to the classic layout", with: "; already fell back once, left as it is")
-            v.fallBack = false
+        let step = GlobeBar.assess(layout, greeting: greeting, controls: controls, rawRoom: rawRoom, visible: bar.isVisible,
+                                   items: seen, gaps: gaps, again: again, mayRebuild: bar !== globeRebuiltBar)
+        switch step {
+        case .lookAgain(let line):
+            Log.write(line)
+            let gen = globeCheckGen
+            DispatchQueue.main.asyncAfter(deadline: .now() + GlobeBar.lookAgainDelay) { [weak self, weak bar] in
+                guard let self, gen == self.globeCheckGen else { return }   // a newer bar (or greeting) has its own check
+                self.checkGlobe(layout, bar: bar, again: true)
+            }
+        case .leave(let line):
+            Log.write(line)
+            shown(line)
+        case .verdict(let line, let remember, let rebuild):
+            Log.write(line)
+            shown(line)
+            // judged on a reading taken now: this greeting in this room is classic from the next 🌍 bar on
+            if remember { UserDefaults.standard.set(true, forKey: GlobeBar.failureKey(greeting: greeting, room: room)) }
+            guard rebuild else { return }
+            openBar()                                              // a fresh bar: items(for: .life) builds it classic
+            globeRebuiltBar = fullBar                              // and that one is never rebuilt again
         }
-        Log.write(v.line)
-        shown(v.line)
-        guard v.fallBack else { return }
-        globeFellBack.insert(key)
-        UserDefaults.standard.set(true, forKey: key)               // this greeting in this room: classic from now on
-        openBar()                                                  // a fresh bar: items(for: .life) builds it classic
     }
 
     /// --open-globe: as if she tapped the pill, then chose 🌍 on the mode slide (waits for the launch greeting).

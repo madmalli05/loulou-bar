@@ -9,8 +9,14 @@ import Cocoa
 // COMPACT: no small spaces between the three, the monitor at 100 pt and the sky at 72 pt. 0.6 s after it goes up the
 // app checks that all three really are on the bar at their widths (one log line, "globe bar: ..."). If they are not,
 // that failure is remembered for this greeting in this room (UserDefaults, failureKey) and the bar is rebuilt
-// CLASSIC, exactly as before, once: the same greeting in the same room goes classic from then on, so nothing can loop
-// or flicker; another Control Strip (another room) or another greeting tries compact again.
+// CLASSIC, exactly as before, once: the same greeting in the same room goes classic from then on, and a bar that is
+// itself that rebuild is never rebuilt again, so nothing can loop or flicker; another Control Strip (another room) or
+// another greeting tries compact again.
+//
+// A reading the check cannot trust is never a verdict (assess): a bar caught mid-layout, a mode slide or close box
+// that are not this bar's yet, none of the three made yet, a view in its window with no frame yet, views made for the
+// other layout, or (before anything is remembered or rebuilt) a bar the system no longer shows. Then it logs "not
+// checked yet", looks once more lookAgainDelay later, and after that only logs: nothing remembered, nothing rebuilt.
 //
 // Pure: main.swift reads the bar, this decides (tools/preview/globe.swift checks it).
 // ===========================================================================
@@ -63,9 +69,17 @@ enum GlobeBar {
         failed(failureKey(greeting: greeting, room: room)) ? .classic : .compact
     }
 
+    /// When the check looks (after the bar goes up), and how long it waits to look once more at a reading it could not
+    /// trust: past the ~2 s the system can take before a just-presented bar reports isVisible (the idle screen's and the
+    /// moments' 2 s grace in main.swift), so the second look is not cut short by the same thing.
+    static let checkDelay: TimeInterval = 0.6
+    static let lookAgainDelay: TimeInterval = 2.0
+
     /// One item as the check found it on the bar.
     struct Seen: Equatable {
         let name: String
+        /// Made for this bar (one the bar has not asked for yet, or an older bar's, is not).
+        var made = true
         /// Made for this bar and in a window (the Touch Bar leaves an item that does not fit without one).
         let onBar: Bool
         let width: CGFloat
@@ -94,5 +108,54 @@ enum GlobeBar {
             return ("globe bar: compact did not fit (room \(roomText), '\(greeting)'): \(what); back to the classic layout", true)
         }
         return ("globe bar: classic, \(what) (room \(roomText))", false)
+    }
+
+    /// What the check does with one reading of the bar.
+    enum Step: Equatable {
+        /// Judged: the log line; whether the failure is remembered (failureKey) and whether the bar is rebuilt classic.
+        case verdict(line: String, remember: Bool, rebuild: Bool)
+        /// Not judged: log the line and look once more in lookAgainDelay. Nothing remembered, nothing rebuilt.
+        case lookAgain(line: String)
+        /// Not judged, and it already looked again: only the line.
+        case leave(line: String)
+    }
+
+    /// Why a reading cannot be judged, or nil when it can. `controls` is main.swift's word on the mode slide and the
+    /// close box (not this bar's yet, not on screen), `rawRoom` the points between them as read just now. A view in its
+    /// window with no frame is mid-layout at the first look; at the second (2.6 s after the bar went up, in a sane
+    /// room) it is judged: 0 pt is then what the bar gives it.
+    static func notYet(_ layout: GlobeLayout, controls: String?, rawRoom: CGFloat?, items: [Seen], again: Bool = false) -> String? {
+        if let c = controls { return c }
+        guard let raw = rawRoom, room(stripMaxX: 0, closeMinX: raw) != nil else { return "mid-layout" }
+        guard items.contains(where: { $0.made }) else { return "none of the three made for this bar yet" }
+        if !again, let s = items.first(where: { $0.onBar && $0.width < 1 }) { return "mid-layout, the \(s.name) has no frame yet" }
+        let w = widths(layout)
+        if items.contains(where: { $0.made && (($0.name == "monitor" && $0.asked != w.monitor) || ($0.name == "sky" && $0.asked != w.sky)) }) {
+            return "its views were made for the other layout"
+        }
+        return nil
+    }
+
+    /// The check, start to end: judge the reading or not (notYet); a compact failure is acted on only while the system
+    /// still shows the bar (`visible`, NSTouchBar.isVisible: isPresented goes stale when the system closes it). `again`
+    /// is the second look; `mayRebuild` is false on a bar that is itself the classic rebuild (remembered, not rebuilt).
+    static func assess(_ layout: GlobeLayout, greeting: String, controls: String?, rawRoom: CGFloat?, visible: Bool,
+                       items: [Seen], gaps: (CGFloat, CGFloat)?, again: Bool, mayRebuild: Bool) -> Step {
+        let read = rawRoom.map { "room \(Int($0)) pt" } ?? "room unmeasured"          // as measureRoom logs it
+        func notJudged(_ why: String) -> Step {
+            again ? .leave(line: "globe bar: \(layout.rawValue), not checked (\(why), \(read)); left as it is")
+                  : .lookAgain(line: "globe bar: \(layout.rawValue), not checked yet (\(why), \(read)); again in \(Int(lookAgainDelay)) s")
+        }
+        if let why = notYet(layout, controls: controls, rawRoom: rawRoom, items: items, again: again) { return notJudged(why) }
+        let r = rawRoom.flatMap { room(stripMaxX: 0, closeMinX: $0) }     // the reading taken now (never nil past notYet)
+        let v = verdict(layout, items: items, room: r, greeting: greeting, gaps: gaps)
+        guard v.fallBack else { return .verdict(line: v.line, remember: false, rebuild: false) }
+        guard visible else { return notJudged("the bar is not on screen") }
+        guard mayRebuild else {
+            let line = v.line.replacingOccurrences(of: "; back to the classic layout",
+                                                   with: "; this bar is already the classic rebuild, left as it is")
+            return .verdict(line: line, remember: true, rebuild: false)
+        }
+        return .verdict(line: v.line, remember: true, rebuild: true)
     }
 }

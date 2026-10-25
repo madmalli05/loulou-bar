@@ -335,11 +335,20 @@ once it passes ~200 KB, so read marks soon after.
     after the globe bar goes up (and when the hour changes its greeting) it checks that the greeting, the monitor and
     the sky each have a window and their width, and logs ONE line: 'globe bar: compact, all on the bar (greeting N pt,
     monitor N pt, sky N pt; gaps N/N pt; room N pt)', or 'globe bar: compact did not fit (room N pt, '<greeting>'):
-    sky NOT on the bar; back to the classic layout', or 'globe bar: classic, ...'. A compact failure is remembered
-    in UserDefaults under 'globeCompactFailed.<room>.<greeting>' and the bar is rebuilt classic ONCE, only while the
-    globe bar is still what she is looking at; that greeting in that room is classic from then on (no loop, no
-    flicker); another room or greeting tries compact again. Forget them all:
-    `defaults read ca.loulou.touchbar | grep globeCompactFailed`, then `defaults delete ca.loulou.touchbar "<key>"`.
+    sky NOT on the bar; back to the classic layout', or 'globe bar: classic, ...'. A reading it cannot trust is never
+    a verdict: a bar caught mid-layout (the room outside 250-800 pt, or views in their window with no frame yet), a
+    mode slide and close box that are not this bar's yet, none of the three made yet, views made for the other
+    layout, or a failure on a bar the system no longer shows (NSTouchBar.isVisible: she pressed the system X). It logs
+    'globe bar: <layout>, not checked yet (<why>, room N pt); again in 2 s', looks once more 2 s later, and after
+    that only logs ('not checked (...); left as it is'): nothing remembered, nothing rebuilt. A compact failure is
+    remembered in UserDefaults under 'globeCompactFailed.<room>.<greeting>' (the room read at that check) and the bar
+    is rebuilt classic ONCE, only while the globe bar is still what she is looking at and the system still shows it;
+    the rebuilt bar is never rebuilt again, and that greeting in that room is classic from then on (no loop, no
+    flicker); another room or greeting tries compact again. Tapping 🌍 again on the globe bar after the decision
+    changed (a new hour's greeting) builds a fresh bar ('globe bar: 🌍 again, now compact (was classic): a fresh
+    bar'). Forget them all: `defaults read ca.loulou.touchbar | grep globeCompactFailed`, then
+    `defaults delete ca.loulou.touchbar "<key>"`: the next 🌍 bar tries compact again, no relaunch needed (the
+    decision reads UserDefaults only).
     The greeting (Greeting.text, also the heartbeat greeting's): 5-12 "☀️  Sabaho Loulou", 12-18 "👋  Hey Loulou",
     18-23 "🌙  Bonsoir, Loulou", 23-5 "✨  Still up, Loulou?"; `--fake-hour N` sets its clock. `--open-globe`: 10 s
     after launch, the pill and then 🌍, as if she chose it (with `--fake-hour 9 / 13 / 19 / 2`, each greeting).

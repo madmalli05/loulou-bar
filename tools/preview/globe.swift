@@ -3,9 +3,11 @@ _ = NSApplication.shared
 
 // The 🌍 bar's fit (GlobeBar.swift), proved offscreen: the greeting by the hour; the widths against her measured room
 // (346 pt between the mode slide and the close box); the decision (compact unless it already failed for this greeting
-// in this room); the check's one log line for every outcome; and a run of bars through the same decide / check / fall
-// back steps main.swift takes, proving a failure falls back to the classic bar ONCE and never loops, while another
-// room or another greeting tries compact again. main.swift reads the real bar; everything it decides is here.
+// in this room); the check's one log line for every outcome; the readings it never judges (mid-layout, an older bar's
+// slide and close box, nothing made yet, no frames yet, the other layout's views, a bar the system put away): never
+// remembered, never rebuilt, looked at once more; and a run of bars through the same decide / check / fall back steps
+// main.swift takes, proving a failure falls back to the classic bar ONCE and never loops, while another room, another
+// greeting or a forgotten key tries compact again. main.swift reads the real bar; everything it decides is here.
 
 var failures = 0
 func check(_ name: String, _ ok: Bool, _ detail: String = "") {
@@ -97,33 +99,120 @@ do {
           lines.allSatisfy { $0.hasPrefix("globe bar: ") && !$0.contains("\n") })
 }
 
+// ============================================================ 3b. readings it does not judge
+print("3b. readings the check never judges (nothing remembered, nothing rebuilt; one more look)")
+do {
+    typealias S = GlobeBar.Seen
+    let g = Greeting.text(hour: 23)
+    let good = [S(name: "greeting", onBar: true, width: 169, asked: 169), S(name: "monitor", onBar: true, width: 100, asked: 100),
+                S(name: "sky", onBar: true, width: 72, asked: 72)]
+    let noSky = [good[0], good[1], S(name: "sky", onBar: false, width: 0, asked: 72)]
+    func run(_ items: [S], controls: String? = nil, raw: CGFloat? = 346, visible: Bool = true, again: Bool = false,
+             mayRebuild: Bool = true, layout: GlobeLayout = .compact) -> GlobeBar.Step {
+        GlobeBar.assess(layout, greeting: g, controls: controls, rawRoom: raw, visible: visible, items: items, gaps: nil,
+                        again: again, mayRebuild: mayRebuild)
+    }
+    func acts(_ s: GlobeBar.Step) -> Bool { if case .verdict(_, let r, let b) = s { return r || b }; return false }
+    func line(_ s: GlobeBar.Step) -> String {
+        switch s { case .verdict(let l, _, _), .lookAgain(let l), .leave(let l): return l }
+    }
+    func looksAgain(_ s: GlobeBar.Step) -> Bool { if case .lookAgain = s { return true }; return false }
+    func leaves(_ s: GlobeBar.Step) -> Bool { if case .leave = s { return true }; return false }
+
+    // the reviewer's case: 23:30, the bar still mid-layout at the 0.6 s check (v1.41 measured -190 pt), views in their
+    // windows with no frames yet. It used to read 'monitor 0 pt (asked for 100)' and save the failure for good.
+    let midViews = [S(name: "greeting", onBar: true, width: 0, asked: 169), S(name: "monitor", onBar: true, width: 0, asked: 100),
+                    S(name: "sky", onBar: true, width: 0, asked: 72)]
+    let mid = run(midViews, raw: -190)
+    check("mid-layout (-190 pt): not judged, looked at again, nothing saved", looksAgain(mid) && !acts(mid)
+          && line(mid) == "globe bar: compact, not checked yet (mid-layout, room -190 pt); again in 2 s", line(mid))
+    let mid2 = run(midViews, raw: -190, again: true)
+    check("... still mid-layout at the second look: only the line, nothing saved, no third look", leaves(mid2) && !acts(mid2)
+          && line(mid2) == "globe bar: compact, not checked (mid-layout, room -190 pt); left as it is", line(mid2))
+    check("a room of 900 pt is mid-layout too", looksAgain(run(noSky, raw: 900)))
+    let noFrames = run(midViews)
+    check("a sane room but views with no frames yet: not judged (never 'monitor 0 pt (asked for 100)')",
+          looksAgain(noFrames) && !acts(noFrames) && line(noFrames).contains("has no frame yet") && !line(noFrames).contains("asked for"), line(noFrames))
+    let zeroLater = run([good[0], S(name: "monitor", onBar: true, width: 0, asked: 100), good[2]], again: true)
+    check("... still 0 pt at the second look in a sane room: judged (that is what the bar gives it)",
+          acts(zeroLater) && line(zeroLater).contains("monitor 0 pt (asked for 100)"), line(zeroLater))
+    // views that look fine in a bar still mid-layout used to say 'all on the bar' just before the sky was dropped
+    let early = run(good, raw: -190)
+    check("all three looking fine mid-layout: not 'all on the bar' either (looked at again)", looksAgain(early)
+          && !line(early).contains("all on the bar"), line(early))
+    let older = run(noSky, controls: "its mode slide and close box are not made yet", raw: nil)
+    check("an older bar's mode slide and close box: not judged", looksAgain(older) && !acts(older)
+          && line(older) == "globe bar: compact, not checked yet (its mode slide and close box are not made yet, room unmeasured); again in 2 s", line(older))
+    let offScreen = run(noSky, controls: "the bar is not on screen", raw: nil)
+    check("the slide and close box with no window: not judged, looked at again", looksAgain(offScreen) && !acts(offScreen))
+    check("... and at the second look only the line", leaves(run(noSky, controls: "the bar is not on screen", raw: nil, again: true)))
+    let none = run([S(name: "greeting", made: false, onBar: false, width: 0, asked: 1), S(name: "monitor", made: false, onBar: false, width: 0, asked: 100),
+                    S(name: "sky", made: false, onBar: false, width: 0, asked: 72)])
+    check("none of the three made for this bar yet: not judged (never 'NOT on the bar')", looksAgain(none) && !acts(none)
+          && !line(none).contains("NOT on the bar"), line(none))
+    let skyNeverMade = run([good[0], good[1], S(name: "sky", made: false, onBar: false, width: 0, asked: 72)])
+    check("the greeting and the monitor made, the sky never asked for: judged, it did not fit",
+          acts(skyNeverMade) && line(skyNeverMade).contains("sky NOT on the bar"), line(skyNeverMade))
+    // the views of the other layout (re-picking 🌍 on a bar whose decision changed): never judged against this one
+    let stale = run([good[0], S(name: "monitor", onBar: true, width: 132, asked: 132), S(name: "sky", onBar: false, width: 0, asked: 100)])
+    check("classic views judged as a compact bar: not judged, nothing saved", !acts(stale) && line(stale).contains("made for the other layout"), line(stale))
+    let staleBack = run([good[0], good[1], good[2]], layout: .classic)
+    check("compact views judged as a classic bar: not 'classic, all on the bar (monitor 100 pt, sky 72 pt)'",
+          !line(staleBack).contains("all on the bar") && line(staleBack).contains("made for the other layout"), line(staleBack))
+    // the system closed the bar (its X) before the check: isPresented is stale, isVisible is not
+    let closed = run(noSky, visible: false)
+    check("compact without the sky on a bar the system no longer shows: no save, no rebuild, looked at again",
+          looksAgain(closed) && !acts(closed) && line(closed).contains("the bar is not on screen"), line(closed))
+    let closed2 = run(noSky, visible: false, again: true)
+    check("... still not shown at the second look: left as it is (never reopened)", leaves(closed2) && !acts(closed2))
+    if case .verdict(let l, false, false) = run(good, visible: false) {
+        check("all on the bar while not (yet) shown: only reported", l.contains("compact, all on the bar"), l)
+    } else { check("all on the bar while not (yet) shown: only reported", false) }
+    // a trusted reading: judged on the room read NOW (not the room an earlier bar measured)
+    let now = run(noSky, raw: 350.6)
+    if case .verdict(let l, true, true) = now {
+        check("judged: remembered and rebuilt; the line has the room read now (350 pt)",
+              l == "globe bar: compact did not fit (room 350 pt, '✨  Still up, Loulou?'): sky NOT on the bar; back to the classic layout", l)
+    } else { check("judged: remembered and rebuilt", false, line(now)) }
+    let second = run(noSky, mayRebuild: false)
+    if case .verdict(let l, true, false) = second {
+        check("on the classic rebuild itself: remembered, never rebuilt again", l.hasSuffix("; this bar is already the classic rebuild, left as it is"), l)
+    } else { check("on the classic rebuild itself: remembered, never rebuilt again", false, line(second)) }
+    if case .verdict(let l, false, false) = run([good[0], S(name: "monitor", onBar: true, width: 132, asked: 132),
+                                                 S(name: "sky", onBar: false, width: 0, asked: 100)], layout: .classic) {
+        check("classic without the sky: reported only", l == "globe bar: classic, sky NOT on the bar (room 346 pt)", l)
+    } else { check("classic without the sky: reported only", false) }
+    check("the second look waits past the ~2 s a new bar can take to report isVisible", GlobeBar.lookAgainDelay >= 2 && GlobeBar.checkDelay == 0.6)
+}
+
 // ============================================================ 4. a run of bars: decide, check, fall back once
 print("4. a run of bars")
-/// main.swift's steps: items(for: .life) decides (UserDefaults + this run's set); 0.6 s later checkGlobe reads the bar,
-/// logs, and on a compact failure remembers it and rebuilds (openBar -> items(for: .life) again) unless it already fell
-/// back for that key in this run. `fitsCompact(greeting, room)` stands in for the real bar.
+/// main.swift's steps: items(for: .life) decides (UserDefaults only); 0.6 s later checkGlobe reads the bar and
+/// GlobeBar.assess judges it: on a compact failure the key is remembered and the bar rebuilt (openBar ->
+/// items(for: .life) again), and that rebuilt bar is never rebuilt again. `fitsCompact(greeting, room)` stands in for
+/// the real bar; `sticks` false is a defaults write that did not hold (it must still never loop).
 final class Sim {
     var defaults: [String: Bool] = [:]
-    var fellBack: Set<String> = []
+    var sticks = true
     var log: [String] = []
     var builds: [GlobeLayout] = []
     let fitsCompact: (String, Int) -> Bool
     init(_ fits: @escaping (String, Int) -> Bool) { fitsCompact = fits }
-    func open(_ greeting: String, room: Int) {
-        let layout = GlobeBar.layout(greeting: greeting, room: room) { [self] k in fellBack.contains(k) || defaults[k] == true }
+    func open(_ greeting: String, room: Int, rebuilt: Bool = false) {
+        guard builds.count < 100 else { return }                                  // a loop would stop here (and fail)
+        let layout = GlobeBar.layout(greeting: greeting, room: room) { [self] k in defaults[k] == true }
         builds.append(layout)
         let w = GlobeBar.widths(layout)
         let skyOn = layout == .classic ? false : fitsCompact(greeting, room)     // classic never fits her 346 pt with the sky
         let seen = [GlobeBar.Seen(name: "greeting", onBar: true, width: 160, asked: 160),
                     GlobeBar.Seen(name: "monitor", onBar: true, width: w.monitor, asked: w.monitor),
                     GlobeBar.Seen(name: "sky", onBar: skyOn, width: skyOn ? w.sky : 0, asked: w.sky)]
-        let key = GlobeBar.failureKey(greeting: greeting, room: room)
-        var v = GlobeBar.verdict(layout, items: seen, room: room, greeting: greeting, gaps: skyOn ? (0, 0) : nil)
-        if v.fallBack && fellBack.contains(key) { v.fallBack = false }
-        log.append(v.line)
-        guard v.fallBack else { return }
-        fellBack.insert(key); defaults[key] = true
-        open(greeting, room: room)                                                // the one rebuild
+        let step = GlobeBar.assess(layout, greeting: greeting, controls: nil, rawRoom: CGFloat(room), visible: true, items: seen,
+                                   gaps: skyOn ? (0, 0) : nil, again: false, mayRebuild: !rebuilt)
+        guard case .verdict(let line, let remember, let rebuild) = step else { log.append("unexpected: not judged"); return }
+        log.append(line)
+        if remember && sticks { defaults[GlobeBar.failureKey(greeting: greeting, room: room)] = true }
+        if rebuild { open(greeting, room: room, rebuilt: true) }                  // the one rebuild
     }
 }
 do {
@@ -156,6 +245,25 @@ do {
     later.defaults[GlobeBar.failureKey(greeting: morning, room: 346)] = true
     later.open(morning, room: 346)
     check("a failure remembered from an earlier launch: classic at once", later.builds == [.classic])
+    // Ahmad forgets a key over SSH (README): the next opening tries compact again, no relaunch (nothing in memory holds it)
+    let forget = Sim { _, _ in false }
+    forget.open(night, room: 346)
+    forget.defaults.removeValue(forKey: GlobeBar.failureKey(greeting: night, room: 346))
+    forget.builds = []; forget.log = []
+    forget.open(night, room: 346)
+    check("a forgotten key: the next opening tries compact again in the same run, and falls back once",
+          forget.builds == [.compact, .classic] && forget.log[0].hasSuffix("back to the classic layout"), forget.log.joined(separator: " | "))
+    forget.builds = []
+    forget.open(night, room: 346)
+    check("... and is remembered again", forget.builds == [.classic])
+    // a defaults write that does not hold: at most one rebuild per opening, still never a loop
+    let leaky = Sim { _, _ in false }
+    leaky.sticks = false
+    for _ in 0..<3 { leaky.open(night, room: 346) }
+    check("a remembered failure that does not hold: one rebuild per opening, never a loop",
+          leaky.builds == Array(repeating: [GlobeLayout.compact, .compact], count: 3).flatMap { $0 }
+          && leaky.log.filter { $0.hasSuffix("this bar is already the classic rebuild, left as it is") }.count == 3,
+          leaky.log.joined(separator: " | "))
 }
 
 // ============================================================ 5. the views it builds
