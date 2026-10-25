@@ -88,6 +88,8 @@ final class SkyView: NSButton {
     /// No wider than the clock text this replaces (98-101pt at 15pt), so the 🌍 bar
     /// cannot overflow again (it has before).
     static let preferredWidth: CGFloat = 100
+    /// The crowded globe bar's sky (GlobeBar.swift): the same picture from its bounds, each tile 31.5 pt wide.
+    static let compactWidth: CGFloat = 72
 
     static let cities: [SkyCity] = [
         SkyCity(flag: "🇱🇧", zone: TimeZone(identifier: "Asia/Beirut") ?? .current,
@@ -106,14 +108,21 @@ final class SkyView: NSButton {
     private var peekWork: DispatchWorkItem?
     private var lastMinute = -1
 
-    convenience init() {
-        self.init(frame: .zero)
+    /// Built with `SkyView()`: init(frame:) does all the setup (see AnatomyView for why).
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
         isBordered = false
         bezelStyle = .regularSquare
         title = ""
         wantsLayer = true
         target = self
         action = #selector(peek)
+    }
+
+    required init?(coder: NSCoder) { fatalError("SkyView is made in code") }
+
+    convenience init() {
+        self.init(frame: .zero)
     }
 
     /// Called from the bar's 1-second refresh; only redraws when the minute turns.
@@ -176,16 +185,57 @@ final class SkyView: NSButton {
 
     private func drawSky() {
         let date = now()
-        let gap: CGFloat = 9
-        let tileW = (bounds.width - gap) / 2
-        for (i, city) in Self.cities.enumerated() {
-            let r = NSRect(x: bounds.minX + CGFloat(i) * (tileW + gap), y: bounds.minY + 1,
-                           width: tileW, height: bounds.height - 2)
+        for (city, r) in zip(Self.cities, Self.tiles(in: bounds)) {
             drawTile(city, in: r, date: date)
         }
 
         drawPlane(at: NSPoint(x: bounds.midX, y: bounds.midY))
     }
+
+    // MARK: - Geometry (bottom-up, as drawn; pure, so the harness can follow the sun and moon at any width)
+
+    /// The two tiles, 9 pt apart, laid out from the view's bounds.
+    static func tiles(in b: NSRect) -> [NSRect] {
+        let gap: CGFloat = 9
+        let tileW = (b.width - gap) / 2
+        return (0..<2).map { i in
+            NSRect(x: b.minX + CGFloat(i) * (tileW + gap), y: b.minY + 1, width: tileW, height: b.height - 2)
+        }
+    }
+
+    static let groundHeight: CGFloat = 4
+
+    /// The arc the sun and moon travel in a tile: its middle, half width, horizon and height. Flat enough that the sun
+    /// and moon clear the flag in the corner at every hour; and never taller than a half circle, so on a narrow tile
+    /// (the compact 72 pt sky: 31.5 pt tiles, hw 9.75) they still pass under the flag rather than behind it. At 100 pt
+    /// (hw 16.75) the first limit is the lower one: that picture is unchanged.
+    static func arc(in r: NSRect) -> (cx: CGFloat, hw: CGFloat, horizonY: CGFloat, peak: CGFloat) {
+        let hw = r.width / 2 - 6
+        return (r.midX, hw, r.minY + groundHeight, min(r.height - groundHeight - 11, hw))
+    }
+
+    /// Where the sun (by day) or the moon (by night) is, `progress` of the way along its arc.
+    static func orbCenter(in r: NSRect, progress: Double) -> NSPoint {
+        let (cx, hw, horizonY, peak) = arc(in: r)
+        let a = Double.pi * progress
+        return NSPoint(x: cx - hw * CGFloat(cos(a)), y: horizonY + peak * CGFloat(sin(a)))
+    }
+
+    /// Where the flag is drawn in a tile (draw(at:) origin, 7.5 pt).
+    static func flagOrigin(in r: NSRect) -> NSPoint { NSPoint(x: r.minX + 3.5, y: r.maxY - 10.5) }
+    static let flagFont = NSFont.systemFont(ofSize: 7.5)
+    /// The peek's clock: 11 pt, or a little smaller when the tile is too narrow for it (the compact sky's 31.5 pt
+    /// tiles), so it stays inside its own tile and clear of the plane. The 100 pt sky's tiles always take 11 pt.
+    static func timeFont(_ s: String, in r: NSRect) -> NSFont {
+        let f = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+        let w = (s as NSString).size(withAttributes: [.font: f]).width
+        let room = r.width - 4
+        return w <= room ? f : NSFont.monospacedDigitSystemFont(ofSize: floor(11 * room / w * 2) / 2, weight: .semibold)
+    }
+
+    /// The sun's disc and the moon's (their glows are faint and go further).
+    static let sunRadius: CGFloat = 3.6
+    static let moonRadius: CGFloat = 3.8
 
     /// A tiny aeroplane between the two skies, nose toward Montreal and climbing a
     /// little. The distance between them, nothing more. (It replaced a heart that
@@ -232,12 +282,8 @@ final class SkyView: NSButton {
         let top    = mix(mix(rgb(8, 12, 38),   rgb(58, 134, 240),  dayness), rgb(110, 70, 170), glow * 0.85)
         let bottom = mix(mix(rgb(24, 34, 78),  rgb(150, 205, 255), dayness), rgb(255, 150, 80), glow * 0.85)
 
-        let gH: CGFloat = 4
-        let horizonY = r.minY + gH
-        let cx = r.midX
-        let hw = r.width / 2 - 6
-        // Flat enough that the sun and moon clear the flag in the corner at every hour.
-        let peak = r.height - gH - 11
+        let gH = Self.groundHeight
+        let (cx, hw, horizonY, peak) = Self.arc(in: r)          // see arc(in:): flat enough to clear the flag
 
         NSGraphicsContext.saveGraphicsState()
         let clip = NSBezierPath(roundedRect: r, xRadius: 7, yRadius: 7)
@@ -271,16 +317,15 @@ final class SkyView: NSButton {
         arc.stroke()
 
         // the sun by day, the moon (with tonight's real phase) by night
-        let a = Double.pi * progress
-        let orb = NSPoint(x: cx - hw * CGFloat(cos(a)), y: horizonY + peak * CGFloat(sin(a)))
+        let orb = Self.orbCenter(in: r, progress: progress)
         if isDay { drawSun(at: orb) } else { drawMoon(at: orb, phase: SkyMath.moonPhase(date)) }
 
         drawGround(city.ground, in: r, height: gH, night: 1 - dayness)
         NSGraphicsContext.restoreGraphicsState()
 
         // flag in the corner, then a hairline border
-        let flagAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 7.5)]
-        (city.flag as NSString).draw(at: NSPoint(x: r.minX + 3.5, y: r.maxY - 10.5), withAttributes: flagAttrs)
+        let flagAttrs: [NSAttributedString.Key: Any] = [.font: Self.flagFont]
+        (city.flag as NSString).draw(at: Self.flagOrigin(in: r), withAttributes: flagAttrs)
         NSColor.white.withAlphaComponent(0.14).setStroke()
         clip.lineWidth = 0.8
         clip.stroke()
@@ -292,11 +337,11 @@ final class SkyView: NSButton {
         NSGradient(colors: [rgb(255, 210, 63, 0.6), rgb(255, 210, 63, 0)])?
             .draw(fromCenter: p, radius: 0, toCenter: p, radius: 9, options: [])
         rgb(255, 214, 70).setFill()
-        NSBezierPath(ovalIn: NSRect(x: p.x - 3.6, y: p.y - 3.6, width: 7.2, height: 7.2)).fill()
+        NSBezierPath(ovalIn: NSRect(x: p.x - Self.sunRadius, y: p.y - Self.sunRadius, width: 2 * Self.sunRadius, height: 2 * Self.sunRadius)).fill()
     }
 
     private func drawMoon(at c: NSPoint, phase f: Double) {
-        let R: CGFloat = 3.8
+        let R = Self.moonRadius
         NSGradient(colors: [rgb(220, 225, 255, 0.28), rgb(220, 225, 255, 0)])?
             .draw(fromCenter: c, radius: 0, toCenter: c, radius: 8.5, options: [])
         rgb(62, 72, 112).setFill()
@@ -362,11 +407,11 @@ final class SkyView: NSButton {
         let f = DateFormatter()
         f.dateFormat = "HH:mm"
         f.timeZone = zone
+        let s = f.string(from: date) as NSString
         let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold),
+            .font: Self.timeFont(s as String, in: r),
             .foregroundColor: NSColor.white
         ]
-        let s = f.string(from: date) as NSString
         let sz = s.size(withAttributes: attrs)
         s.draw(at: NSPoint(x: r.midX - sz.width / 2, y: r.midY - sz.height / 2), withAttributes: attrs)
     }

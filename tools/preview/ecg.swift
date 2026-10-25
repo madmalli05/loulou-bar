@@ -39,7 +39,7 @@ func check(_ name: String, _ ok: Bool, _ detail: String = "") {
 }
 
 let outPath = CommandLine.arguments[1]
-let text = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : "☀️  Good morning, Loulou"
+let text = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : Greeting.text(hour: 9)    // "☀️  Sabaho Loulou"
 
 struct Frame { let style: ECGGreetingView.Style; let t: Double; let name: String; var absolute = false }
 let frames: [Frame] = [
@@ -316,6 +316,21 @@ makeGIF(.headsUp, to: out("headsup-long.gif"), text: headsUpLong)
 print("wrote the messages, defib-scroll and heads-up GIFs")
 
 print("\nCHECKS")
+// every greeting the clock can give (Greeting.text, also the 🌍 bar's): its hours, and room to spare between the hearts
+do {
+    let byHour = (0..<24).map { Greeting.text(hour: $0) }
+    let expect = (0..<24).map { h -> String in
+        switch h { case 5..<12: return "☀️  Sabaho Loulou"; case 12..<18: return "👋  Hey Loulou"
+                   case 18..<23: return "🌙  Bonsoir, Loulou"; default: return "✨  Still up, Loulou?" } }
+    check("the greeting by the hour: Sabaho 5-12, Hey 12-18, Bonsoir 18-23, Still up 23-5", byHour == expect)
+    check("two spaces after each emoji", Greeting.all.allSatisfy { $0.contains("  ") && !$0.contains("   ") && $0.split(separator: " ").count >= 2 })
+    for g in Greeting.all {
+        let w = (g as NSString).size(withAttributes: [.font: font]).width
+        check("'\(g)' fits between the defibrillator's hearts", w < 226, String(format: "(%.0f pt of the 226 pt lane)", w))
+        let v = makeView(.welcome, g, [], at: G.duration(.welcome) + 0.5)
+        check("'\(g)': the same picture on both hosts", samePixels(stripPixels(v, flipped: true), stripPixels(v, flipped: false)))
+    }
+}
 // timings: nothing about the approved greeting moves
 check("welcome sweep still 7 s", G.duration(.welcome) == 7.0)
 check("defib sweep still 13.5 s", G.duration(.defib) == 13.5)

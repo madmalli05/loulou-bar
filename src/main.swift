@@ -105,7 +105,7 @@ enum IdleScreenKind: String, CaseIterable {
 let kWardrobe = !CommandLine.arguments.contains("--no-wardrobe")
 
 /// --notes: Ahmad's notes. He edits a secret gist; the app fetches it (launch, wake, unlock, every minute) and the
-/// next greetings show it as a line after "Good morning" ("💌  Ahmad: ..."), for 3 greetings or 48 hours. The doctor
+/// next greetings show it as a line after the greeting ("💌  Ahmad: ..."), for 3 greetings or 48 hours. The doctor
 /// carries an envelope until a greeting has shown it, and tapping her then opens it. Default since v1.25 (Ahmad:
 /// "works perfectly"); `--no-notes` turns it off, `--notes` from the test phase is accepted and ignored.
 let kNotes = !CommandLine.arguments.contains("--no-notes")
@@ -256,8 +256,9 @@ let kDoctorReel = CommandLine.arguments.contains("--doctor-reel")
 /// and spends her free time mostly studying and listening to patients. (`--doctor-live`, from the test phase, is ignored.)
 let kDoctorLive = !kEmojiPill && !kDoctorReel
 
-/// --fake-hour N: the doctor's clock (her window, and sleeping at night), and the house's and the hospital's own
-/// clocks, pretend it is N o'clock today. For testing: see every time of day without waiting for it.
+/// --fake-hour N: the doctor's clock (her window, and sleeping at night), the house's and the hospital's own clocks,
+/// and the greeting (the 🌍 bar's and the heartbeat's) pretend it is N o'clock today. For testing: see every time of
+/// day without waiting for it.
 let kFakeHour: Int? = {
     let a = CommandLine.arguments
     if let i = a.firstIndex(of: "--fake-hour"), i + 1 < a.count, let v = Int(a[i + 1]), (0...23).contains(v) { return v }
@@ -270,6 +271,11 @@ func fakeHourDate(_ hour: Int) -> Date {
     c.hour = hour; c.minute = 0; c.second = 0
     return Calendar.current.date(from: c) ?? Date()
 }
+
+/// --open-globe: 10 s after launch (once the bar is free), open her bar as a tap on the pill does and choose 🌍 on the
+/// mode slide, so the globe bar's compact/classic check (GlobeBar.swift) shows in the log with nobody at the bar; with
+/// --fake-hour N, for each greeting. Nothing at all without the flag.
+let kOpenGlobe = CommandLine.arguments.contains("--open-globe")
 
 /// --always-defib makes EVERY greeting (wake, unlock, login) the defibrillator one. For demos.
 let kAlwaysDefib = CommandLine.arguments.contains("--always-defib")
@@ -456,6 +462,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     }
     private var quizBar: QuizBar?
     private var greetField: NSTextField?
+    /// The 🌍 bar (GlobeBar.swift): the layout it was last built with, the room last measured beside the mode slide,
+    /// the views made for it (each with the bar it was made for and the width it asked for), and its pending check.
+    private var globeLayout = GlobeLayout.classic
+    private var lastRoom: Int?
+    private struct GlobeMade { weak var view: NSView?; weak var bar: NSTouchBar?; let asked: CGFloat }
+    private var globeMade: [NSTouchBarItem.Identifier: GlobeMade] = [:]
+    private var globeCheckGen = 0
+    /// Compact failures already fallen back from in this run (their failureKeys): never a second rebuild for one.
+    private var globeFellBack: Set<String> = []
 
     /// When she last left: system sleep, screen sleep or the lock screen, whichever came first.
     /// Cleared once a greeting has taken it into account.
@@ -548,6 +563,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         }
         if kGamesDemo {
             DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in self?.gamesDemo() }
+        }
+        if kOpenGlobe {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in self?.openGlobeForTest() }
         }
         if kKeys {
             keys.onKey = { [weak self] e in self?.keyPressed(e) }
@@ -911,6 +929,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         case .labs:
             return [kModeItem, .fixedSpaceSmall, kLabsItem, .fixedSpaceSmall, kLabRange, .flexibleSpace, kCloseItem]
         case .life:
+            // compact first (no small spaces between the three, a narrower monitor and sky), unless it has already
+            // failed for this greeting in this room; the classic bar is exactly the one it always was (GlobeBar.swift)
+            globeLayout = GlobeBar.layout(greeting: greetingText(), room: lastRoom) { [globeFellBack] key in
+                globeFellBack.contains(key) || UserDefaults.standard.bool(forKey: key)
+            }
+            if globeLayout == .compact {
+                return [kModeItem, .fixedSpaceSmall, kGreetItem, kPowerItem, kSkyItem, .flexibleSpace, kCloseItem]
+            }
             return [kModeItem, .fixedSpaceSmall, kGreetItem, .fixedSpaceSmall,
                     kPowerItem, .fixedSpaceSmall, kSkyItem, .flexibleSpace, kCloseItem]
         case .game:
@@ -951,6 +977,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         if kTransition, !showingGreeting, !showingIdle, game == nil, moment == nil {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.measureRoom() }
         }
+        if globeBarShowing { scheduleGlobeCheck() }       // the 🌍 bar: did all three make it on? (GlobeBar.swift)
         syncMascot()
         // NOTE: do NOT hide the tray item here. It is the anchor passed to
         // presentSystemModalTouchBar -- hiding it tears down the whole
@@ -1629,6 +1656,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
                 transitionView.play { [weak self] in
                     guard let self, self.isPresented, !self.showingGreeting, !self.showingIdle else { return }
                     self.fullBar?.defaultItemIdentifiers = self.items(for: self.mode)
+                    if self.mode == .life { self.scheduleGlobeCheck() }
                     self.syncMascot()
                     self.refresh()
                 }
@@ -1638,6 +1666,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             }
         }
         fullBar?.defaultItemIdentifiers = items(for: mode)
+        if globeBarShowing { scheduleGlobeCheck() }
         syncMascot()
         refresh()
     }
@@ -1648,7 +1677,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         guard kTransition, isPresented, !showingGreeting, !showingIdle, let close = closeButton,
               let strip = modeScrubber?.scrubber ?? fullBar?.item(forIdentifier: kModeItem)?.view,
               let w1 = strip.window, let w2 = close.window, w1 === w2 else { return }
-        let room = close.convert(close.bounds, to: nil).minX - strip.convert(strip.bounds, to: nil).maxX
+        let stripMaxX = strip.convert(strip.bounds, to: nil).maxX, closeMinX = close.convert(close.bounds, to: nil).minX
+        let room = closeMinX - stripMaxX
+        if let r = GlobeBar.room(stripMaxX: stripMaxX, closeMinX: closeMinX) { lastRoom = r }   // the 🌍 bar's choice
         // a bar caught mid-layout measures nonsense (v1.41 logged -190 pt and squeezed the neuron to 200 pt): keep the
         // last good width then, which a later opening will confirm
         guard room >= 250, room <= 800 else {
@@ -2044,12 +2075,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
 
         case kPowerItem:
             let v = PowerMonitorView()
+            v.compact = globeLayout == .compact            // before it is on screen (the classic tile is unchanged)
+            let w = GlobeBar.widths(globeLayout).monitor
             v.translatesAutoresizingMaskIntoConstraints = false
-            v.widthAnchor.constraint(equalToConstant: PowerMonitorView.preferredWidth).isActive = true
+            v.widthAnchor.constraint(equalToConstant: w).isActive = true
             v.heightAnchor.constraint(equalToConstant: 30).isActive = true
             v.power = PowerMonitor.read()
             powerView = v
             item.view = v
+            globeMade[id] = GlobeMade(view: v, bar: touchBar, asked: w)
             syncMascot()                        // starts it running if its bar is already up
 
         case kQuizItem:
@@ -2118,16 +2152,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
 
         case kSkyItem:
             let v = SkyView()
+            let w = GlobeBar.widths(globeLayout).sky       // it lays its two tiles out from its bounds
             v.translatesAutoresizingMaskIntoConstraints = false
-            v.widthAnchor.constraint(equalToConstant: SkyView.preferredWidth).isActive = true
+            v.widthAnchor.constraint(equalToConstant: w).isActive = true
             v.heightAnchor.constraint(equalToConstant: 30).isActive = true
             if kExplore { v.onOpen = { [weak self] in self?.startGame(.twoCities) } }   // the whole bar: both cities live
             skyView = v
             item.view = v
+            globeMade[id] = GlobeMade(view: v, bar: touchBar, asked: w)
 
         case kGreetItem:
             let f = label(greetingText(), size: 18, weight: .semibold, color: Palette.text)
             greetField = f; item.view = f
+            globeMade[id] = GlobeMade(view: f, bar: touchBar, asked: 0)    // asks for its text's width (checked then)
 
         case kSoonItem:
             item.view = label("🩺  Clinical tools — Phase 3", size: 15, weight: .regular, color: Palette.textDim)
@@ -2153,13 +2190,87 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
 
     // MARK: - Content
 
+    /// The greeting for now (Greeting.text), on the 🌍 bar and in the heartbeat greeting; --fake-hour sets its clock.
     private func greetingText() -> String {
-        let h = Calendar.current.component(.hour, from: Date())
-        switch h {
-        case 5..<12:  return "☀️  Good morning, Loulou"
-        case 12..<18: return "👋  Hey Loulou"
-        case 18..<23: return "🌙  Good evening, Loulou"
-        default:      return "✨  Still up, Loulou?"
+        Greeting.text(hour: kFakeHour ?? Calendar.current.component(.hour, from: Date()))
+    }
+
+    // MARK: - The 🌍 bar's fit (GlobeBar.swift)
+
+    /// Her globe bar is what is up: not a greeting, the idle screen, the disco, a moment, a full-bar game, a switch.
+    private var globeBarShowing: Bool {
+        isPresented && mode == .life && !showingGreeting && !showingIdle && !showingDisco && showingMoment == nil
+            && fullGame == nil && !(kTransition && transitionView.isPlaying)
+    }
+
+    /// The 🌍 bar just went up (or its greeting changed): in 0.6 s, the check. Only the newest one runs.
+    private func scheduleGlobeCheck() {
+        globeCheckGen += 1
+        let gen = globeCheckGen, layout = globeLayout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self, weak bar = fullBar] in
+            guard let self, gen == self.globeCheckGen else { return }   // a newer bar (or greeting) has its own check
+            self.checkGlobe(layout, bar: bar)
+        }
+    }
+
+    /// Are the greeting, the monitor and the sky really on the bar, at the widths they asked for? One log line either
+    /// way. A compact bar that did not fit is remembered (this greeting, this room) and rebuilt classic, ONCE, while it
+    /// is still what she is looking at; a classic bar is only reported.
+    private func checkGlobe(_ layout: GlobeLayout, bar: NSTouchBar?) {
+        guard globeBarShowing, let bar, bar === fullBar else {
+            Log.write("globe bar: \(layout.rawValue), not checked (the bar changed within 0.6 s)")
+            return
+        }
+        guard let close = closeButton, let strip = modeScrubber?.scrubber ?? bar.item(forIdentifier: kModeItem)?.view,
+              let win = strip.window, close.window === win else {
+            Log.write("globe bar: \(layout.rawValue), not checked (the bar is not on screen)")
+            return
+        }
+        if let r = GlobeBar.room(stripMaxX: strip.convert(strip.bounds, to: nil).maxX,
+                                 closeMinX: close.convert(close.bounds, to: nil).minX) { lastRoom = r }
+        let greeting = greetingText()
+        var views: [NSView?] = []
+        let seen: [GlobeBar.Seen] = [(kGreetItem, "greeting"), (kPowerItem, "monitor"), (kSkyItem, "sky")].map { id, name in
+            guard let m = globeMade[id], m.bar === bar, let v = m.view else {
+                views.append(nil)
+                return GlobeBar.Seen(name: name, onBar: false, width: 0, asked: 1)       // never made for this bar
+            }
+            views.append(v)
+            let asked = id == kGreetItem ? v.intrinsicContentSize.width : m.asked
+            return GlobeBar.Seen(name: name, onBar: v.window != nil, width: v.frame.width, asked: asked)
+        }
+        var gaps: (CGFloat, CGFloat)?
+        if let g = views[0], let p = views[1], let s = views[2], seen.allSatisfy({ $0.onBar }) {
+            let (gr, pr, sr) = (g.convert(g.bounds, to: nil), p.convert(p.bounds, to: nil), s.convert(s.bounds, to: nil))
+            gaps = (pr.minX - gr.maxX, sr.minX - pr.maxX)
+        }
+        let key = GlobeBar.failureKey(greeting: greeting, room: lastRoom)
+        var v = GlobeBar.verdict(layout, items: seen, room: lastRoom, greeting: greeting, gaps: gaps)
+        if v.fallBack && globeFellBack.contains(key) {             // never a second rebuild for the same failure
+            v.line = v.line.replacingOccurrences(of: "; back to the classic layout", with: "; already fell back once, left as it is")
+            v.fallBack = false
+        }
+        Log.write(v.line)
+        shown(v.line)
+        guard v.fallBack else { return }
+        globeFellBack.insert(key)
+        UserDefaults.standard.set(true, forKey: key)               // this greeting in this room: classic from now on
+        openBar()                                                  // a fresh bar: items(for: .life) builds it classic
+    }
+
+    /// --open-globe: as if she tapped the pill, then chose 🌍 on the mode slide (waits for the launch greeting).
+    private func openGlobeForTest(tries: Int = 0) {
+        guard !showingGreeting, !showingDisco, showingMoment == nil, fullGame == nil else {
+            if tries < 15 { DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.openGlobeForTest(tries: tries + 1) } }
+            else { Log.write("open globe (test): the bar stayed busy, not opened") }
+            return
+        }
+        Log.write("open globe (test): the pill, then 🌍")
+        trayTapped()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self, self.isPresented, !self.showingGreeting, !self.showingIdle, !self.showingDisco,
+                  self.showingMoment == nil, self.fullGame == nil else { Log.write("open globe (test): the bar changed, stopped"); return }
+            self.selectMode(.life)
         }
     }
 
@@ -2353,7 +2464,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         powerView?.power = shown
         pomoView?.mascot.lowBattery = !shown.onAC && shown.percent <= 15
         skyView?.refreshIfNeeded()
-        greetField?.stringValue = greetingText()
+        let greeting = greetingText()
+        if let f = greetField, f.stringValue != greeting {
+            f.stringValue = greeting
+            if globeBarShowing { scheduleGlobeCheck() }    // a new hour's greeting may be wider: does all still fit?
+        }
         if !showingGreeting { pomoView?.needsDisplay = true }
         horizonView?.needsDisplay = true
     }

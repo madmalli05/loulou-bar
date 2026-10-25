@@ -21,6 +21,7 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     src/Log.swift              ~/Library/Logs/LoulouBar.log
     src/BugMark.swift          the 🐞 bug mark: the block it writes to the log (pure, tested by tools/preview/bugmark.swift)
     src/Sky.swift              two-city sky: Beirut + Montreal, real sun/moon, tap for times
+    src/GlobeBar.swift         the greeting by the hour, and the 🌍 bar's compact-or-classic fit (pure, tools/preview/globe.swift)
     src/Mascot.swift           the mascot's drawing (a coffee mug; the v1.9 heart is behind MascotArt.style): a pose in, pixels out (no state, no clock)
     src/MascotAnimator.swift   its timeline: event-driven, injectable clock, pausable
     src/Wardrobe.swift         the mug's outfits (MugOutfit, Wardrobe) and their drawing, plus the dress-up sparkles
@@ -40,11 +41,11 @@ Args: --placement 0 --greet-seconds 6   (add --fast to test the pomodoro in seco
     calendar  deadline horizon, 30-day axis, tap cycles the label
     pill      weight slider + dose readout (STUDY AID ONLY - not a clinical tool)
     tube      lab reference scrubber, lookup only
-    globe     power, two-city sky (tap: both clock times), greeting
+    globe     greeting, power, two-city sky (tap: Two Cities); compact when it fits beside her Control Strip, else classic
 
 ## Bug marks (🐞): Layal marks a moment, Ahmad reads it
 What she does: when something goes wrong (or is great), she swipes the mode slide to its end and taps 🐞, the
-last cell after 🧠. The cell shows a green ✓ "noted" for 1.5 s (and the trackpad taps if a finger is resting on
+last cell after 🧠. The cell shows a green ✓ over "Wosel" for 1.5 s (and the trackpad taps if a finger is resting on
 it: the haptics need one), and that is all: her mode, her bar and the selection stay exactly as they were. (The
 slide only: the old `--classic-modes` row has no 🐞.)
 
@@ -101,7 +102,8 @@ once it passes ~200 KB, so read marks soon after.
     switching to any other app brings it back).
   - An NSScrubberTextItemView's label needs its cell's size (the text plus ~7 pt of the label's own insets) inside
     its 38 pt field (a 40 pt cell): "✓ noted" on one line measured 33 pt of text at 8 pt and still drew "✓ not…" ("✓ no…" at 8.5).
-    The 🐞 cell's "noted" is two lines (a ✓ over the word); tools/preview/bugmark.swift checks cellSize, not the text.
+    The 🐞 cell's flash ("Wosel" since it stopped saying "noted": 31.7 pt of its 38 pt field) is two lines (a ✓ over
+    the word); tools/preview/bugmark.swift checks cellSize, not the text.
   - Do NOT call Process.waitUntilExit() (or anything else that spins the run
     loop) on the main thread while a bar is being presented. AppKit's Touch Bar
     code runs re-entrantly and aborts with "collection mutated while being
@@ -187,7 +189,10 @@ once it passes ~200 KB, so read marks soon after.
     132pt wide, never wider than the old text (up to 135pt): the bar has overflowed before. It runs
     only while the globe bar is on screen (syncMascot pauses it). `--fake-battery 12` shows any
     battery level on the real bar without draining it. `bash tools/preview.sh power out.png` renders
-    every state, the real bar around it, and an animated tour.
+    every state, the real bar around it, and an animated tour. COMPACT (`compact`, 100 pt, the crowded globe bar's):
+    only the trace narrows (26 pt, its 52 columns with it) and sweeps at 20 pt/s instead of 38 so it still shows
+    1.1 s (more than a beat at 62 bpm); every readout keeps its font and place (the widest, "199 wpm", ends at
+    98.9 of 100 pt) and CODE BLUE goes on two lines over the trace. The 132 pt tile is pixel-identical to before.
   - The Control Strip pill can be a small doctor instead of the emoji (src/Doctor.swift draws her,
     src/DoctorPill.swift directs and hosts her). PHASE 1 (v1.14): only with `--doctor-reel`, which plays
     every activity on a loop (wave, walk, stand, study, patient, coffee, rest, cheer, sleep, ~54 s a
@@ -323,6 +328,22 @@ once it passes ~200 KB, so read marks soon after.
     v1.28 asked for 560 pt and drew 0 FRAMES on the real bar: the Touch Bar silently leaves out an item that does not
     fit. Her bar has 430 pt between the mode slide and the close box; the app measures that room when a mode bar
     opens (log 'bar room: N pt') and sizes the transition to it (402 pt there).
+  - THE 🌍 BAR'S FIT (src/GlobeBar.swift). Since Ahmad added a screenshot button to her Control Strip the room is
+    346 pt and the classic globe bar (greeting, small space, monitor 132, small space, sky 100) lost the sky. So it
+    tries its luck COMPACT first: no small spaces between the three, the monitor at 100 pt, the sky at 72 pt (its
+    tiles follow its width; the sun's arc is never taller than a half circle so it passes under the flags). 0.6 s
+    after the globe bar goes up (and when the hour changes its greeting) it checks that the greeting, the monitor and
+    the sky each have a window and their width, and logs ONE line: 'globe bar: compact, all on the bar (greeting N pt,
+    monitor N pt, sky N pt; gaps N/N pt; room N pt)', or 'globe bar: compact did not fit (room N pt, '<greeting>'):
+    sky NOT on the bar; back to the classic layout', or 'globe bar: classic, ...'. A compact failure is remembered
+    in UserDefaults under 'globeCompactFailed.<room>.<greeting>' and the bar is rebuilt classic ONCE, only while the
+    globe bar is still what she is looking at; that greeting in that room is classic from then on (no loop, no
+    flicker); another room or greeting tries compact again. Forget them all:
+    `defaults read ca.loulou.touchbar | grep globeCompactFailed`, then `defaults delete ca.loulou.touchbar "<key>"`.
+    The greeting (Greeting.text, also the heartbeat greeting's): 5-12 "☀️  Sabaho Loulou", 12-18 "👋  Hey Loulou",
+    18-23 "🌙  Bonsoir, Loulou", 23-5 "✨  Still up, Loulou?"; `--fake-hour N` sets its clock. `--open-globe`: 10 s
+    after launch, the pill and then 🌍, as if she chose it (with `--fake-hour 9 / 13 / 19 / 2`, each greeting).
+    `bash tools/preview.sh globe` proves the decision and the fallback; `power` and `sky` render the compact views.
   - HEADPHONES (default since v1.31; `--no-headphones` turns it off; proven with AirPods Pro on her Mac): AudioWatch (src/AudioWatch.swift) follows the default sound
     output with CoreAudio property listeners (no permission, no polling): Bluetooth or wired headphones = on (a
     Bluetooth speaker / soundbar / HomePod / TV does not count). Then the pomodoro mug hops into BLACK over-ears
@@ -395,7 +416,7 @@ once it passes ~200 KB, so read marks soon after.
     house and hospital on the whole bar, the helix beside the Control Strip); a long press pins one (UserDefaults
     idleScreen.kind). It comes after 45 s with nobody touching the Touch Bar WHATEVER is on it (Chrome's video controls
     included: those used to own the bar and the idle never came); a tap gives the bar back to what was there.
-    `--fake-hour N` sets the doctor's, the house's and the hospital's clocks. All animation is 60 fps only while
+    `--fake-hour N` sets the doctor's, the house's and the hospital's clocks (and the greeting's). All animation is 60 fps only while
     something moves, and every cached image is at 2x or more whatever the context reports (v1.41.1's Two Cities was
     pixelated on the real bar because its caches took the 1x a Touch Bar context reports).
   - Going back: every build is archived on her Mac. `bash ~/Documents/loulou/rollback.sh 1.10`

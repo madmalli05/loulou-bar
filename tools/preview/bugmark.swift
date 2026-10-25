@@ -7,8 +7,8 @@ _ = NSApplication.shared
 // the 🐞 tap, not the tap itself; keys and pointer, not the idle time the tap resets; both uptimes by the wall clock);
 // the README's promise about the haptic; and the mode slide built exactly as the app builds it
 // (ModeScrubber(modes:selected:)): 🐞 is its last cell, it costs no width, a tap on it calls onBug and never the mode
-// path, the selection stays on her mode, "✓ noted" fits the cell whole and goes back to 🐞 with no timer left. Stills of
-// the slide (opened, swiped to the end, noted) at real size.
+// path, the selection stays on her mode, "✓ Wosel" fits the cell whole and goes back to 🐞 with no timer left. Stills of
+// the slide (opened, swiped to the end, tapped) at real size.
 
 var failures = 0
 func check(_ name: String, _ ok: Bool, _ detail: String = "") {
@@ -345,16 +345,16 @@ do {
           "selected \(ms.scrubber.selectedIndex)")
     let tf = onScreen(ms, ms.bugIndex)?.textField
     let green = (tf?.attributedStringValue.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor) == NSColor.systemGreen
-    check("the cell on screen says a green ✓ over \"noted\" (two lines), one timer pending",
-          tf?.stringValue == "✓\nnoted" && green && ms.noted && ms.notedTimer?.isValid == true,
+    check("the cell on screen says a green ✓ over \"Wosel\" (two lines), one timer pending",
+          tf?.stringValue == "✓\nWosel" && green && ms.noted && ms.notedTimer?.isValid == true,
           "'\((tf?.stringValue ?? "nil").replacingOccurrences(of: "\n", with: "⏎"))'")
-    check("a cell made afresh while noted (scrolled away and back) says it too", cell(ms, ms.bugIndex)?.textField.stringValue == "✓\nnoted")
+    check("a cell made afresh while it says Wosel (scrolled away and back) says it too", cell(ms, ms.bugIndex)?.textField.stringValue == "✓\nWosel")
     check("the mode cells never say it (their own cells)", cell(ms, 0)?.textField.stringValue == all[0].glyph
           && cell(ms, all.count - 1)?.textField.font?.pointSize == 20)
     w.contentView?.layoutSubtreeIfNeeded()
     spin(0.1)
     // what the label really needs is its cell's size, the label's own insets and all: the bare text is not enough (at
-    // 8.5 pt "✓ noted" measured 35.3 pt, under its 38 pt field, and still drew "✓ no…")
+    // 8.5 pt "✓ noted", the word it said before Wosel, measured 35.3 pt, under its 38 pt field, and still drew "✓ no…")
     func fit(_ item: NSView?) -> (ok: Bool, detail: String) {
         guard let item, let f = (item as? NSScrubberTextItemView)?.textField, let need = f.cell?.cellSize else { return (false, "no cell") }
         let r = f.convert(f.bounds, to: item)
@@ -364,26 +364,26 @@ do {
                            need.width, need.height, r.width, r.height, r.minX, r.minY, item.bounds.width, item.bounds.height))
     }
     let f = fit(onScreen(ms, ms.bugIndex))
-    check("\"✓ noted\" fits the 40 x 30 pt cell whole, both lines, nothing cut", f.ok, f.detail)
+    check("\"✓ Wosel\" fits the 40 x 30 pt cell whole, both lines, nothing cut", f.ok, f.detail)
     // the check catches the one-line version that was cut on screen
     let probe = ms.scrubber.makeItem(withIdentifier: NSUserInterfaceItemIdentifier("bug"), owner: nil)    // a bug cell, made as the slide makes it
     if let p = probe as? NSScrubberTextItemView {
         p.frame = NSRect(x: 0, y: 0, width: 40, height: 30)
         p.textField.font = .systemFont(ofSize: 8.5, weight: .semibold)
-        p.textField.stringValue = "✓ noted"
+        p.textField.stringValue = "✓ Wosel"
         w.contentView?.addSubview(p)                                   // laid out on the window, like the slide's own cells
         p.layoutSubtreeIfNeeded()
     }
     let one = fit(probe)
     probe?.removeFromSuperview()
-    check("the fit check catches one line of \"✓ noted\" at 8.5 pt (it was cut to \"✓ no…\")", !one.ok, one.detail)
-    stills.append(("tapped: \"✓ noted\" for 1.5 s, the selection stays on 🧪", cached(w.contentView!)))
+    check("the fit check catches one line of \"✓ Wosel\" at 8.5 pt (one line of \"✓ noted\" was cut to \"✓ no…\")", !one.ok, one.detail)
+    stills.append(("tapped: \"✓ Wosel\" for 1.5 s, the selection stays on 🧪", cached(w.contentView!)))
 
     // a second tap during the flash, and the scrubber selecting the bug only AFTER telling its delegate
     ms.scrubber(ms.scrubber, didSelectItemAt: ms.bugIndex)
     ms.scrubber.selectedIndex = ms.bugIndex
     spin(0.1)
-    check("a second tap while it says noted is the same mark (a double tap is one mark)", bugs == 1 && picked.isEmpty)
+    check("a second tap while it says Wosel is the same mark (a double tap is one mark)", bugs == 1 && picked.isEmpty)
     check("a selection the scrubber makes after the callback is put back on her mode on the next turn", ms.scrubber.selectedIndex == labs,
           "selected \(ms.scrubber.selectedIndex)")
 

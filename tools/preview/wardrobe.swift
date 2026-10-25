@@ -130,7 +130,7 @@ let ecgW = ECGGreetingView.preferredWidth, z = ECGGreetingView.mugZone
 func greetingFrame(_ o: MugOutfit, t: Double, scale sc: CGFloat) -> CGImage? {
     Wardrobe.current = o
     let v = ECGGreetingView(); v.frame = NSRect(x: 0, y: 0, width: ecgW, height: 30)
-    v.text = "Good morning, Loulou"; v.prepare(.welcome); v.seek(t)
+    v.text = "Sabaho Loulou"; v.prepare(.welcome); v.seek(t)
     let (fr, fg) = newSheet(Int(ecgW * sc), Int(30 * sc))
     NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = fg
     let cg = fg.cgContext

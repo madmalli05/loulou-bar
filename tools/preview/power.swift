@@ -9,7 +9,9 @@ NSApp.setActivationPolicy(.accessory)
 // top-down host and compares the pixels. Its clock: 60 fps only while the globe bar is on screen (the
 // simulations below step it in 60 fps frames), and what a frame costs in a 2x bitmap and through a
 // layer-backed window. FRAMES=<dir> also writes every tour frame as a PNG (GIF palettes shift with the
-// content, so before/after proofs compare these instead).
+// content, so before/after proofs compare these instead). Then the COMPACT tile (100 pt, the crowded globe bar's):
+// the narrower trace's columns, more than a beat on screen, every readout whole inside the tile, nothing drawn
+// outside it, both hosts, stills, and the compact globe bar in her 346 pt room.
 
 var failures = 0
 func check(_ name: String, _ ok: Bool, _ detail: String = "") {
@@ -204,7 +206,7 @@ func globeBar(_ g: NSGraphicsContext, origin: CGPoint, scale: CGFloat, power: Po
         x += 38 + 8
         // greeting text
         let gf = NSFont.systemFont(ofSize: 18, weight: .semibold)
-        let gt = "☀️  Good morning, Loulou" as NSString
+        let gt = Greeting.text(hour: 9) as NSString
         gt.draw(at: NSPoint(x: x, y: (H - gf.boundingRectForFont.height) / 2), withAttributes: [.font: gf, .foregroundColor: Palette.text])
         x += gt.size(withAttributes: [.font: gf]).width + 8
         // power
@@ -575,10 +577,199 @@ do {
     check("a frame costs well under 5 ms, both ways", worst < 5, String(format: "(%.2f ms)", worst))
 }
 
+
+// =========================================================================== 7. the compact tile (100 pt)
+print("7. the compact tile (\(Int(PowerMonitorView.compactWidth)) pt, the crowded globe bar's)")
+let CW = PowerMonitorView.compactWidth
+func compactMonitor(_ st: PowerState) -> PowerMonitorView {
+    let v = PowerMonitorView()
+    v.compact = true
+    v.frame = NSRect(x: 0, y: 0, width: CW, height: H)
+    v.log = { _ in }
+    v.recordsText = true
+    v.power = st
+    return v
+}
+/// Draws `v` (its own width) at `scale` into a bitmap `extra` pt wider than the view, top-down or bottom-up.
+func renderAt(_ v: PowerMonitorView, scale: CGFloat, extra: CGFloat = 0, flipped: Bool = true) -> NSBitmapImageRep {
+    let w = v.bounds.width
+    let (b, bg) = newSheet(Int((w + extra) * scale), Int(H * scale))
+    NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = bg
+    NSColor.black.setFill(); NSRect(x: 0, y: 0, width: b.pixelsWide, height: b.pixelsHigh).fill()
+    drawTopDown(bg, origin: .zero, scale: scale, height: H, flipped: flipped) { v.draw(v.bounds) }
+    NSGraphicsContext.restoreGraphicsState()
+    return b
+}
+do {
+    let v = PowerMonitorView(); v.compact = true
+    check("PowerMonitorView() made compact is still wired like every view on the bar", tapViewWiringProblem(v) == nil)
+    let classic = PowerMonitorView()
+    check("the classic tile is untouched: a 58 pt trace of 116 half-point columns at 38 pt/s",
+          classic.traceColumns == 116 && classic.traceRange == 6...64 && classic.geometry == .classic && classic.readoutX == 71)
+    let g = v.geometry
+    check("compact: the buffer follows the narrower trace (one column per half point)",
+          v.traceColumns == Int(g.width * 2) && v.traceRange.upperBound - v.traceRange.lowerBound == g.width,
+          String(format: "(%.0f pt, %d columns, x %.0f...%.0f)", g.width, v.traceColumns, v.traceRange.lowerBound, v.traceRange.upperBound))
+    // column c is drawn at traceX0 + c / 2; the write head's dot (radius 3) must stay clear of the readout
+    let lastX = v.traceRange.lowerBound + CGFloat(v.traceColumns - 1) / 2
+    check("compact: the last column and the write head's dot stay left of the readout", lastX <= v.traceRange.upperBound && lastX + 3 < v.readoutX,
+          String(format: "(last column at %.1f, dot to %.1f, readout from %.0f)", lastX, lastX + 3, v.readoutX))
+    let window = Double(g.cols - g.gapCols) / 2 / Double(g.speed)
+    let cw = Double(PowerMonitorView.TraceGeometry.classic.cols - PowerMonitorView.TraceGeometry.classic.gapCols) / 2 / Double(PowerMonitorView.TraceGeometry.classic.speed)
+    check("compact: the trace on screen holds more than one beat at the slowest rate (62 bpm)", window > 60.0 / 62,
+          String(format: "(%.2f s on screen at %.0f pt/s vs %.2f s for a beat; classic %.2f s)", window, g.speed, 60.0 / 62, cw))
+    let gapT = Double(g.gapCols) / 2 / Double(g.speed), gapC = Double(PowerMonitorView.TraceGeometry.classic.gapCols) / 2 / Double(PowerMonitorView.TraceGeometry.classic.speed)
+    let hotT = Double(g.hotCols) / 2 / Double(g.speed), hotC = Double(PowerMonitorView.TraceGeometry.classic.hotCols) / 2 / Double(PowerMonitorView.TraceGeometry.classic.speed)
+    check("compact: the erased gap and the hot run last about as long as on the classic tile", abs(gapT / gapC - 1) < 0.15 && abs(hotT / hotC - 1) < 0.15,
+          String(format: "(gap %.2f s vs %.2f s, hot run %.2f s vs %.2f s)", gapT, gapC, hotT, hotC))
+    // compact set back off: the classic trace again, from a clean start
+    let back = PowerMonitorView(); back.compact = true; back.compact = false
+    check("compact switched back off: the classic geometry and buffer again", back.geometry == .classic && back.traceColumns == 116)
+}
+
+/// Every state the tile can show, made compact (or classic, to hold the same rule to the old tile).
+func readoutStates(_ make: @escaping (PowerState) -> PowerMonitorView) -> [(String, PowerMonitorView)] {
+    var out: [(String, PowerMonitorView)] = []
+    func add(_ name: String, _ v: PowerMonitorView) { out.append((name, v)) }
+    add("on mains, 100%", { let v = make(ps(100, ac: true)); run(v, 4); return v }())
+    add("charging, 100%", { let v = make(ps(100, ac: true, charging: true)); run(v, 4); return v }())
+    add("charging, 45%", { let v = make(ps(45, ac: true, charging: true)); run(v, 4); return v }())
+    add("battery 100%, 99h59m", { let v = make(ps(100, mins: 5999)); run(v, 4); return v }())
+    add("battery 82%, 4h12m", { let v = make(ps(82, mins: 252)); run(v, 4); return v }())
+    add("battery 60%, no estimate yet: on battery", { let v = make(ps(60)); run(v, 4); return v }())
+    add("battery 27%, 1h02m", { let v = make(ps(27, mins: 62)); run(v, 4); return v }())
+    add("battery 12%, 0h24m", { let v = make(ps(12, mins: 24)); run(v, 4); return v }())
+    add("CODE BLUE 4%, 0h08m (dim)", { let v = make(ps(12, mins: 24)); run(v, 2); v.power = ps(4, mins: 8); run(v, 4); runToBreath(v, 0); return v }())
+    add("CODE BLUE 5%, on battery (bright)", { let v = make(ps(12, mins: 24)); run(v, 2); v.power = ps(5); run(v, 4); runToBreath(v, 0.5); return v }())
+    add("CODE BLUE, typing: no wpm, the runtime stays", { let v = make(ps(12, mins: 24)); v.paused = false; run(v, 2); v.power = ps(4, mins: 8); run(v, 4)
+        for _ in 0..<12 { v.keystroke(.letter); v.step(0.05) }; return v }())
+    add("MAINS LOST, OFF GRID (flash on)", { let v = make(ps(100, mins: 300)); run(v, 3); v.offGrid(); v.step(0.1); return v }())
+    add("MAINS LOST, OFF GRID (flash off)", { let v = make(ps(100, mins: 300)); run(v, 3); v.offGrid(); v.step(0.3); return v }())
+    add("typing, 66 wpm", { let v = make(ps(82, mins: 252)); v.paused = false; run(v, 2)
+        var keys = typist(from: v.time), clock = v.time; let end = v.time + 4.4; while v.time < end { frame(v, &keys, &clock) }; return v }())
+    add("typing, 199 wpm (the most it shows)", { let v = make(ps(100, ac: true)); v.paused = false; run(v, 2)
+        for _ in 0..<12 { v.keystroke(.letter); v.step(0.02) }; v.step(0.5); return v }())
+    // Clear! pulses up to 7% bigger: take the frame where it is biggest
+    add("Clear! at its biggest", { () -> PowerMonitorView in
+        var best: PowerMonitorView? = nil, bestW: CGFloat = 0
+        for k in 0..<36 {
+            let v = make(ps(12, mins: 24)); run(v, 2); v.power = ps(4, mins: 8); run(v, 4); v.power = ps(4, ac: true, charging: true)
+            run(v, 0.3 + Double(k) * 0.045)
+            _ = renderAt(v, scale: 1)
+            let r = v.textDrawn.filter { $0.text == "Clear!" || $0.text == "⚡" }.reduce(NSRect.null) { $0.union($1.rect) }
+            if r.width > bestW { bestW = r.width; best = v }
+        }
+        return best!
+    }())
+    add("ROSC", { let v = make(ps(12, mins: 24)); run(v, 2); v.power = ps(4, mins: 8); run(v, 4); v.power = ps(4, ac: true, charging: true)
+        run(v, PowerMonitorView.clearLength + 1.3); return v }())
+    return out
+}
+let compactStates = readoutStates(compactMonitor)
+do {
+    let typed199 = compactStates.first { $0.0.hasPrefix("typing, 199") }!.1
+    check("the widest readout really is up: \(typed199.typingWPM.map { "\($0) wpm" } ?? "none")", typed199.typingWPM == 199)
+    var worstRight: (CGFloat, String) = (0, ""), outside = 0, bad: [String] = [], hostsWorst = 0.0
+    for (name, v) in compactStates {
+        let rep = renderAt(v, scale: 3, extra: 20)            // also lays its text out (recordsText)
+        let w = v.bounds.width
+        // 1. every piece of text whole inside the tile, clear of its 1 pt border (the tile is inset 0.5, stroked 1)
+        for t in v.textDrawn {
+            if t.rect.minX < 1 || t.rect.maxX > w - 1 { bad.append("\(name): '\(t.text)' at \(Int(t.rect.minX))...\(String(format: "%.1f", t.rect.maxX))") }
+            if t.rect.maxX > worstRight.0 { worstRight = (t.rect.maxX, "'\(t.text)' (\(name))") }
+        }
+        // 2. the readout beside the trace (never over it); CODE / BLUE over the trace (never over the readout)
+        for t in v.textDrawn where ["%", "⌨", "ROSC", "✓"].contains(t.text) || t.text.hasSuffix("wpm") || t.text.first?.isNumber == true
+            || ["on mains", "charging", "on battery"].contains(t.text) || t.text.contains("h") && t.text.hasSuffix("m") {
+            if t.rect.minX < v.readoutX - 1 { bad.append("\(name): '\(t.text)' starts at \(t.rect.minX), over the trace") }
+        }
+        for t in v.textDrawn where t.text == "CODE" || t.text == "BLUE" || t.text == "CODE BLUE" {
+            if t.rect.maxX > v.readoutX - 2 { bad.append("\(name): '\(t.text)' reaches \(t.rect.maxX), into the readout") }
+        }
+        for t in v.textDrawn where t.text == "OFF GRID" {
+            if t.rect.minX < v.traceRange.upperBound { bad.append("\(name): OFF GRID over the trace") }
+        }
+        if v.textDrawn.isEmpty { bad.append("\(name): no text recorded") }
+        // 3. nothing at all drawn outside the view (the glow, the dot, a halo)
+        for y in 0..<rep.pixelsHigh { for x in Int(w * 3)..<rep.pixelsWide {
+            let c = rep.colorAt(x: x, y: y)!; if c.redComponent + c.greenComponent + c.blueComponent > 0.03 { outside += 1 }
+        } }
+        hostsWorst = max(hostsWorst, meanDiff(renderAt(v, scale: 3, flipped: false), renderAt(v, scale: 3, flipped: true)))
+    }
+    check("compact: every readout it can show is whole inside the 100 pt tile, at its own size (\(compactStates.count) states)", bad.isEmpty,
+          bad.isEmpty ? String(format: "(the widest ends at %.1f of %.0f pt: %@)", worstRight.0, CW, worstRight.1) : bad.joined(separator: "; "))
+    check("compact: nothing drawn outside the tile", outside == 0, "(\(outside) pixels)")
+    check("compact: the same picture on both hosts", hostsWorst < 1.0, String(format: "(%.4f / 255)", hostsWorst))
+    // the same rule holds on the classic tile (its readout is where it always was)
+    let classicBad = readoutStates({ st in let v = newMonitor(st); v.recordsText = true; return v }).flatMap { (name, v) -> [String] in
+        _ = renderAt(v, scale: 1)
+        return v.textDrawn.filter { $0.rect.minX < 1 || $0.rect.maxX > W - 1 }.map { "\(name): '\($0.text)' to \(String(format: "%.1f", $0.rect.maxX))" }
+    }
+    check("classic: the same readouts are whole inside the 132 pt tile too", classicBad.isEmpty, classicBad.joined(separator: "; "))
+    // the code blue words on the narrow trace: stacked, each centred on it
+    let cb = compactStates.first { $0.0.hasPrefix("CODE BLUE 4%") }!.1
+    let words = cb.textDrawn.filter { $0.text == "CODE" || $0.text == "BLUE" }
+    let mid = (cb.traceRange.lowerBound + cb.traceRange.upperBound) / 2
+    check("compact code blue: CODE over BLUE, centred on the trace", words.count == 2 && words[0].rect.minY < words[1].rect.minY
+          && words.allSatisfy { abs($0.rect.midX - mid) < 0.5 }, words.map { "\($0.text) \(String(format: "%.1f...%.1f", $0.rect.minX, $0.rect.maxX))" }.joined(separator: ", "))
+}
+do {
+    // stills at real size (2x pixels, magnified 4x), and the compact tile beside the classic one
+    let mag: CGFloat = 4, cw = CW * 2 * mag + 30, ch = H * 2 * mag + 30, cols = 2
+    let rows = (compactStates.count + cols - 1) / cols
+    let (rep, g) = newSheet(Int(CGFloat(cols) * cw + 20), Int(CGFloat(rows) * ch + 16))
+    NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = g
+    NSColor(white: 0.06, alpha: 1).setFill(); NSRect(x: 0, y: 0, width: rep.pixelsWide, height: rep.pixelsHigh).fill()
+    for (i, (name, v)) in compactStates.enumerated() {
+        let ox = 20 + CGFloat(i % cols) * cw, oy = CGFloat(rep.pixelsHigh) - 8 - CGFloat(i / cols + 1) * ch
+        label(name, ox, oy + H * 2 * mag + 6, size: 13)
+        g.cgContext.interpolationQuality = .none
+        g.cgContext.draw(renderAt(v, scale: 2).cgImage!, in: CGRect(x: ox, y: oy, width: CW * 2 * mag, height: H * 2 * mag))
+    }
+    NSGraphicsContext.restoreGraphicsState()
+    try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: pathFor("compact.png")))
+}
+do {
+    // the compact globe bar in her 346 pt room, every greeting: the mode slide, a small space, then greeting, monitor and
+    // sky with no small spaces between them, the close box. ASSUMED: the bar adds no gap of its own between items and a
+    // small space is 8 pt (the real bar's own spacing is what the "globe bar:" log line reports).
+    let room: CGFloat = 346, slide: CGFloat = 190, sc: CGFloat = 3, barW = slide + room + 36
+    let (rep, g) = newSheet(Int(barW * sc + 40), Int((H * sc + 30) * 4 + 20))
+    NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = g
+    NSColor(white: 0.06, alpha: 1).setFill(); NSRect(x: 0, y: 0, width: rep.pixelsWide, height: rep.pixelsHigh).fill()
+    for (i, text) in Greeting.all.enumerated() {
+        let oy = CGFloat(rep.pixelsHigh) - 10 - CGFloat(i + 1) * (H * sc + 30)
+        let gf = NSFont.systemFont(ofSize: 18, weight: .semibold)
+        let gw = ceil((text as NSString).size(withAttributes: [.font: gf]).width) + 4          // the label's own ~4 pt
+        let used = 8 + gw + CW + SkyView.compactWidth
+        label("\(text): 8 + \(Int(gw)) + \(Int(CW)) + \(Int(SkyView.compactWidth)) = \(Int(used)) of \(Int(room)) pt (\(Int(room - used)) to spare, before any gaps the bar adds)", 20, oy + H * sc + 6, size: 12)
+        drawTopDown(g, origin: CGPoint(x: 20, y: oy), scale: sc, height: H) {
+            NSColor.black.setFill(); NSRect(x: 0, y: 0, width: barW, height: H).fill()
+            NSColor.white.withAlphaComponent(0.14).setFill()
+            NSBezierPath(roundedRect: NSRect(x: 0, y: 0, width: slide, height: H), xRadius: 6, yRadius: 6).fill()
+            ("🌍 ✨ 🧠 🐞" as NSString).draw(at: NSPoint(x: 10, y: 4), withAttributes: [.font: NSFont.systemFont(ofSize: 18)])
+            var x = slide + 8
+            (text as NSString).draw(at: NSPoint(x: x + 2, y: (H - gf.boundingRectForFont.height) / 2), withAttributes: [.font: gf, .foregroundColor: Palette.text])
+            x += gw
+            let m = compactMonitor(ps(81, mins: 1200)); run(m, 3)
+            let cg = NSGraphicsContext.current!.cgContext
+            cg.saveGState(); cg.translateBy(x: x, y: 0); m.draw(m.bounds); cg.restoreGState()
+            x += CW
+            let sv = SkyView(); sv.frame = NSRect(x: 0, y: 0, width: SkyView.compactWidth, height: H)
+            cg.saveGState(); cg.translateBy(x: x, y: 0); sv.draw(sv.bounds); cg.restoreGState()
+            NSColor.white.withAlphaComponent(0.14).setFill()
+            NSBezierPath(roundedRect: NSRect(x: slide + room, y: 0, width: 36, height: H), xRadius: 6, yRadius: 6).fill()
+            ("✕" as NSString).draw(at: NSPoint(x: slide + room + 11, y: 6), withAttributes: [.font: NSFont.systemFont(ofSize: 15), .foregroundColor: Palette.text])
+        }
+    }
+    NSGraphicsContext.restoreGraphicsState()
+    try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: pathFor("compact-bar.png")))
+}
+
 print(String(format: "orientation check, code blue + typing stills: worst mean pixel difference %.4f / 255 -> %@", newWorst,
              newWorst < 1.0 ? "SAME PICTURE ON BOTH HOSTS" : "HOSTS DISAGREE"))
 check("code blue and typing stills: the same picture on both hosts", newWorst < 1.0, String(format: "(%.4f / 255)", newWorst))
 print("\nframe cost: " + costLine)
 print("\n" + (failures == 0 ? "ALL CHECKS PASS" : "\(failures) CHECK(S) FAILED"))
-print("wrote \(outPath), -bar.png, -tour.gif, -codeblue.png, -revive.gif, -typing.png, -typing.gif")
+print("wrote \(outPath), -bar.png, -tour.gif, -codeblue.png, -revive.gif, -typing.png, -typing.gif, -compact.png, -compact-bar.png")
 if failures > 0 { exit(1) }

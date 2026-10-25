@@ -29,6 +29,14 @@ import Cocoa
 // Same footprint as the text readout it replaces (see preferredWidth): the globe
 // bar has overflowed before, so this is not allowed to be wider.
 //
+// COMPACT (compactWidth, 100 pt): the crowded globe bar's tile, when the Control
+// Strip leaves too little room for the greeting, the monitor and the sky at their
+// classic widths. Only the trace gets narrower (26 pt instead of 58, its columns
+// with it) and sweeps more slowly (20 pt/s instead of 38) so it still holds more
+// than one beat at 62 bpm; every readout keeps its font, its size and its place
+// beside the trace, and CODE BLUE goes on two lines over the narrow trace. Set
+// `compact` before the view is on screen. The 132 pt picture is unchanged.
+//
 // Animation budget: it only runs while the bar is on screen (paused otherwise),
 // at 60 fps, drawing ~100 line segments (~0.3 ms a frame, a few % of a core).
 // Everything moves by the clock (step(dt) with the real time since the last
@@ -43,6 +51,36 @@ final class PowerMonitorView: NSButton {
 
     /// Never wider than the text it replaces ("🔋 62% · 3h12m" at 15pt). tools/preview/power.swift measures it.
     static let preferredWidth: CGFloat = 132
+    /// The compact tile on a crowded globe bar (`compact`): every readout still fits whole (tools/preview/power.swift).
+    static let compactWidth: CGFloat = 100
+
+    /// The trace's shape: the classic 132 pt tile's, or the compact one's. The gap and the hot run cover the same
+    /// time in both (gapCols / speed, hotCols / speed); the compact trace shows ~1.1 s, more than a beat at 62 bpm.
+    struct TraceGeometry: Equatable {
+        let width: CGFloat           // points
+        let speed: CGFloat           // points per second the write head travels
+        let gapCols: Int             // erased columns ahead of the head
+        let hotCols: Int             // the freshest columns, drawn hotter
+        /// Half-point columns: crisp on a 2x display. Column c is drawn at x = traceX0 + c / 2.
+        var cols: Int { Int(width * 2) }
+        static let classic = TraceGeometry(width: 58, speed: 38, gapCols: 14, hotCols: 22)
+        static let compact = TraceGeometry(width: 26, speed: 20, gapCols: 8, hotCols: 12)
+    }
+
+    /// The compact tile (compactWidth wide): a narrower, slower trace, the same readouts. Set it before the view is on
+    /// screen; changing it starts the trace afresh (a flat line, then the rhythm sweeps in).
+    var compact = false {
+        didSet {
+            guard compact != oldValue else { return }
+            geometry = compact ? .compact : .classic
+            buf = [Float](repeating: 0, count: geometry.cols)
+            spikes = [Bool](repeating: false, count: geometry.cols)
+            head = 0
+            colAccum = 0
+            needsDisplay = true
+        }
+    }
+    private(set) var geometry = TraceGeometry.classic
 
     var power = PowerState(percent: 100, onAC: true, charging: false, minutesRemaining: nil) {
         didSet {
@@ -82,13 +120,13 @@ final class PowerMonitorView: NSButton {
     private var timer: Timer?
     private var lastTick: CFTimeInterval = 0
 
-    // MARK: Trace buffer
-    private let traceW: CGFloat = 58            // points
-    private let speed: CGFloat = 38             // points per second the write head travels
-    private let gapCols = 14                    // erased columns ahead of the head
-    private let cols = 116                      // half-point columns: crisp on a 2x display
-    private var buf = [Float](repeating: 0, count: 116)
-    private var spikes = [Bool](repeating: false, count: 116)
+    // MARK: Trace buffer (geometry: 58 pt at 38 pt/s, 14 erased columns ahead of the head, 116 half-point columns)
+    private var traceW: CGFloat { geometry.width }
+    private var speed: CGFloat { geometry.speed }
+    private var gapCols: Int { geometry.gapCols }
+    private var cols: Int { buf.count }
+    private var buf = [Float](repeating: 0, count: TraceGeometry.classic.cols)
+    private var spikes = [Bool](repeating: false, count: TraceGeometry.classic.cols)
     private var head = 0
     private var colAccum = 0.0
     private var beatClock = 0.0
@@ -112,11 +150,23 @@ final class PowerMonitorView: NSButton {
     private var shownWPM = 0
     private var wpmAt = -1.0
 
+    // MARK: For previews
+    /// Record every piece of text (and the readout's little pictures) each draw puts on the tile, in textDrawn.
+    var recordsText = false
+    /// What the last draw wrote, and where (the view's top-down points): only while recordsText is on.
+    private(set) var textDrawn: [(text: String, rect: NSRect)] = []
+    /// The trace's columns and where they are drawn, for the harness (the buffer follows the trace's width).
+    var traceColumns: Int { cols }
+    var traceRange: ClosedRange<CGFloat> { traceX0...(traceX0 + traceW) }
+    /// Where the readout (the numbers, the runtime, the wpm, ROSC) starts.
+    var readoutX: CGFloat { traceX0 + traceW + 7 }
+
     override var isFlipped: Bool { true }
     override var allowsVibrancy: Bool { true }
 
-    convenience init() {
-        self.init(frame: .zero)
+    /// Built with `PowerMonitorView()`: init(frame:) does all the setup (see AnatomyView for why).
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
         isBordered = false
         bezelStyle = .regularSquare
         title = ""
@@ -125,6 +175,12 @@ final class PowerMonitorView: NSButton {
         // proves the setup ran): a tap is a no-op here, not an unwired system button press
         target = self
         action = #selector(tapped)
+    }
+
+    required init?(coder: NSCoder) { fatalError("PowerMonitorView is made in code") }
+
+    convenience init() {
+        self.init(frame: .zero)
     }
 
     @objc private func tapped() {}
@@ -336,7 +392,19 @@ final class PowerMonitorView: NSButton {
         drawMonitor()
     }
 
+    /// A piece of text (or a readout's picture) just drawn, for previews. Scaled about `c` when the draw was.
+    private func noteText(_ s: String, at p: NSPoint, font: NSFont? = nil, size: NSSize? = nil, scale: CGFloat = 1, about c: NSPoint = .zero) {
+        guard recordsText else { return }
+        let sz = size ?? (s as NSString).size(withAttributes: [.font: font ?? NSFont.systemFont(ofSize: 10)])
+        var r = NSRect(origin: p, size: sz)
+        if scale != 1 {
+            r = NSRect(x: c.x + (r.minX - c.x) * scale, y: c.y + (r.minY - c.y) * scale, width: r.width * scale, height: r.height * scale)
+        }
+        textDrawn.append((s, r))
+    }
+
     private func drawMonitor() {
+        if recordsText { textDrawn.removeAll(keepingCapacity: true) }
         let r = rhythm()
         let flashOn = alarming && Int((alarmUntil - time) * 5) % 2 == 0           // flashes 2.5 times a second
         let tile = bounds.insetBy(dx: 0.5, dy: 1.5)
@@ -367,6 +435,7 @@ final class PowerMonitorView: NSButton {
             let x = traceX0 + traceW + (bounds.width - traceX0 - traceW - w) / 2 - 1
             t.draw(at: NSPoint(x: x, y: bounds.midY + font.capHeight / 2 - font.ascender),
                    withAttributes: [.font: font, .foregroundColor: flashOn ? NSColor.white : Palette.bad])
+            noteText("OFF GRID", at: NSPoint(x: x, y: bounds.midY + font.capHeight / 2 - font.ascender), font: font)
             return
         }
 
@@ -380,11 +449,25 @@ final class PowerMonitorView: NSButton {
         }
         if codeBlue {
             let font = NSFont.systemFont(ofSize: 9, weight: .heavy)
-            let t = "CODE BLUE" as NSString
-            let w = t.size(withAttributes: [.font: font]).width
-            let p = NSPoint(x: traceX0 + traceW / 2 - w / 2, y: bounds.midY + font.capHeight / 2 - font.ascender)
-            t.draw(at: p, withAttributes: [.font: font, .strokeColor: NSColor.black.withAlphaComponent(0.85), .strokeWidth: 14])
-            t.draw(at: p, withAttributes: [.font: font, .foregroundColor: NSColor.white.withAlphaComponent(0.45 + 0.55 * breath)])
+            if compact {
+                // the narrow trace: "CODE" over "BLUE", each centred on it, at the same size
+                for (i, word) in ["CODE", "BLUE"].enumerated() {
+                    let t = word as NSString
+                    let w = t.size(withAttributes: [.font: font]).width
+                    let baseline = i == 0 ? bounds.midY - 1.5 : bounds.midY + font.capHeight + 1.5
+                    let p = NSPoint(x: traceX0 + traceW / 2 - w / 2, y: baseline - font.ascender)
+                    t.draw(at: p, withAttributes: [.font: font, .strokeColor: NSColor.black.withAlphaComponent(0.85), .strokeWidth: 14])
+                    t.draw(at: p, withAttributes: [.font: font, .foregroundColor: NSColor.white.withAlphaComponent(0.45 + 0.55 * breath)])
+                    noteText(word, at: p, font: font)
+                }
+            } else {
+                let t = "CODE BLUE" as NSString
+                let w = t.size(withAttributes: [.font: font]).width
+                let p = NSPoint(x: traceX0 + traceW / 2 - w / 2, y: bounds.midY + font.capHeight / 2 - font.ascender)
+                t.draw(at: p, withAttributes: [.font: font, .strokeColor: NSColor.black.withAlphaComponent(0.85), .strokeWidth: 14])
+                t.draw(at: p, withAttributes: [.font: font, .foregroundColor: NSColor.white.withAlphaComponent(0.45 + 0.55 * breath)])
+                noteText("CODE BLUE", at: p, font: font)
+            }
         }
 
         // the numbers
@@ -397,6 +480,8 @@ final class PowerMonitorView: NSButton {
         ("%" as NSString).draw(at: NSPoint(x: x0 + pw + 0.5, y: 5.0),
                                withAttributes: [.font: NSFont.systemFont(ofSize: 9, weight: .semibold),
                                                 .foregroundColor: numColor.withAlphaComponent(0.8)])
+        noteText(pct as String, at: NSPoint(x: x0, y: 0.5), font: big)
+        noteText("%", at: NSPoint(x: x0 + pw + 0.5, y: 5.0), font: NSFont.systemFont(ofSize: 9, weight: .semibold))
         if typingWPM != nil && !codeBlue { drawWPM(x0); return }       // in code blue the runtime matters more
         let small = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
         let line2: String
@@ -404,6 +489,7 @@ final class PowerMonitorView: NSButton {
         else if let m = power.minutesRemaining, m > 0 { line2 = String(format: "%dh%02dm", m / 60, m % 60) }
         else { line2 = "on battery" }
         (line2 as NSString).draw(at: NSPoint(x: x0, y: 15.9), withAttributes: [.font: small, .foregroundColor: Palette.text])
+        noteText(line2, at: NSPoint(x: x0, y: 15.9), font: small)
     }
 
     private var traceX0: CGFloat { 6 }
@@ -425,6 +511,8 @@ final class PowerMonitorView: NSButton {
         let font = NSFont.systemFont(ofSize: 10, weight: .semibold)
         ("\(shownWPM) wpm" as NSString).draw(at: NSPoint(x: kb.maxX + 3, y: 16.3),
                                              withAttributes: [.font: font, .foregroundColor: Palette.text])
+        noteText("⌨", at: NSPoint(x: kb.minX - 0.5, y: kb.minY - 0.5), size: NSSize(width: kb.width + 1, height: kb.height + 1))   // with its stroke
+        noteText("\(shownWPM) wpm", at: NSPoint(x: kb.maxX + 3, y: 16.3), font: font)
     }
 
     /// "⚡ Clear!" across the tile while the paddles charge: the greeting defibrillator's look (white to amber,
@@ -452,6 +540,8 @@ final class PowerMonitorView: NSButton {
             .font: font, .strokeColor: NSColor.black.withAlphaComponent(0.9 * fade), .strokeWidth: 16])
         word.draw(at: NSPoint(x: x + bw + 5, y: y), withAttributes: [.font: font, .foregroundColor: color.withAlphaComponent(fade)])
         g.restoreGState()
+        noteText("⚡", at: NSPoint(x: x, y: mid.y + boltFont.capHeight / 2 - boltFont.ascender), font: boltFont, scale: beat, about: mid)
+        noteText("Clear!", at: NSPoint(x: x + bw + 5, y: y), font: font, scale: beat, about: mid)
     }
 
     /// Return of spontaneous circulation: a green tick and "ROSC" where the numbers go.
@@ -467,6 +557,8 @@ final class PowerMonitorView: NSButton {
         let font = NSFont.systemFont(ofSize: 14, weight: .heavy)
         ("ROSC" as NSString).draw(at: NSPoint(x: x0 + 16, y: bounds.midY + font.capHeight / 2 - font.ascender),
                                   withAttributes: [.font: font, .foregroundColor: Palette.good.withAlphaComponent(a)])
+        noteText("✓", at: NSPoint(x: x0 - 0.3, y: 9.2), size: NSSize(width: 13.6, height: 11.6))         // the tick, with its round caps
+        noteText("ROSC", at: NSPoint(x: x0 + 16, y: bounds.midY + font.capHeight / 2 - font.ascender), font: font)
     }
 
     /// The white flash that snaps on at the shock and drains away (the greeting defibrillator's curve).
@@ -493,7 +585,7 @@ final class PowerMonitorView: NSButton {
             let c = (head + gapCols + k) % cols
             let p = pt(c)
             if c == 0 || !started { glow.move(to: p); core.move(to: p); started = true } else { glow.line(to: p); core.line(to: p) }
-            if k >= n - 22 {                                    // the freshest ~11pt run hotter
+            if k >= n - geometry.hotCols {                      // the freshest ~11pt (classic) run hotter
                 if !hotStarted || c == 0 { hot.move(to: p); hotStarted = true } else { hot.line(to: p) }
             }
         }
