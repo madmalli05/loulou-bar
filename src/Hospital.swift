@@ -250,14 +250,15 @@ final class HospitalView: NSButton, BarGame {
 
     /// The cast's sprites, made ahead a couple of milliseconds a frame after it opens (each costs ~0.1 ms the first time
     /// it is needed; made ahead, no frame ever has to make dozens at once).
-    private var warm: (scene: ObjectIdentifier, tier: HospitalClock.Tier, scale: CGFloat, needs: [(FolkLook, FolkPose, FolkCarry)], next: Int)?
+    // the scene itself, not its address: a freed scene's address can come back as the next scene
+    private var warm: (scene: HospitalScene, tier: HospitalClock.Tier, scale: CGFloat, needs: [(FolkLook, FolkPose, FolkCarry)], next: Int)?
     private(set) var lastBase: CGFloat = 0
     var prewarmDone: Bool { warm.map { $0.next >= $0.needs.count } ?? false }
 
     private func prewarm(_ s: HospitalScene) {
         guard lastBase > 0 else { return }                   // after the first frame: then the scale is known
-        if warm == nil || warm!.scene != ObjectIdentifier(s) || warm!.tier != s.clock.tier || warm!.scale != lastBase {
-            warm = (ObjectIdentifier(s), s.clock.tier, lastBase, s.spriteNeeds(), 0)
+        if warm == nil || warm!.scene !== s || warm!.tier != s.clock.tier || warm!.scale != lastBase {
+            warm = (s, s.clock.tier, lastBase, s.spriteNeeds(), 0)
         }
         guard var w = warm, w.next < w.needs.count else { return }
         let t0 = CACurrentMediaTime()

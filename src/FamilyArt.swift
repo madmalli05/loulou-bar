@@ -383,12 +383,24 @@ enum FamilyArt {
         NSBezierPath(ovalIn: NSRect(x: c.x - rx, y: c.y - ry, width: 2 * rx, height: 2 * ry))
     }
 
-    private struct GradientKey: Hashable { let a, b: ObjectIdentifier }
+    // Keyed by the colours' values, never by the objects: a colour made fresh each frame (a bed's duvet) is freed and
+    // its address comes back as another colour, which then got this one's gradient (v1.43: sleepers' blankets flickered).
+    struct GradientKey: Hashable { let a, b: [CGFloat] }
     private static var gradients: [GradientKey: CGGradient] = [:]
+    private static func rgba(_ c: NSColor) -> [CGFloat]? {
+        guard let d = c.usingColorSpace(.deviceRGB) else { return nil }
+        return [d.redComponent, d.greenComponent, d.blueComponent, d.alphaComponent]
+    }
+    /// nil for a colour with no RGB components (such a gradient is made each time, never cached).
+    static func gradientKey(_ a: NSColor, _ b: NSColor) -> GradientKey? {
+        guard let ka = rgba(a), let kb = rgba(b) else { return nil }
+        return GradientKey(a: ka, b: kb)
+    }
     private static func cgGradient(_ a: NSColor, _ b: NSColor) -> CGGradient {
-        let key = GradientKey(a: ObjectIdentifier(a), b: ObjectIdentifier(b))
+        let make = { CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [a.cgColor, b.cgColor] as CFArray, locations: [0, 1])! }
+        guard let key = gradientKey(a, b) else { return make() }
         if let g = gradients[key] { return g }
-        let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [a.cgColor, b.cgColor] as CFArray, locations: [0, 1])!
+        let g = make()
         if gradients.count > 400 { gradients.removeAll() }
         gradients[key] = g
         return g

@@ -212,6 +212,9 @@ let kFamily = !CommandLine.arguments.contains("--no-family")
 /// permanent, made sure of at each launch of the login agent). `--no-update` turns the checks off, and so does
 /// `defaults write ca.loulou.touchbar updatesPaused -bool YES` (read at every check, so NO resumes without a restart).
 let kUpdate = !CommandLine.arguments.contains("--no-update")
+/// When this process started (NSRunningApplication's launchDate is nil for a launchd agent): wall clock, and awake time.
+let kLaunchedAt = Date()
+let kLaunchedAwake = CACurrentMediaTime()
 
 /// --probe-touches: every 15 s for 3 minutes, log what each way of hearing touches on the Touch Bar has heard
 /// (BarTouchWatch: hid, mt, idle). Moments must never take the bar while anyone is touching it.
@@ -1776,7 +1779,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             sinceKey: input.key, sincePointer: input.pointer,
             batteryPercent: p.percent, onAC: p.onAC, charging: p.charging, displayAsleep: displayAsleep,
             bootedAt: BugMark.bootDate(), macAwake: ProcessInfo.processInfo.systemUptime,
-            launchedAt: NSRunningApplication.current.launchDate)
+            launchedAt: NSRunningApplication.current.launchDate ?? kLaunchedAt)
         Log.write(BugMark.text(snap))
         shown("bug marked (#\(n))")
     }
@@ -2307,9 +2310,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     private func quietInputs() -> QuietInputs {
         let p = PowerMonitor.read()
         return QuietInputs(busy: updateBlocker(), cameraOn: callCamera.cameraOn,
-                           secondsSinceBarTouch: barTouches.secondsSinceTouch(), hidIdle: BarTouchWatch.hidIdle(),
+                           secondsSinceBarTouch: untouchedBar(),
+                           hidIdle: BarTouchWatch.hidIdle(),
                            displayAsleep: displayAsleep || CGDisplayIsAsleep(CGMainDisplayID()) != 0,
                            onAC: p.onAC, batteryPercent: p.percent)
+    }
+
+    /// How long the Touch Bar has been untouched, as far as this process can know. With no touch seen since launch, a
+    /// touch before it is unknown, not "never": the longer of the time since launch and the HID idle time (a Touch Bar
+    /// touch resets that too), so a version that restarts often can still be updated while nobody is at the Mac.
+    private func untouchedBar() -> TimeInterval {
+        let seen = barTouches.secondsSinceTouch()
+        if seen.isFinite { return seen }
+        return max(CACurrentMediaTime() - kLaunchedAwake, BarTouchWatch.hidIdle() ?? 0)
     }
 
     /// Something running that a self-update must never cut short (nil: nothing is).

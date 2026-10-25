@@ -622,6 +622,49 @@ do {
     }
 }
 
+// ============================================================ 10. A colour made fresh every frame keeps its own gradient
+print("\n10. colours made fresh every frame each get their own gradient (v1.43's sleepers' blankets flickered on her bar)")
+do {
+    // red, green and blue blankets in turn, each a NEW NSColor freed right after (the house makes its duvet colours
+    // fresh every frame); a cache keyed by the object's address handed a freed colour's gradient to the next one
+    let want: [(String, CGFloat, CGFloat, CGFloat)] = [("red", 1, 0, 0), ("green", 0, 1, 0), ("blue", 0, 0, 1)]
+    var wrong: [String] = []
+    for i in 0..<300 {
+        let (name, r, gr, b) = want[i % 3]
+        let (rep, ctx) = newSheet(160, 60)
+        autoreleasepool {
+            NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = ctx
+            let top = NSColor(srgbRed: r, green: gr, blue: b, alpha: 1)
+            let bottom = NSColor(srgbRed: r * 0.7, green: gr * 0.7, blue: b * 0.7, alpha: 1)
+            FamilyArt.drawBlanket(over: .baba, feet: CGPoint(x: 20, y: 45), t: 0, scale: 2, color: top, shade: bottom)
+            NSGraphicsContext.restoreGraphicsState()
+        }
+        // count the strongly single-channel pixels: the blanket's body must be the colour asked for, and only that
+        var counts = [0, 0, 0]
+        let px = rep.bitmapData!
+        for y in 0..<rep.pixelsHigh { for x in 0..<rep.pixelsWide {
+            let o = y * rep.bytesPerRow + x * 4
+            let c = [Int(px[o]), Int(px[o + 1]), Int(px[o + 2])]
+            for k in 0..<3 where c[k] > 128 && c[(k + 1) % 3] < 50 && c[(k + 2) % 3] < 50 { counts[k] += 1 }
+        } }
+        let k = i % 3
+        if !(counts[k] > 50 && counts[(k + 1) % 3] == 0 && counts[(k + 2) % 3] == 0) {
+            wrong.append("frame \(i) asked \(name), got r/g/b \(counts)")
+        }
+    }
+    check("smoke test (cannot reproduce the address reuse offscreen): 300 frames of red/green/blue blankets come out as asked", wrong.isEmpty,
+          wrong.isEmpty ? "" : "\(wrong.count) wrong, e.g. \(wrong.prefix(3).joined(separator: "; "))")
+    // whether a freed colour's address comes back as another colour depends on everything else the app allocates,
+    // so check the property itself: the cache is keyed by what the colours ARE, never by which objects they are
+    let duvetA = NSColor(srgbRed: 0.78, green: 0.26, blue: 0.32, alpha: 1), shadeA = NSColor(srgbRed: 0.60, green: 0.16, blue: 0.24, alpha: 1)
+    let duvetB = NSColor(srgbRed: 0.78, green: 0.26, blue: 0.32, alpha: 1), shadeB = NSColor(srgbRed: 0.60, green: 0.16, blue: 0.24, alpha: 1)
+    let orange = NSColor(srgbRed: 1.0, green: 0.72, blue: 0.36, alpha: 1)
+    let kA = FamilyArt.gradientKey(duvetA, shadeA), kB = FamilyArt.gradientKey(duvetB, shadeB), kO = FamilyArt.gradientKey(orange, shadeA)
+    check("two different colour objects with the same colours share one gradient key (identity never matters)", kA != nil && kA == kB)
+    check("different colours never share a gradient key", kA != nil && kO != nil && kA != kO)
+    withExtendedLifetime([duvetA, shadeA, duvetB, shadeB, orange]) {}
+}
+
 // ============================================================ summary
 print(failures == 0 ? "\nALL CHECKS PASS" : "\n\(failures) CHECK(S) FAILED")
 exit(failures == 0 ? 0 : 1)
